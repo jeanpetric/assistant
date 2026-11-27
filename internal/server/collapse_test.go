@@ -80,8 +80,12 @@ func TestTurnCollapse(t *testing.T) {
 		"turn.append(foldEl('prompt', m.id, messageEl(m)), foldEl('reply', m.id, h('div', { class: 'turn-body' })));",
 		"fold.classList.toggle('collapsed', foldCollapsed(part, id));",
 		"setFoldCollapsed(fold.dataset.part, fold.closest('.turn').dataset.id, on);",
-		"onclick: () => flipFold(fold, false),",
-		"onclick: () => flipFold(fold, true) }, h('span', { class: 'turn-caret' })),",
+		"onclick: e => e.altKey ? foldAll(fold, false) : flipFold(fold, false),",
+		"onclick: e => e.altKey ? foldAll(fold, true) : flipFold(fold, true) }, h('span', { class: 'turn-caret' })),",
+		"fold.closest('.turn').parentElement.querySelectorAll(':scope > .turn').forEach(t => setTurn(t, on));",
+		"if (m.role === 'assistant' && m.kind === 'text') turn.dataset.reply = m.content;",
+		"prompt.replaceChildren(h('span', { class: 'turn-caret' }), tail(turn.dataset.prompt));",
+		"turn.dataset.reply ? tail(turn.dataset.reply) : null",
 		"fold.querySelector(on ? '.turn-line' : '.turn-toggle').focus({ preventScroll: true });",
 		"if (m.kind === 'result') turn.dataset.end = fmtTime(m.created_at);",
 		"turn.querySelectorAll(':scope > .fold').forEach(f => setFold(f, on));",
@@ -99,6 +103,7 @@ func TestTurnCollapse(t *testing.T) {
 		".fold.collapsed > :not(.turn-line) { display: none; }",
 		".fold.collapsed > .turn-line { display: block; }",
 		".fold.reply:has(> .turn-body:empty) { display: none; }",
+		".turn-tail { --lh: 1.45em; line-height: var(--lh); max-height: calc(3 * var(--lh)); overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }",
 	} {
 		if !bytes.Contains(css, []byte(want)) {
 			t.Fatalf("style.css lacks %q", want)
@@ -121,7 +126,7 @@ func TestTurnCollapse(t *testing.T) {
 	script := `
 const m = new Map();
 globalThis.localStorage = { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) };
-const [is, set, isSession, line] = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; [foldCollapsed, setFoldCollapsed, sessionCollapsed, replyLine]');
+const [is, set, isSession, line, tail] = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; [foldCollapsed, setFoldCollapsed, sessionCollapsed, replyLine, tailLines]');
 const check = (got, want, what) => { if (got !== want) { console.log(what, JSON.stringify(got), 'want', JSON.stringify(want)); process.exitCode = 1; } };
 check(is('prompt', 40), false, 'new');
 set('prompt', 40, true);
@@ -139,6 +144,11 @@ check(m.size, 0, 'keys left');
 check(line(0, ''), 'Reply', 'running, no tools');
 check(line(1, ''), 'Reply · 1 tool call', 'one tool');
 check(line(3, '14:02'), 'Reply · 3 tool calls · ✓ 14:02', 'finished');
+check(tail('one'), 'one', 'short');
+check(tail('a\nb\n\nc\n\nd\n'), 'b\nc\nd', 'last three non-blank lines');
+check(tail('## Done\nThe **fix** is in \x60app.js\x60'), 'Done\nThe fix is in app.js', 'unmarked');
+check(tail(''), '', 'empty');
+check(tail(undefined), '', 'missing');
 `
 	out, err := exec.Command(node, "-e", script, "--", src).CombinedOutput()
 	if err != nil || len(out) > 0 {

@@ -159,6 +159,15 @@ function trunc(s, n) {
   return s.length > n ? s.slice(0, n) + '…' : s;
 }
 
+// What a folded prompt or reply shows of its text: its last n non-blank lines, lightly unmarked
+// (no heading hashes, emphasis or backticks), so a long conversation reads from where each part ended.
+function tailLines(s, n = 3) {
+  return (s || '').split('\n')
+    .map(l => l.replace(/^\s*#+\s+/, '').replace(/\*\*|__|`/g, '').trimEnd())
+    .filter(l => l.trim())
+    .slice(-n).join('\n');
+}
+
 // The one line a folded reply shows: its tool calls and, once the turn finished, when.
 function replyLine(tools, end) {
   return ['Reply', tools ? (tools === 1 ? '1 tool call' : `${tools} tool calls`) : '', end ? '✓ ' + end : '']
@@ -1186,7 +1195,8 @@ function messageEl(m) {
 const isToolMsg = m => m.kind === 'tool_use' || m.kind === 'tool_result' || m.kind === 'context';
 
 // A turn is a prompt and everything up to the next prompt, its reply. The prompt and the reply
-// each fold to one line on their own, from their chevron, and open again from that line.
+// each fold on their own, from their chevron, and open again from their folded line; with Alt (⌥)
+// either click does the same to every turn of the session, like GitHub's Alt-click on a file.
 function turnEl(m) {
   const turn = h('div', { class: 'turn', 'data-id': m.id });
   turn.dataset.prompt = m.content;
@@ -1199,13 +1209,13 @@ function foldEl(part, id, content) {
   const fold = h('div', { class: 'fold ' + part, 'data-part': part });
   fold.append(
     h('div', {
-      class: 'turn-line', role: 'button', tabindex: 0, title: `Expand the ${part}`, 'aria-expanded': 'false',
-      onclick: () => flipFold(fold, false),
+      class: 'turn-line', role: 'button', tabindex: 0, title: `Expand the ${part} (⌥-click: expand every turn)`, 'aria-expanded': 'false',
+      onclick: e => e.altKey ? foldAll(fold, false) : flipFold(fold, false),
       onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flipFold(fold, false); } },
     }),
     h('button', {
-      class: 'turn-toggle', title: `Fold the ${part} to one line`, 'aria-label': `Fold the ${part}`, 'aria-expanded': 'true',
-      onclick: () => flipFold(fold, true) }, h('span', { class: 'turn-caret' })),
+      class: 'turn-toggle', title: `Fold the ${part} (⌥-click: fold every turn)`, 'aria-label': `Fold the ${part}`, 'aria-expanded': 'true',
+      onclick: e => e.altKey ? foldAll(fold, true) : flipFold(fold, true) }, h('span', { class: 'turn-caret' })),
     content);
   fold.classList.toggle('collapsed', foldCollapsed(part, id));
   return fold;
@@ -1227,10 +1237,21 @@ function flipFold(fold, on) {
   fold.querySelector(on ? '.turn-line' : '.turn-toggle').focus({ preventScroll: true });
 }
 
+// Every turn of the session, prompts and replies alike; the clicked part stays in view.
+function foldAll(fold, on) {
+  fold.closest('.turn').parentElement.querySelectorAll(':scope > .turn').forEach(t => setTurn(t, on));
+  fold.querySelector(on ? '.turn-line' : '.turn-toggle').focus({ preventScroll: true });
+  fold.scrollIntoView({ block: 'nearest' });
+}
+
+// A folded prompt shows its last three lines; a folded reply its tool calls and end, then the last
+// three lines of the agent's latest text.
 function drawTurnLine(turn) {
   const [prompt, reply] = turn.querySelectorAll(':scope > .fold > .turn-line');
-  prompt.replaceChildren(h('span', { class: 'turn-caret' }), trunc(turn.dataset.prompt, 120));
-  reply.replaceChildren(h('span', { class: 'turn-caret' }), replyLine(turn.querySelectorAll('.tool-use').length, turn.dataset.end));
+  const tail = s => h('div', { class: 'turn-tail' }, h('div', {}, tailLines(s)));
+  prompt.replaceChildren(h('span', { class: 'turn-caret' }), tail(turn.dataset.prompt));
+  const meta = h('div', { class: 'turn-meta' }, replyLine(turn.querySelectorAll('.tool-use').length, turn.dataset.end));
+  reply.replaceChildren(h('span', { class: 'turn-caret' }), h('div', { class: 'turn-text' }, meta, turn.dataset.reply ? tail(turn.dataset.reply) : null));
 }
 
 // Tool calls, their output and CLI-injected context between two messages fold into one collapsed group,
@@ -1254,6 +1275,7 @@ function appendMessage(body, m) {
   }
   if (!turn) return;
   if (m.kind === 'result') turn.dataset.end = fmtTime(m.created_at);
+  if (m.role === 'assistant' && m.kind === 'text') turn.dataset.reply = m.content;
   drawTurnLine(turn);
 }
 

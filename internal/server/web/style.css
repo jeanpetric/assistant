@@ -257,7 +257,14 @@ details.session-summary .badge.stale { color: var(--warn); }
 .turn-toggle:hover { background: color-mix(in srgb, var(--muted) 18%, transparent); color: var(--text); }
 .turn-toggle:focus-visible, .turn-line:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .turn-toggle .turn-caret { margin: 0 0 3px; transform: rotate(45deg); }
-.turn-line { display: none; cursor: pointer; margin: 6px 0; padding: 4px 10px; border-radius: 6px; background: var(--user-bg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.turn-line { display: none; cursor: pointer; margin: 6px 0; padding: 4px 10px; border-radius: 6px; background: var(--user-bg); }
+.turn-line > .turn-caret { float: left; margin-top: 6px; }
+.turn-text, .turn-line > .turn-tail { margin-left: 18px; }
+.turn-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A folded part shows the end of its text: at most three lines, the last ones, wrapped lines counted. */
+.turn-tail { --lh: 1.45em; line-height: var(--lh); max-height: calc(3 * var(--lh)); overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+.turn-tail > div { white-space: pre-wrap; word-break: break-word; }
+.fold.reply > .turn-line .turn-tail { color: var(--text); }
 .turn-line:hover .turn-caret { color: var(--text); }
 /* One chevron for both states: it points right on the folded line and down on the open prompt. */
 .turn-caret {
