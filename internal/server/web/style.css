@@ -534,6 +534,9 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .wf-phases { margin: 4px 0 0; padding-left: 18px; }
 .wf-phase { border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
 .wf-step { border-left: 2px solid var(--border); padding: 4px 0 4px 10px; margin: 6px 0 6px 12px; }
+/* The step's type select keeps its own width, so the name input beside it gets the rest of the row. */
+.wf-editor .row > select { width: auto; }
+.wf-editor .row .grow { min-width: 0; }
 .workflow-pipeline h3 { margin: 0; }
 .wf-run-phase { margin-top: 8px; }
 .wf-run-phase.next { opacity: 0.6; }
