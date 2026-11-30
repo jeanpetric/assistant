@@ -2038,7 +2038,10 @@ function workflowDialog(wf, kind, skills, b, done) {
     const body = st.type === 'skill' ? [h('label', {}, 'Skill'), field(select(skillOpts('Pick a skill'), st.skill_id ?? ''), 'skill_id', num)]
       : st.type === 'command' ? [h('label', {}, 'Command (sh -c in the task\'s directory; exit 0 passes). Template vars, shell-quoted: {{.Task.ID}}, {{.Fields.pull_request}}'),
         field(h('input', { class: 'mono', value: st.command || '', placeholder: 'factory check --pr {{.Fields.pull_request}} --task {{.Task.ID}} --gate --format agent' }), 'command'),
-        h('label', {}, 'Timeout, seconds'), field(h('input', { type: 'number', min: 1, value: st.timeout_seconds || 600 }), 'timeout_seconds', Number)]
+        h('label', {}, 'Timeout, seconds'), field(h('input', { type: 'number', min: 1, value: st.timeout_seconds || 600 }), 'timeout_seconds', Number),
+        h('label', {}, 'Exit codes that fail (comma-separated; another non-zero code needs you, no fixer). Empty: every non-zero code fails'),
+        field(h('input', { class: 'mono', value: (st.fail_codes || []).join(', '), placeholder: '1' }), 'fail_codes',
+          v => v.split(',').map(x => x.trim()).filter(Boolean).map(Number))]
       : [h('p', { class: 'muted small' }, 'Waits until you approve or reject it on the task.')];
     const fixer = st.type === 'gate' ? null : h('div', { class: 'row' },
       h('div', { class: 'grow' }, h('label', {}, 'Fixer — runs on a fail with the findings'), field(select(skillOpts('No fixer: a fail needs you'), st.fixer_skill_id ?? ''), 'fixer_skill_id', num)),

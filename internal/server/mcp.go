@@ -616,7 +616,7 @@ func (s *Server) mcpTools() []mcpTool {
 		{
 			Name: "list_workflows",
 			Description: "The workflows, at most one per task kind: phases in order, each with steps that run side by side " +
-				"(type skill with skill_id, command with a shell command template, or gate for the user's approval; fixer_skill_id fixes a failed step, " +
+				"(type skill with skill_id, command with a shell command template and fail_codes, the exit codes that fail it (others need the user; empty: any non-zero), or gate for the user's approval; fixer_skill_id fixes a failed step, " +
 				"up to max_rounds per phase), and the lanes a task goes to when one starts and when it is done.",
 			InputSchema: schema(nil, map[string]any{}),
 			call:        fixed("GET", "/api/workflows", false),

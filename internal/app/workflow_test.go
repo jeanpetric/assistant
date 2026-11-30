@@ -432,15 +432,19 @@ func TestWorkflowParallelSteps(t *testing.T) {
 }
 
 // A command step passes on exit 0 and fails otherwise; a timeout, or a field
-// it uses being empty, needs the user. Field values are shell-quoted.
+// it uses being empty, needs the user. Field values are shell-quoted. With
+// fail codes, only those fail (the fixer runs) and any other code needs the
+// user without a fix.
 func TestWorkflowCommand(t *testing.T) {
 	a, _ := newApp(t)
 	ctx := context.Background()
 	lanes := lanesByName(t, a)
+	var failCodes []int
+	var fixer *int64
 	run := func(command string, timeout int, fields map[string]string) (store.WorkflowRun, store.Task) {
 		t.Helper()
 		saveWF(t, a, store.Workflow{Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{
-			{Name: "Cmd", Type: store.StepCommand, Command: command, TimeoutSeconds: timeout}}}}})
+			{Name: "Cmd", Type: store.StepCommand, Command: command, TimeoutSeconds: timeout, FailCodes: failCodes, FixerSkillID: fixer, MaxRounds: 1}}}}})
 		task := codingTask(t, a, lanes["Todo"], fields)
 		if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
 			t.Fatal(err)
@@ -477,6 +481,17 @@ func TestWorkflowCommand(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(task.Workdir, "pwned")); err == nil {
 		t.Fatal("a field value ran as a command")
+	}
+
+	failCodes, fixer = []int{1}, mkSkill(t, a, "Fix")
+	r, _ = run("echo crashed; exit 3", 0, nil)
+	if st := runStep(t, r, "Cmd"); r.Status != store.RunNeedsYou || st.Status != store.StepNeedsYou || st.FixerSessionID != nil ||
+		*st.ExitCode != 3 || !strings.Contains(st.Summary, "not one of the step's fail codes") {
+		t.Fatalf("exit 3 outside fail codes: %s %+v", r.Status, st)
+	}
+	r, _ = run("echo findings; exit 1", 0, nil)
+	if st := runStep(t, r, "Cmd"); st.FixerSessionID == nil {
+		t.Fatalf("exit 1 in fail codes ran no fixer: %s %+v", r.Status, st)
 	}
 }
 
@@ -715,6 +730,7 @@ func TestSaveWorkflowValidation(t *testing.T) {
 		"missing skill": {Kind: "coding", Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{Type: store.StepSkill, SkillID: missing}}}}},
 		"missing fixer": {Kind: "coding", Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{Type: store.StepSkill, SkillID: sk, FixerSkillID: missing}}}}},
 		"no command":    {Kind: "coding", Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{Type: store.StepCommand, Command: " "}}}}},
+		"fail code":     {Kind: "coding", Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{Type: store.StepCommand, Command: "x", FailCodes: []int{0}}}}}},
 		"bad template":  {Kind: "coding", Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{Type: store.StepCommand, Command: "x {{"}}}}},
 		"rounds":        {Kind: "coding", Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{Type: store.StepSkill, SkillID: sk, MaxRounds: -1}}}}},
 		"dup id":        {Kind: "coding", Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{ID: "a", Type: store.StepGate}, {ID: "a", Type: store.StepGate}}}}},

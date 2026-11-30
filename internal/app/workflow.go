@@ -8,6 +8,7 @@ import (
 	"log"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -168,7 +169,7 @@ func (a *App) SaveWorkflow(ctx context.Context, w store.Workflow) (store.Workflo
 				if err := skillExists(st.SkillID, what); err != nil {
 					return w, err
 				}
-				st.Command, st.TimeoutSeconds = "", 0
+				st.Command, st.TimeoutSeconds, st.FailCodes = "", 0, nil
 				if st.Name == "" {
 					sk, _ := a.Store.Skill(ctx, *st.SkillID)
 					st.Name = sk.Name
@@ -186,12 +187,17 @@ func (a *App) SaveWorkflow(ctx context.Context, w store.Workflow) (store.Workflo
 				if st.TimeoutSeconds == 0 {
 					st.TimeoutSeconds = DefaultCommandTimeout
 				}
+				for _, c := range st.FailCodes {
+					if c < 1 || c > 255 {
+						return w, badWorkflow("%s: fail codes must be exit codes from 1 to 255", what)
+					}
+				}
 				st.SkillID = nil
 				if st.Name == "" {
 					st.Name = firstLine(st.Command, 40)
 				}
 			case store.StepGate:
-				st.SkillID, st.Command, st.TimeoutSeconds, st.FixerSkillID, st.MaxRounds = nil, "", 0, nil, 0
+				st.SkillID, st.Command, st.TimeoutSeconds, st.FailCodes, st.FixerSkillID, st.MaxRounds = nil, "", 0, nil, nil, 0
 				if st.Name == "" {
 					st.Name = "Approve"
 				}
@@ -1126,7 +1132,8 @@ func (t *tailBuffer) String() string {
 }
 
 // commandEnded records how a command step ended: exit 0 passes, any other
-// code fails; a timeout or a command that could not run needs the user. The
+// code fails, or with the step's fail codes set one of them fails and any
+// other needs the user (a tool's own error is no finding to fix); a timeout or a command that could not run needs the user. The
 // end of a command that was stopped, skipped or replaced counts for nothing.
 func (a *App) commandEnded(ctx context.Context, runID, stepID, gen int64, line, out string, code int, runErr error, timedOut bool, timeout time.Duration) {
 	a.mu.Lock()
@@ -1159,8 +1166,13 @@ func (a *App) commandEnded(ctx context.Context, runID, stepID, gen int64, line, 
 	default:
 		st.ExitCode = &code
 		st.Status, st.Summary = store.StepPass, fmt.Sprintf("exit %d", code)
-		if code != 0 {
+		def, _ := run.Workflow.Step(st.Phase, st.StepID)
+		switch {
+		case code == 0:
+		case len(def.FailCodes) == 0 || slices.Contains(def.FailCodes, code):
 			st.Status = store.StepFail
+		default:
+			st.Status, st.Summary = store.StepNeedsYou, fmt.Sprintf("exit %d, not one of the step's fail codes %v: the command itself went wrong", code, def.FailCodes)
 		}
 	}
 	a.saveStep(ctx, st)

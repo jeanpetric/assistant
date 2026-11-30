@@ -48,8 +48,11 @@ type WorkflowStep struct {
 	SkillID        *int64 `json:"skill_id,omitempty"`
 	Command        string `json:"command,omitempty"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
-	FixerSkillID   *int64 `json:"fixer_skill_id,omitempty"`
-	MaxRounds      int    `json:"max_rounds"`
+	// FailCodes: a command's exit codes that fail the step; another non-zero
+	// code needs the user. Empty: every non-zero code fails.
+	FailCodes    []int  `json:"fail_codes,omitempty"`
+	FixerSkillID *int64 `json:"fixer_skill_id,omitempty"`
+	MaxRounds    int    `json:"max_rounds"`
 }
 
 // WorkflowPhase is a phase of a workflow: its steps run side by side, and it
