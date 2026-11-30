@@ -413,9 +413,9 @@ func TestStaticUI(t *testing.T) {
 			t.Fatalf("app.js lacks %q", want)
 		}
 	}
-	// List, Archive and Memory focus their filter on open; ⌥ shortcuts still work from inside it.
-	if n := bytes.Count(js, []byte("filter.focus()")); n != 3 {
-		t.Fatalf("app.js focuses a filter %d times, want List, Archive and Memory", n)
+	// Archive and Memory focus their filter on open; ⌥ shortcuts still work from inside it.
+	if n := bytes.Count(js, []byte("filter.focus()")); n != 2 {
+		t.Fatalf("app.js focuses a filter %d times, want Archive and Memory", n)
 	}
 	if bytes.Contains(js, []byte("blur()")) {
 		t.Fatal("app.js blurs a field; Esc belongs to the dialogs")

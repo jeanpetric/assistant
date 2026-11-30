@@ -15,11 +15,11 @@ One Go binary, one SQLite file, no JavaScript build step.
   *Backlog* (in your own order, ↑ ↓, folded past 20 tasks) and *Done* (folded) — with what each
   allows: **Ready** in the backlog starts the task's workflow, **Approve** closes a task for review,
   *Open* a task that needs you. A row shows the workflow's phase (e.g. *Review 3/6*) and why it
-  needs you. A **list view** filters by status and words. Clicking a task opens it in a dialog;
+  needs you. Clicking a task opens it in a dialog;
   its status, Ready, Approve and *Back to backlog* sit on top, *✓ Done* (`⌥D`) marks it done by
   hand. *Copy link* (`⌥C`) copies `http://…/#/task/<id>`.
 - **Projects**: separate lists of tasks (e.g. private, one per area of work). Pick
-  one at the top or with `⌥K`; the board, list and archive show only its tasks. Create, rename
+  one at the top or with `⌥K`; the board and archive show only its tasks. Create, rename
   and reorder them in *Settings → Projects*, where each can also get a default working directory
   for its agents; a task moves to another project from its page.
 - **Flexible tasks**: title, description, kind (task / coding / research / discussion / reminder
@@ -117,9 +117,9 @@ via the MCP tools `search_memories` and `remember`.
 
 With ⌥ (Option/Alt), working in text fields too: `⌥T` new task, `⌥R` reminder, `⌥P` session,
 `⌥C` copy task link, `⌥M` notifications, `⌥K` project picker, `⌥[` / `⌥]` previous / next
-project, and `⌥B` `⌥L` `⌥S` `⌥O` `⌥A` `⌥,` to jump to Board, List, Sessions, Memory, Archive or
+project, and `⌥B` `⌥G` `⌥O` `⌥A` `⌥,` to jump to Board, Sessions, Memory, Archive or
 Settings. They go by the physical key, so ⌥ never types a special character for them. Outside
-text fields `/` focuses the filter and `?` lists the shortcuts; `Esc` leaves a text field or
+text fields `/` focuses the page's filter and `?` lists the shortcuts; `Esc` leaves a text field or
 closes a dialog. Each shortcut shows as a greyed key next to its button or link.
 
 ## Run

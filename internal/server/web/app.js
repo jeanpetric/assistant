@@ -188,7 +188,6 @@ function route() {
   view.replaceChildren();
   const r = {
     board: renderBoard,
-    list: renderList,
     task: () => renderTaskLink(Number(parts[1]), Number(parts[3]) || 0),
     sessions: renderSessions,
     session: () => renderSession(Number(parts[1])),
@@ -476,35 +475,6 @@ function taskRow(t, b, backlog) {
   return el;
 }
 
-// ---------- list ----------
-
-async function renderList() {
-  const b = await loadBoard();
-  const rank = Object.fromEntries(statusOrder.map((s, i) => [s, i]));
-  const filter = h('input', { placeholder: 'Filter…', oninput: draw });
-  const statusSel = select([['', 'All statuses'], ...statusOrder.map(s => [s, statusText[s]])], '', { onchange: draw });
-  const tbody = h('tbody');
-  function draw() {
-    const q = filter.value.toLowerCase();
-    const rows = b.tasks
-      .filter(t => !statusSel.value || t.status === statusSel.value)
-      .filter(t => !q || (t.title + ' ' + t.description).toLowerCase().includes(q))
-      .sort((a, c) => rank[a.status] - rank[c.status]); // stable: keeps the server's order within a status
-    tbody.replaceChildren(...rows.map(t => h('tr', { class: 'clickable', onclick: () => openTaskDialog(t.id) },
-      h('td', {}, h('div', {}, t.title), t.description ? h('div', { class: 'muted small' }, trunc(t.description, 120)) : null),
-      h('td', {}, statusText[t.status] || t.status),
-      h('td', {}, kindBadge(t.kind) || 'task'),
-      h('td', { class: 'small', title: fmtTime(t.due_at) }, dueBadge(t)),
-      h('td', {}, needsInputBadge(b.needs_input[t.id]), runningBadge(b.running[t.id]), outcomeBadge(t.id, b.agent_status[t.id]), slackBadge(t), fieldLinks(t)),
-      h('td', { class: 'muted small' }, ago(t.updated_at)))));
-  }
-  draw();
-  view.replaceChildren(h('div', { class: 'panel' },
-    h('div', { class: 'toolbar' }, filter, hint('/'), statusSel),
-    h('table', {}, h('thead', {}, h('tr', {}, ['Task', 'Status', 'Kind', 'Due', 'Links', 'Updated'].map(x => h('th', {}, x)))), tbody)));
-  filter.focus();
-}
-
 // ---------- archive ----------
 
 async function renderArchive() {
@@ -604,7 +574,7 @@ async function openTaskDialog(id, focusSession) {
       dlg.replaceChildren();
       // The page under it shows what changed in the task.
       if (location.hash === '' || location.hash.startsWith('#/board')) renderBoardInPlace();
-      else if (/^#\/(list|archive)\b/.test(location.hash)) route();
+      else if (/^#\/archive\b/.test(location.hash)) route();
     });
     // A click on the backdrop, outside the dialog's box, closes it.
     dlg.addEventListener('click', e => {
@@ -3251,13 +3221,12 @@ const shortcuts = [
   { keys: '⌥[', code: 'BracketLeft', label: 'Previous project', run: () => stepProject(-1) },
   { keys: '⌥]', code: 'BracketRight', label: 'Next project', run: () => stepProject(1) },
   { keys: '⌥B', code: 'KeyB', label: 'Go to Board', run: () => go('#/board') },
-  { keys: '⌥L', code: 'KeyL', label: 'Go to List', run: () => go('#/list') },
   { keys: '⌥G', code: 'KeyG', label: 'Go to Sessions', run: () => go('#/sessions') },
   { keys: '⌥O', code: 'KeyO', label: 'Go to Memory', run: () => go('#/memory') },
   { keys: '⌥A', code: 'KeyA', label: 'Go to Archive', run: () => go('#/archive') },
   { keys: '⌥,', code: 'Comma', label: 'Go to Settings', run: () => go('#/settings') },
   { keys: '⌥H', code: 'KeyH', label: 'Show or hide the key hints next to buttons and links', run: toggleHints },
-  { keys: '/', label: 'Filter the list or archive', run: focusFilter },
+  { keys: '/', label: 'Filter the page\'s list', run: focusFilter },
   { keys: '?', label: 'Show these shortcuts', run: shortcutsDialog },
 ];
 
@@ -3305,11 +3274,6 @@ function moveShownToDone() {
   else btn.click();
 }
 
-// Where a project picked with ⌥K opens: the list when on the list, else the board.
-function pickedProjectHash(hash) {
-  return /^#\/list\b/.test(hash) ? '#/list' : '#/board';
-}
-
 // Makes ⌘↵ (Ctrl↵ elsewhere) in any of the fields call submit, e.g. from a dialog's textarea;
 // submit gets whether ⇧ was held too (⌘⇧↵), which the new task and session dialogs take as "and watch it".
 function submitOnCmdEnter(fields, submit) {
@@ -3337,7 +3301,6 @@ function go(hash) {
 function focusFilter() {
   const f = view.querySelector('.toolbar input');
   if (f) f.focus();
-  else location.hash = '#/list'; // the list focuses its filter on open
 }
 
 // Hides the notifications panel; true if it was open.
@@ -3367,11 +3330,10 @@ async function projectPicker() {
   await loadBoard(); // fresh watched counts
   const ps = state.board.projects;
   if (!ps.length) return;
-  const hash = pickedProjectHash(location.hash);
   pickerDialog({
     title: 'Open project', items: ps, start: ps.findIndex(p => p.id === state.projectId), label: p => [pickerLabel(p)],
-    help: `↑/↓ to choose, Enter opens its ${hash === '#/list' ? 'list' : 'board'}, Esc closes.`,
-    onPick: p => { state.projectId = p.id; remember('project', p.id); go(hash); },
+    help: '↑/↓ to choose, Enter opens its board, Esc closes.',
+    onPick: p => { state.projectId = p.id; remember('project', p.id); go('#/board'); },
   });
 }
 

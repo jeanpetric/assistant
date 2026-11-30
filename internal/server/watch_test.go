@@ -63,8 +63,8 @@ func TestTasksOpenInDialog(t *testing.T) {
 			t.Fatalf("app.js lacks %q", want)
 		}
 	}
-	if n := bytes.Count(js, []byte("h('tr', { class: 'clickable', onclick: () => openTaskDialog(t.id) },")); n != 2 {
-		t.Fatalf("list and archive rows opening the dialog: %d, want 2", n)
+	if n := bytes.Count(js, []byte("h('tr', { class: 'clickable', onclick: () => openTaskDialog(t.id) },")); n != 1 {
+		t.Fatalf("archive rows opening the dialog: %d, want 1", n)
 	}
 	if bytes.Contains(js, []byte("location.hash = `#/task/")) {
 		t.Fatal("app.js still navigates to a task's page")

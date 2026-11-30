@@ -22,19 +22,18 @@ func TestStatusListUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, end := bytes.Index(js, []byte("// ---------- board ----------")), bytes.Index(js, []byte("// ---------- list ----------"))
+	start, end := bytes.Index(js, []byte("// ---------- board ----------")), bytes.Index(js, []byte("// ---------- archive ----------"))
 	if start < 0 || end < start {
 		t.Fatal("app.js lacks the board section")
 	}
 	for _, want := range []string{
 		"const order = b.statuses || statusOrder;",
-		".filter(t => !statusSel.value || t.status === statusSel.value)",
 	} {
 		if !bytes.Contains(js, []byte(want)) {
 			t.Fatalf("app.js lacks %q", want)
 		}
 	}
-	for _, gone := range []string{"draggable: 'true'", "function wireDrop(", "b.lanes"} {
+	for _, gone := range []string{"draggable: 'true'", "function wireDrop(", "b.lanes", "function renderList(", "'#/list'"} {
 		if bytes.Contains(js, []byte(gone)) {
 			t.Fatalf("app.js still has %q", gone)
 		}

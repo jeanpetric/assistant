@@ -28,14 +28,14 @@ func TestShortcutKeys(t *testing.T) {
 	// The table names functions defined elsewhere in app.js; a proxy stands in for them.
 	script := `
 const src = require('fs').readFileSync(process.argv.at(-1), 'utf8');
-const own = new Set(['src', 'shortcuts', 'shortcutFor', 'taskHash', 'taskLink', 'pickedProjectHash', 'submitOnCmdEnter']);
+const own = new Set(['src', 'shortcuts', 'shortcutFor', 'taskHash', 'taskLink', 'submitOnCmdEnter']);
 const stubs = new Proxy({}, { has: (_, k) => !own.has(k) && !(k in globalThis), get: () => () => {} });
-const api = (function () { with (stubs) return eval(src + '; ({ shortcutFor, taskHash, taskLink, pickedProjectHash, submitOnCmdEnter })'); })();
+const api = (function () { with (stubs) return eval(src + '; ({ shortcutFor, taskHash, taskLink, submitOnCmdEnter })'); })();
 const key = (code, key, mods = {}) => ({ code, key, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false, repeat: false, ...mods });
 const cases = [
   [key('KeyB', '∫', { altKey: true }), true, '⌥B'],
   [key('KeyB', '∫', { altKey: true }), false, '⌥B'],
-  [key('KeyL', '¬', { altKey: true }), true, '⌥L'],
+  [key('KeyL', '¬', { altKey: true }), true, null],
   [key('KeyS', 'ß', { altKey: true }), true, '⌥S'],
   [key('KeyS', 'ß', { altKey: true }), false, '⌥S'],
   [key('KeyG', '©', { altKey: true }), true, '⌥G'],
@@ -66,14 +66,6 @@ const cases = [
   [key('KeyB', '∫', { altKey: true, repeat: true }), true, null],
   [key('Escape', 'Escape'), true, null],
 ];
-for (const [hash, want] of [['#/list', '#/list'], ['#/board', '#/board'], ['', '#/board'],
-    ['#/archive', '#/board'], ['#/task/3', '#/board'], ['#/listing', '#/board']]) {
-  const got = api.pickedProjectHash(hash);
-  if (got !== want) {
-    console.log(JSON.stringify({ hash, want, got }));
-    process.exitCode = 1;
-  }
-}
 // taskHash: a task link, with or without a session, names what the task dialog opens; other links name nothing.
 for (const [hash, want] of [['#/task/7', { id: 7, session: 0 }], ['#/task/7/s/3', { id: 7, session: 3 }], ['#/board', null],
     ['', null], [undefined, null], ['#/session/5', null], ['#/tasks/7', null], ['#/task/7x', null], ['#/list', null]]) {

@@ -38,7 +38,7 @@ func TestSessionDialogStaysInBackground(t *testing.T) {
 	}
 	script := `
 const f = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; afterSessionStart');
-for (const [hash, want] of [['', null], ['#/board', null], ['#/list', null], ['#/task/3', null], ['#/task/3/s/4', null],
+for (const [hash, want] of [['', null], ['#/board', null], ['#/task/3', null], ['#/task/3/s/4', null],
   ['#/memory', null], ['#/sessions', '#/sessions'], ['#/session/5', '#/session/9']]) {
   if (f(hash, 9) !== want) { console.log(hash, f(hash, 9), 'want', want); process.exitCode = 1; }
 }
