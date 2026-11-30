@@ -45,7 +45,7 @@ for (const [p, want] of [[{ id: 1, name: 'Work', watched: 2 }, 'Work (2)'], [{ i
 	}
 }
 
-// The ⌥J picker names a watched task by id and title, then its project and lane.
+// The ⌥J picker names a watched task by id and title, then its project and status.
 func TestWatchedPickerLabel(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -65,14 +65,15 @@ func TestWatchedPickerLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `
+const statusText = { running: 'Running', review: 'For review' };
 const f = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; watchedLabel');
-const ps = [{ id: 1, name: 'Work' }], ls = [{ id: 3, name: 'In progress' }];
+const ps = [{ id: 1, name: 'Work' }];
 for (const [t, want] of [
-  [{ id: 7, title: 'Fix it', project_id: 1, lane_id: 3 }, '#7 Fix it| · Work · In progress'],
-  [{ id: 8, title: 'Gone', project_id: 9, lane_id: 3 }, '#8 Gone| · In progress'],
-  [{ id: 9, title: 'Nowhere', project_id: 9, lane_id: 9 }, '#9 Nowhere|'],
+  [{ id: 7, title: 'Fix it', project_id: 1, status: 'running' }, '#7 Fix it| · Work · Running'],
+  [{ id: 8, title: 'Gone', project_id: 9, status: 'review' }, '#8 Gone| · For review'],
+  [{ id: 9, title: 'Nowhere', project_id: 9, status: 'odd' }, '#9 Nowhere|'],
 ]) {
-  const got = f(t, ps, ls).join('|');
+  const got = f(t, ps).join('|');
   if (got !== want) { console.log(got, 'want', want); process.exitCode = 1; }
 }
 `
@@ -122,7 +123,7 @@ for (const [st, want] of [
 	}
 }
 
-// The ⌥S search notes each found task's project, then its lane or that it is archived.
+// The ⌥S search notes each found task's project, then its status or that it is archived.
 func TestSearchNote(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -132,7 +133,7 @@ func TestSearchNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(js, []byte("run: searchDialog")) || !bytes.Contains(js, []byte("searchNote(t, state.board.projects, state.board.all_lanes)")) {
+	if !bytes.Contains(js, []byte("run: searchDialog")) || !bytes.Contains(js, []byte("searchNote(t, state.board.projects)")) {
 		t.Fatal("⌥S does not open the task search")
 	}
 	start := bytes.Index(js, []byte("function searchNote("))
@@ -145,14 +146,15 @@ func TestSearchNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `
+const statusText = { running: 'Running' };
 const f = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; searchNote');
-const ps = [{ id: 1, name: 'Work' }], ls = [{ id: 3, name: 'Doing' }];
+const ps = [{ id: 1, name: 'Work' }];
 for (const [t, want] of [
-  [{ id: 7, project_id: 1, lane_id: 3 }, ['Work', 'Doing']],
-  [{ id: 8, project_id: 1, lane_id: 3, archived_at: '2026-01-01T00:00:00Z' }, ['Work', 'archived']],
-  [{ id: 9, project_id: 9, lane_id: 9 }, [undefined, undefined]],
+  [{ id: 7, project_id: 1, status: 'running' }, ['Work', 'Running']],
+  [{ id: 8, project_id: 1, status: 'running', archived_at: '2026-01-01T00:00:00Z' }, ['Work', 'archived']],
+  [{ id: 9, project_id: 9, status: 'odd' }, [undefined, undefined]],
 ]) {
-  const got = f(t, ps, ls);
+  const got = f(t, ps);
   if (JSON.stringify(got) !== JSON.stringify(want)) { console.log(JSON.stringify(got), 'want', JSON.stringify(want)); process.exitCode = 1; }
 }
 `

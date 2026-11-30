@@ -20,9 +20,10 @@ import (
 
 // ---- board & meta ----
 
-// board returns the lanes and the tasks of one project (?project_id=, else the
-// first project), plus every project to switch to. lanes are those the
-// project shows (see shownLanes), all_lanes every lane.
+// board returns the tasks of one project (?project_id=, else the first
+// project; 0 for all of them is not offered here), in the order of statuses
+// (the groups a list shows, in order), plus every project to switch to.
+// lanes and all_lanes are the lanes, kept for now, unused.
 func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	lanes, err := s.app.Store.Lanes(ctx)
@@ -122,7 +123,8 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"projects": projects, "project_id": projectID, "lanes": shown, "all_lanes": lanes, "tasks": tasks, "fields": fields, "kinds": kinds,
+	writeJSON(w, 200, map[string]any{"projects": projects, "project_id": projectID, "lanes": shown, "all_lanes": lanes, "tasks": tasks,
+		"statuses": store.TaskStatuses, "fields": fields, "kinds": kinds,
 		"running": runningByTask, "running_limits": limitsByTask, "running_context": contextByTask, "needs_input": needsInput,
 		"agent_status": agentStatus, "workflows": workflows})
 }
@@ -543,12 +545,19 @@ func (s *Server) deleteKind(w http.ResponseWriter, r *http.Request) {
 
 // ---- tasks ----
 
+// createTask creates a task in its project's backlog; ready: true makes it
+// ready at once, its workflow starting (ready_error says why it could not).
+// lane_id is ignored.
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
-	var t store.Task
-	if err := decode(r, &t); err != nil {
+	var in struct {
+		store.Task
+		Ready bool `json:"ready"`
+	}
+	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
+	t := in.Task
 	if strings.TrimSpace(t.Title) == "" {
 		writeErr(w, badRequest{"title is required"})
 		return
@@ -561,13 +570,30 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	t.LaneID = 0
 	t.Fields = s.app.WithLinkFields(r.Context(), t.Description, t.Fields)
 	t, err := s.app.Store.CreateTask(r.Context(), t)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 201, t)
+	out := createdTask{Task: t}
+	if in.Ready {
+		if _, err := s.app.Ready(r.Context(), t.ID, ""); err != nil {
+			out.ReadyError = err.Error()
+		}
+		if out.Task, err = s.app.Store.Task(r.Context(), t.ID); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	writeJSON(w, 201, out)
+}
+
+// createdTask is a new task; ReadyError says why it could not be made ready.
+type createdTask struct {
+	store.Task
+	ReadyError string `json:"ready_error,omitempty"`
 }
 
 func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
@@ -916,6 +942,8 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
+// moveTask places a task of the backlog at index in it (409 for a task
+// elsewhere); lane_id is ignored.
 func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -923,28 +951,17 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		LaneID int64 `json:"lane_id"`
-		Index  int   `json:"index"`
+		Index int `json:"index"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	// Moving a task by hand is the user's next step after its agents' turns:
-	// how they ended has been seen. Sessions the move starts are not touched.
-	if err := s.app.Store.SeeTaskSessions(r.Context(), id); err != nil {
+	if err := s.app.Store.MoveInBacklog(r.Context(), id, in.Index); err != nil {
 		writeErr(w, err)
 		return
 	}
-	started, err := s.app.MoveTask(r.Context(), id, in.LaneID, in.Index)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if started == nil {
-		started = []store.Session{}
-	}
-	writeJSON(w, 200, map[string]any{"started": started})
+	writeJSON(w, 200, map[string]any{"started": []store.Session{}})
 }
 
 // searchTasks finds tasks of every project, archived ones included, by
@@ -1049,12 +1066,13 @@ type sessionInput struct {
 	Model          string  `json:"model"`
 	Workdir        string  `json:"workdir"`
 	IncludeContext bool    `json:"include_context"`
-	DoneLaneID     *int64  `json:"done_lane_id"` // task sessions only
+	DoneLaneID     *int64  `json:"done_lane_id"` // ignored: a turn's end sets the task's status
 	SkillID        *int64  `json:"skill_id"`     // task sessions only: the first turn applies it, prompt optional
 	ProjectID      int64   `json:"project_id"`   // standalone sessions only: runs in the project's directory
 	ContextFrom    []int64 `json:"context_from"` // standalone sessions only: the tasks its new task builds on
 	Watched        bool    `json:"watched"`      // standalone sessions only: watch its new task
 	ReportTo       *int64  `json:"report_to"`    // the session told how each of this one's turns ends
+	Ready          bool    `json:"ready"`        // standalone sessions only: its new task is ready, the session its conversation
 }
 
 func (in *sessionInput) validate() error {
@@ -1146,7 +1164,7 @@ func (s *Server) startStandaloneSession(w http.ResponseWriter, r *http.Request) 
 	}
 	sess, err := s.app.StartSessionInNewTask(r.Context(), app.StartOpts{
 		Prompt: in.Prompt, Title: in.Title, Mode: in.Mode, Agent: in.Agent, Model: in.Model, Workdir: in.Workdir, ProjectID: in.ProjectID,
-		ContextFrom: in.ContextFrom, Watched: in.Watched, ReportTo: in.ReportTo,
+		ContextFrom: in.ContextFrom, Watched: in.Watched, ReportTo: in.ReportTo, Ready: in.Ready,
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -1189,17 +1207,13 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 		}
 		prompt = s.app.TaskBrief(r.Context(), t) + "\n\n---\n\n" + prompt
 	}
-	if err := s.checkLane(r.Context(), in.DoneLaneID, "done_lane_id"); err != nil {
-		writeErr(w, err)
-		return
-	}
 	if err := s.checkSession(r.Context(), in.ReportTo, "report_to"); err != nil {
 		writeErr(w, err)
 		return
 	}
 	sess, err := s.app.StartSession(r.Context(), app.StartOpts{
 		TaskID: id, Prompt: prompt, Title: in.Title, Mode: in.Mode, Agent: in.Agent, Model: in.Model, Workdir: in.Workdir,
-		DoneLaneID: in.DoneLaneID, SkillID: in.SkillID, ReportTo: in.ReportTo,
+		SkillID: in.SkillID, ReportTo: in.ReportTo,
 	})
 	if err != nil {
 		writeErr(w, err)

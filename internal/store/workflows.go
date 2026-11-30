@@ -13,6 +13,9 @@ const (
 	StepSkill   = "skill"   // an agent session on the task with a skill
 	StepCommand = "command" // a shell command; its exit code is the verdict
 	StepGate    = "gate"    // waits for the user to approve or reject
+	// StepConversation is an agent session the user talks with, turn by
+	// turn; it passes when the user finishes it (or the agent reports pass).
+	StepConversation = "conversation"
 )
 
 // Workflow run statuses. A run is active while running or needs_you.
@@ -35,6 +38,7 @@ const (
 	StepSkipped  = "skipped"
 	StepApproved = "approved"
 	StepRejected = "rejected"
+	StepWaiting  = "waiting" // a conversation waits for the user's message
 )
 
 // WorkflowStep is one step of a workflow's phase. ID is stable within the
@@ -62,8 +66,9 @@ type WorkflowPhase struct {
 	Steps []WorkflowStep `json:"steps"`
 }
 
-// Workflow is a task kind's workflow: its phases in order, the lane a task
-// goes to when one starts (StartLaneID) and when it ends (DoneLaneID).
+// Workflow is a task kind's workflow: its phases in order. StartLaneID and
+// DoneLaneID, the lanes it used to move its task to, are kept but unused.
+// Builtin marks the built-in Conversation of a kind without its own.
 type Workflow struct {
 	ID          int64           `json:"id"`
 	Kind        string          `json:"kind"`
@@ -71,8 +76,29 @@ type Workflow struct {
 	Phases      []WorkflowPhase `json:"phases"`
 	StartLaneID *int64          `json:"start_lane_id"`
 	DoneLaneID  *int64          `json:"done_lane_id"`
+	Builtin     bool            `json:"builtin,omitempty"`
 	CreatedAt   time.Time       `json:"created_at"`
 	UpdatedAt   time.Time       `json:"updated_at"`
+}
+
+// BuiltinWorkflowName names the workflow of a kind without its own.
+const BuiltinWorkflowName = "Conversation"
+
+// BuiltinWorkflow is the workflow of a kind without its own: one phase with
+// one conversation step. It is not stored.
+func BuiltinWorkflow(kind string) Workflow {
+	return Workflow{Kind: kind, Name: BuiltinWorkflowName, Builtin: true, Phases: []WorkflowPhase{
+		{Name: BuiltinWorkflowName, Steps: []WorkflowStep{{ID: "conversation", Name: BuiltinWorkflowName, Type: StepConversation}}},
+	}}
+}
+
+// WorkflowFor is the kind's workflow, or the built-in one if it has none.
+func (s *Store) WorkflowFor(ctx context.Context, kind string) (Workflow, error) {
+	w, err := s.WorkflowByKind(ctx, kind)
+	if errors.Is(err, ErrNotFound) {
+		return BuiltinWorkflow(kind), nil
+	}
+	return w, err
 }
 
 // Step finds a step of the workflow by its id; ok false if there is none.

@@ -12,7 +12,7 @@ import (
 // MCP (Model Context Protocol) over the Streamable HTTP transport: clients POST
 // JSON-RPC messages to /mcp and get plain JSON back (no SSE streams, no sessions).
 // Every tool is a call into the JSON API below, so it gets the same validation
-// and behaviour (rules on lane moves, etc.) as the web UI.
+// and behaviour (workflows, statuses, etc.) as the web UI.
 
 const mcpLatestVersion = "2025-06-18"
 
@@ -108,7 +108,7 @@ func prop(typ, desc string) map[string]any { return map[string]any{"type": typ, 
 var (
 	pTaskID    = prop("integer", "Task id")
 	pLaneID    = prop("integer", "Lane id (see get_board)")
-	pProjectID = prop("integer", "Project id (see get_board); every project has its own board on the shared lanes")
+	pProjectID = prop("integer", "Project id (see get_board); every project has its own tasks")
 	pFields    = map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Custom fields by key, e.g. {\"pull_request\": \"https://…\"}; see get_board for the keys. An empty value removes a field. Empty productive, pull_request and slack fields fill themselves from such a link in the description, and pull_request from a PR an agent opens (gh pr create)."}
 	pDueAt     = prop("string", "Due time, RFC 3339 (e.g. 2026-10-21T09:00:00+02:00); a notification fires when it's reached")
 	pKind      = prop("string", "Task kind: one of kinds in get_board or list_kinds (default task)")
@@ -169,8 +169,10 @@ func (s *Server) mcpTools() []mcpTool {
 	}
 	return []mcpTool{
 		{
-			Name:        "get_board",
-			Description: "The kanban board of one project (the first if project_id is left out): every project, the lanes the project shows (in order; all_lanes has every lane, hidden ones included), the project's tasks on the board, custom field definitions, the task kinds, how many agent sessions run per task and, per task id, agent_status: what its agents are up to (" + agentStatusDoc + "). Start here to find project, lane and task ids.",
+			Name: "get_board",
+			Description: "The task list of one project (the first if project_id is left out): every project, the project's tasks that are not archived, in the order of statuses (the groups the list shows: needs_you, review, running, backlog in its manual order, done), " +
+				"custom field definitions, the task kinds, how many agent sessions run per task, per task id agent_status: what its agents are up to (" + agentStatusDoc + "), and workflows: per task in a workflow its phase. " +
+				taskStatusDoc + " (lanes and all_lanes are the old board's, no longer used.) Start here to find project and task ids.",
 			InputSchema: schema(nil, map[string]any{"project_id": pProjectID}),
 			call:        list("/api/board", "project_id"),
 			post:        boardSummary,
@@ -186,19 +188,21 @@ func (s *Server) mcpTools() []mcpTool {
 			post:        taskWithoutTranscripts,
 		},
 		{
-			Name:        "create_task",
-			Description: "Add a task to a project's board (the first project if project_id is left out), at the end of a lane (the first lane if lane_id is left out).",
+			Name: "create_task",
+			Description: "Add a task to the end of a project's backlog (the first project if project_id is left out). With ready: true it is made ready at once: its kind's workflow starts; " +
+				"ready_error in the result says why it could not, and the task stays in the backlog then. Make a task ready only when the user asked for the work to start.",
 			InputSchema: schema([]string{"title"}, map[string]any{
 				"title": prop("string", "Short title"), "description": prop("string", "Markdown description"), "project_id": pProjectID,
-				"kind": pKind, "lane_id": pLaneID, "workdir": pWorkdir, "due_at": pDueAt, "fields": pFields, "context_from": pContextFrom,
+				"kind": pKind, "workdir": pWorkdir, "due_at": pDueAt, "fields": pFields, "context_from": pContextFrom,
 				"memories": pMemories,
-				"watched":  prop("boolean", "Watch the task: the project picker counts watched tasks; moving it to Done stops watching"),
+				"watched":  prop("boolean", "Watch the task: the project picker counts watched tasks; once it is done it is no longer watched"),
+				"ready":    prop("boolean", "Start the task's workflow at once (default false: it waits in the backlog)"),
 			}),
 			call: fixed("POST", "/api/tasks", true),
 		},
 		{
 			Name:        "update_task",
-			Description: "Change a task's title, description, kind, workdir, due time, custom fields, the tasks it builds on (context_from replaces the list), its memories (memories replaces the list), whether the user watches it, or project (it goes to the end of its lane there). Only the given keys change; due_at null clears it. Use move_task to change its lane.",
+			Description: "Change a task's title, description, kind, workdir, due time, custom fields, the tasks it builds on (context_from replaces the list), its memories (memories replaces the list), whether the user watches it, or project (it goes to the end of the backlog there). Only the given keys change; due_at null clears it. Its status changes through its workflow (start_workflow), not here.",
 			InputSchema: schema([]string{"task_id"}, map[string]any{
 				"task_id": pTaskID, "project_id": pProjectID, "title": prop("string", "New title"), "description": prop("string", "New description (replaces the old one)"),
 				"kind": pKind, "workdir": pWorkdir, "due_at": map[string]any{"type": []string{"string", "null"}, "description": pDueAt["description"]}, "fields": pFields,
@@ -209,9 +213,9 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name:        "move_task",
-			Description: "Move a task to a lane, at a position (0 = top). Transition rules for that lane may start agent sessions; they are listed in the result.",
-			InputSchema: schema([]string{"task_id", "lane_id"}, map[string]any{
-				"task_id": pTaskID, "lane_id": pLaneID, "index": prop("integer", "Position in the lane, 0 = top (default)"),
+			Description: "Move a task of the backlog to a position in it (0 = top): only the backlog has a manual order; a task elsewhere is refused.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{
+				"task_id": pTaskID, "index": prop("integer", "Position in the project's backlog, 0 = top (default)"),
 			}),
 			call: byID("POST", "/api/tasks/%d/move", "task_id", true),
 		},
@@ -241,7 +245,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name:        "list_watched_tasks",
-			Description: "Watched tasks on the board, of every project: by project, then lane, each with its agent_status if it has one. Done ends watching a task.",
+			Description: "Watched tasks that are not archived, of every project: by project, then by status (needs_you, review, running, backlog, done), each with its status and its agent_status if it has one. A task that becomes done is no longer watched.",
 			InputSchema: schema(nil, map[string]any{}),
 			call:        list("/api/watched"),
 		},
@@ -301,7 +305,8 @@ func (s *Server) mcpTools() []mcpTool {
 			Name: "start_session",
 			Description: "Start an agent session (Claude Code or Gemini CLI) on a task, running prompt in the task's working directory. " +
 				"With skill_id the session's first turn applies that skill to the task instead (see list_skills), given the task's context; " +
-				"prompt, optional then, goes with it as more context. That turn ends like any other: the skill's artifact is kept and done_lane_id applies.",
+				"prompt, optional then, goes with it as more context. That turn ends like any other: the skill's artifact is kept. " +
+				"A session started this way is not the task's workflow: a task in the backlog stays there (it shows as running meanwhile); one for review or done is running while the turn runs, then for review again.",
 			InputSchema: schema([]string{"task_id"}, map[string]any{
 				"task_id": pTaskID, "prompt": prop("string", "What the agent should do; required unless skill_id is given"), "title": prop("string", "Session title (default: the prompt's first line, or the skill's name)"),
 				"skill_id":        prop("integer", "Start the session by applying this skill to the task"),
@@ -310,7 +315,6 @@ func (s *Server) mcpTools() []mcpTool {
 				"agent":           prop("string", "CLI the session runs on: claude or gemini (default: the app's)"),
 				"model":           prop("string", "Model, e.g. opus for claude or flash for gemini (default: the CLI's)"),
 				"workdir":         pWorkdir,
-				"done_lane_id":    prop("integer", "Move the task to this lane once the agent finishes successfully"),
 				"report_to":       pReportTo,
 			}),
 			call: byID("POST", "/api/tasks/%d/sessions", "task_id", true),
@@ -616,8 +620,9 @@ func (s *Server) mcpTools() []mcpTool {
 		{
 			Name: "list_workflows",
 			Description: "The workflows, at most one per task kind: phases in order, each with steps that run side by side " +
-				"(type skill with skill_id, command with a shell command template and fail_codes, the exit codes that fail it (others need the user; empty: any non-zero), or gate for the user's approval; fixer_skill_id fixes a failed step, " +
-				"up to max_rounds per phase), and the lanes a task goes to when one starts and when it is done.",
+				"(type skill with skill_id, command with a shell command template and fail_codes, the exit codes that fail it (others need the user; empty: any non-zero), gate for the user's approval, " +
+				"or conversation: a session the user talks with turn by turn, with an optional skill_id, which passes when the user finishes it; fixer_skill_id fixes a failed step, " +
+				"up to max_rounds per phase). Every kind is listed: one without its own has the built-in Conversation (builtin: true). start_lane_id and done_lane_id are no longer used.",
 			InputSchema: schema(nil, map[string]any{}),
 			call:        fixed("GET", "/api/workflows", false),
 		},
@@ -625,20 +630,21 @@ func (s *Server) mcpTools() []mcpTool {
 			Name: "get_workflow",
 			Description: "A task's workflow: run, its latest run (status running, needs_you with reason, done, stopped or rejected; phase, round, " +
 				"its copy of the workflow and per step status, session_id, fixer_session_id, summary, findings, a command's output and exit_code), " +
-				"null if it never ran one; available, whether the task's kind has a workflow to start.",
+				"null if it never ran one; workflow, the name of the one start_workflow starts (the kind's, else the built-in Conversation).",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
 			call:        byID("GET", "/api/tasks/%d/workflow", "task_id", false),
 		},
 		{
 			Name: "start_workflow",
-			Description: "Start the workflow of the task's kind on it: the task moves to the workflow's start lane and the first phase's steps start. " +
-				"While it runs, no transition rule or skill automation acts on the task. Only when the user asked for it.",
-			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
-			call:        byID("POST", "/api/tasks/%d/workflow/start", "task_id", false),
+			Description: "Make the task ready: the workflow of its kind (the built-in Conversation if it has none) starts on it, the task is running and the first phase's steps start; " +
+				"prompt, if given, is the first message of its conversation. While it runs, the workflow alone sets the task's status: needs_you when it waits for the user, review once it is done. " +
+				"Only when the user asked for it.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID, "prompt": prop("string", "The first message of the workflow's conversation (default: the task with its context)")}),
+			call:        byID("POST", "/api/tasks/%d/ready", "task_id", true),
 		},
 		{
 			Name:        "stop_workflow",
-			Description: "Stop the task's workflow: its running step and fixer sessions are cancelled and its commands killed. Only when the user asked for it.",
+			Description: "Stop the task's workflow: its running step and fixer sessions are cancelled and its commands killed, and the task is back in the backlog. Only when the user asked for it.",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
 			call:        byID("POST", "/api/tasks/%d/workflow/stop", "task_id", false),
 		},
@@ -691,8 +697,8 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "assistant", "version": "1"},
-			"instructions": "The user's personal kanban board. Each project has its own board of tasks on the shared lanes; " +
-				"call get_board first for project, lane and task ids. " +
+			"instructions": "The user's personal task list. Each project has its own tasks, each with a status set by its workflow " +
+				"(backlog, running, needs_you, review, done); call get_board first for project and task ids. " +
 				"Memories keep lasting knowledge across tasks; use remember to add to one. " +
 				"Agent sessions run Claude Code on a task. Archive rather than delete unless told otherwise.",
 		}
@@ -788,7 +794,13 @@ func (r *recorder) Write(b []byte) (int, error) { return r.body.Write(b) }
 func (r *recorder) WriteHeader(status int)      { r.status = status }
 
 // agentStatusDoc explains a task's agent_status to agents using the tools.
-const agentStatusDoc = `{status, session_id, reason}; status is running, needs_you (reason says why), finished (the last turn ended; its result wants a look), done (it ended well and the task reached the session's done lane), failed (reason has the error) or cancelled. Outcomes show until the user dismisses the session, moves the task or a new turn starts`
+const agentStatusDoc = `{status, session_id, reason}; status is running, needs_you (reason says why), finished (the last turn ended; its result wants a look), done (it ended well and the task is for review or done), failed (reason has the error) or cancelled. Outcomes show until the user dismisses the session, acts on the task (Ready, Approve, a status) or a new turn starts`
+
+// taskStatusDoc says what a task's status is.
+const taskStatusDoc = `Each task has a status: backlog (an idea, nothing happens; a task in the backlog shows as running while a session runs on it, stored_status stays backlog), ` +
+	`running (its workflow or an agent works on it), needs_you (its workflow waits for the user), review (the work is done and waits for the user's Approve) or done. ` +
+	`A task leaves the backlog when it is made ready: its kind's workflow starts (a kind without its own goes through the built-in Conversation: a session the user talks with until they finish it). ` +
+	`A turn on a task for review or done makes it running, then for review again. Approve and setting a status by hand are the user's alone.`
 
 // boardSummary drops UI-only data (usage limits) from the board.
 func boardSummary(raw []byte) ([]byte, error) {

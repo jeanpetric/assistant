@@ -198,10 +198,10 @@ func TestQueuedMessages(t *testing.T) {
 	ctx := context.Background()
 	lanes := lanesByName(t, a)
 	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lanes["In progress"]})
-	done := lanes["Done"]
+	a.Store.SetTaskStatus(ctx, task.ID, store.TaskReview)
 
 	r.block = make(chan struct{})
-	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "first", DoneLaneID: &done})
+	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "first"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,8 +220,8 @@ func TestQueuedMessages(t *testing.T) {
 	if err := a.Store.DeleteQueuedMessage(ctx, got.Queued[1].ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("deleting it twice: %v", err)
 	}
-	if tk, _ := a.Store.Task(ctx, task.ID); tk.LaneID != lanes["In progress"] {
-		t.Fatalf("task moved while the agent worked: lane %d", tk.LaneID)
+	if tk, _ := a.Store.Task(ctx, task.ID); tk.Status != store.TaskRunning {
+		t.Fatalf("task %s while the agent worked", tk.Status)
 	}
 	close(r.block)
 	a.Wait() // a turn starts the next before it counts as finished
@@ -243,8 +243,8 @@ func TestQueuedMessages(t *testing.T) {
 	if strings.Join(users, "|") != "first|second|third" {
 		t.Fatalf("user messages = %v", users)
 	}
-	if tk, _ := a.Store.Task(ctx, task.ID); tk.LaneID != done {
-		t.Fatalf("task should move to done after the last queued turn, lane %d", tk.LaneID)
+	if tk, _ := a.Store.Task(ctx, task.ID); tk.Status != store.TaskReview {
+		t.Fatalf("task should be for review after the last queued turn: %s", tk.Status)
 	}
 
 	// An idle session takes a message at once.
@@ -486,71 +486,42 @@ func TestSessionInNewTaskBuildsOn(t *testing.T) {
 	}
 }
 
-// A new session's task starts in the lane set for new sessions (In progress
-// by default), or the first lane when none is set.
-func TestSessionInNewTaskLane(t *testing.T) {
-	a, _ := newApp(t)
+// A new session's task (⌥P) is ready: its workflow's conversation is the
+// session, the prompt its first message; once the agent's turn ends the task
+// needs the user. Without Ready the task stays in the backlog, showing as
+// running while the session runs.
+func TestSessionInNewTaskReady(t *testing.T) {
+	a, r := newApp(t)
 	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	sess, err := a.StartSessionInNewTask(ctx, StartOpts{Prompt: "go"})
+	sess, err := a.StartSessionInNewTask(ctx, StartOpts{Prompt: "what is up?", Ready: true, Model: "sonnet"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
-	if task, _ := a.Store.Task(ctx, sess.TaskID); task.LaneID != lanes["In progress"] {
-		t.Fatalf("lane = %d, want In progress (%d)", task.LaneID, lanes["In progress"])
+	if sess.Trigger != WorkflowTrigger || sess.Model != "sonnet" || sess.Title != "what is up?" {
+		t.Fatalf("session = %+v", sess)
 	}
-	set, _ := a.Store.Settings(ctx)
-	set.SessionLaneID = nil
-	if err := a.Store.SaveSettings(ctx, set); err != nil {
-		t.Fatal(err)
+	if p := r.requests()[0].Prompt; !strings.HasPrefix(p, "what is up?") || !strings.Contains(p, "report_step") {
+		t.Fatalf("prompt = %q", p)
 	}
-	sess, _ = a.StartSessionInNewTask(ctx, StartOpts{Prompt: "go"})
-	a.Wait()
-	if task, _ := a.Store.Task(ctx, sess.TaskID); task.LaneID != lanes["Backlog"] {
-		t.Fatalf("lane = %d, want the first lane (%d)", task.LaneID, lanes["Backlog"])
+	task, _ := a.Store.Task(ctx, sess.TaskID)
+	run, _ := a.Store.ActiveWorkflowRun(ctx, task.ID)
+	if task.Status != store.TaskNeedsYou || run.Reason != ConversationTurn || run.Steps[0].Status != store.StepWaiting {
+		t.Fatalf("task %s, run %+v", task.Status, run)
 	}
-}
 
-// A new session's task never moves into its lane, so the session takes the
-// done lane of a rule into that lane, preferring the project's rule.
-func TestSessionInNewTaskTakesRuleDoneLane(t *testing.T) {
-	a, _ := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	todo, wip, review, done := lanes["Todo"], lanes["In progress"], lanes["Review"], lanes["Done"]
-	p, _ := a.Store.CreateProject(ctx, store.Project{Name: "P"})
-
-	sess, err := a.StartSessionInNewTask(ctx, StartOpts{Prompt: "no rule"})
+	r.block = make(chan struct{})
+	plain, err := a.StartSessionInNewTask(ctx, StartOpts{Prompt: "go"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.Wait()
-	if sess.DoneLaneID != nil {
-		t.Fatalf("done lane = %d without a rule", *sess.DoneLaneID)
+	if task, _ := a.Store.Task(ctx, plain.TaskID); task.Status != store.TaskRunning || task.StoredStatus != store.TaskBacklog {
+		t.Fatalf("while it runs: %s (stored %s)", task.Status, task.StoredStatus)
 	}
-
-	a.Store.SaveRule(ctx, store.Rule{Name: "Disabled", ToLaneID: wip, DoneLaneID: &done, Enabled: false, Prompt: "x"})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Start", FromLaneID: &todo, ToLaneID: wip, DoneLaneID: &review, Enabled: true, Prompt: "x"})
-	a.Store.SaveRule(ctx, store.Rule{Name: "P only", ProjectID: &p.ID, ToLaneID: wip, DoneLaneID: &done, Enabled: true, Prompt: "x"})
-
-	sess, _ = a.StartSessionInNewTask(ctx, StartOpts{Prompt: "go"})
+	close(r.block)
 	a.Wait()
-	if sess.DoneLaneID == nil || *sess.DoneLaneID != review {
-		t.Fatalf("done lane = %v, want Review (%d)", sess.DoneLaneID, review)
-	}
-	if task, _ := a.Store.Task(ctx, sess.TaskID); task.LaneID != review {
-		t.Fatalf("task lane = %d, want Review after the turn", task.LaneID)
-	}
-	sess, _ = a.StartSessionInNewTask(ctx, StartOpts{Prompt: "go", ProjectID: p.ID})
-	a.Wait()
-	if sess.DoneLaneID == nil || *sess.DoneLaneID != done {
-		t.Fatalf("project done lane = %v, want Done (%d)", sess.DoneLaneID, done)
-	}
-	sess, _ = a.StartSessionInNewTask(ctx, StartOpts{Prompt: "go", DoneLaneID: &todo})
-	a.Wait()
-	if sess.DoneLaneID == nil || *sess.DoneLaneID != todo {
-		t.Fatalf("explicit done lane = %v, want Todo (%d)", sess.DoneLaneID, todo)
+	if task, _ := a.Store.Task(ctx, plain.TaskID); task.Status != store.TaskBacklog {
+		t.Fatalf("after the turn: %s", task.Status)
 	}
 }
 
@@ -611,102 +582,6 @@ func TestMoveTaskFiresRulesForItsKind(t *testing.T) {
 	a.Wait()
 }
 
-func TestDoneLaneMovesTaskAfterSuccessfulTurn(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	todo, wip, review := lanes["Todo"], lanes["In progress"], lanes["Review"]
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Ship it", LaneID: todo})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Code", ToLaneID: wip, Enabled: true, Prompt: "code", DoneLaneID: &review})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Review", ToLaneID: review, Enabled: true, Prompt: "review"})
-
-	started, err := a.MoveTask(ctx, task.ID, wip, 0)
-	if err != nil || len(started) != 1 || started[0].DoneLaneID == nil || *started[0].DoneLaneID != review {
-		t.Fatalf("started = %+v, %v", started, err)
-	}
-	a.Wait()
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != review {
-		t.Fatalf("task in lane %d, want review %d", got.LaneID, review)
-	}
-	// Arriving in Review fires that lane's rule, which has no done lane: the chain stops there.
-	reqs := r.requests()
-	if len(reqs) != 2 || reqs[1].Prompt != "review" {
-		t.Fatalf("requests = %+v", reqs)
-	}
-	n, _ := a.Store.Notifications(ctx, true)
-	if len(n) != 1 || !strings.Contains(n[0].Message, "moved to Review") {
-		t.Fatalf("notifications = %+v", n)
-	}
-}
-
-func TestDoneLaneSkipped(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("no done lane", func(t *testing.T) {
-		a, _ := newApp(t)
-		lanes := lanesByName(t, a)
-		task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lanes["In progress"]})
-		a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "p"})
-		a.Wait()
-		if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["In progress"] {
-			t.Fatal("task moved without a done lane")
-		}
-	})
-
-	t.Run("failed turn", func(t *testing.T) {
-		a, r := newApp(t)
-		lanes := lanesByName(t, a)
-		review := lanes["Review"]
-		task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lanes["In progress"]})
-		r.err = errors.New("boom")
-		a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "p", DoneLaneID: &review})
-		a.Wait()
-		if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["In progress"] {
-			t.Fatal("failed turn must not move the task")
-		}
-	})
-
-	t.Run("moved by hand during the turn", func(t *testing.T) {
-		a, r := newApp(t)
-		lanes := lanesByName(t, a)
-		review := lanes["Review"]
-		task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lanes["In progress"]})
-		r.block = make(chan struct{})
-		a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "p", DoneLaneID: &review})
-		a.Store.MoveTask(ctx, task.ID, lanes["Done"], 0)
-		close(r.block)
-		a.Wait()
-		if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["Done"] {
-			t.Fatal("a manual move must win over the done lane")
-		}
-	})
-
-	t.Run("done lane switched off mid-turn", func(t *testing.T) {
-		a, r := newApp(t)
-		lanes := lanesByName(t, a)
-		review := lanes["Review"]
-		task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lanes["In progress"]})
-		r.block = make(chan struct{})
-		sess, _ := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "p", DoneLaneID: &review})
-		a.Store.SetSessionDoneLane(ctx, sess.ID, nil)
-		close(r.block)
-		a.Wait()
-		if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["In progress"] {
-			t.Fatal("cleared done lane must not move the task")
-		}
-	})
-
-	t.Run("standalone session", func(t *testing.T) {
-		a, _ := newApp(t)
-		review := lanesByName(t, a)["Review"]
-		sess, err := a.StartSession(ctx, StartOpts{Prompt: "p", DoneLaneID: &review})
-		a.Wait()
-		if err != nil || sess.DoneLaneID != nil {
-			t.Fatalf("standalone session kept a done lane: %+v, %v", sess, err)
-		}
-	})
-}
-
 func TestBadRuleTemplateNotifies(t *testing.T) {
 	a, _ := newApp(t)
 	ctx := context.Background()
@@ -728,7 +603,7 @@ func TestSchedules(t *testing.T) {
 	now := time.Date(2026, 10, 20, 8, 59, 30, 0, time.Local)
 	a.Now = func() time.Time { return now }
 	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Daily digest"})
-	review := lanesByName(t, a)["Review"]
+	a.Store.SetTaskStatus(ctx, task.ID, store.TaskDone)
 
 	if _, err := a.SaveSchedule(ctx, store.Schedule{TaskID: task.ID, Cron: "bad", Action: "agent"}); err == nil {
 		t.Fatal("expected cron error")
@@ -737,7 +612,7 @@ func TestSchedules(t *testing.T) {
 		t.Fatal("expected bad action")
 	}
 	agentSched, err := a.SaveSchedule(ctx, store.Schedule{TaskID: task.ID, Cron: "0 9 * * *", Action: "agent",
-		Prompt: "Summarise: {{.Context}}", Enabled: true, DoneLaneID: &review})
+		Prompt: "Summarise: {{.Context}}", Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,11 +641,12 @@ func TestSchedules(t *testing.T) {
 	for _, n := range notes {
 		msgs = append(msgs, n.Message)
 	}
-	if all := strings.Join(msgs, "|"); len(notes) != 2 || !strings.Contains(all, "Reminder: Daily digest") || !strings.Contains(all, "moved to Review") {
+	if all := strings.Join(msgs, "|"); len(notes) != 1 || !strings.Contains(all, "Reminder: Daily digest") {
 		t.Fatalf("notes = %v", msgs)
 	}
-	if moved, _ := a.Store.Task(ctx, task.ID); moved.LaneID != review {
-		t.Fatal("scheduled session should carry the schedule's done lane")
+	// A done task's scheduled turn puts it up for review again.
+	if got, _ := a.Store.Task(ctx, task.ID); got.Status != store.TaskReview {
+		t.Fatalf("after the scheduled turn: %s", got.Status)
 	}
 	got, _ := a.Store.Schedule(ctx, agentSched.ID)
 	if want := time.Date(2026, 10, 21, 9, 0, 0, 0, time.Local); !got.NextRunAt.Equal(want) || got.LastRunAt == nil {
@@ -896,15 +772,16 @@ func TestResumeWithoutAgentSessionReruns(t *testing.T) {
 	}
 }
 
+// Auto-archive takes the tasks done for longer than the set time, counted
+// from when they became done; no time set turns it off.
 func TestAutoArchive(t *testing.T) {
 	a, _ := newApp(t)
 	ctx := context.Background()
 	now := time.Date(2026, 10, 20, 9, 0, 0, 0, time.Local)
 	a.Now = func() time.Time { return now }
 	a.Store.SetClock(func() time.Time { return now })
-	lane := lanesByName(t, a)
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lane["In progress"]})
-	a.Store.SaveSettings(ctx, store.Settings{ArchiveLaneID: ptr(lane["Done"]), ArchiveAfterMinutes: 60})
+	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T"})
+	a.Store.SaveSettings(ctx, store.Settings{ArchiveAfterMinutes: 60})
 
 	archived := func() bool {
 		t.Helper()
@@ -914,25 +791,24 @@ func TestAutoArchive(t *testing.T) {
 		got, _ := a.Store.Task(ctx, task.ID)
 		return got.ArchivedAt != nil
 	}
-	now = now.Add(2 * time.Hour) // time in other lanes doesn't count
-	a.MoveTask(ctx, task.ID, lane["Done"], -1)
+	now = now.Add(2 * time.Hour) // time in other statuses doesn't count
+	if archived() {
+		t.Fatal("archived from the backlog")
+	}
+	a.Store.SetTaskStatus(ctx, task.ID, store.TaskDone)
 	now = now.Add(59 * time.Minute)
 	if archived() {
 		t.Fatal("archived too early")
 	}
 	now = now.Add(time.Minute)
 	if !archived() {
-		t.Fatal("not archived after an hour in Done")
+		t.Fatal("not archived after an hour done")
 	}
 
-	// Off: no lane, or no duration.
+	// Off: no duration.
 	a.Store.UnarchiveTask(ctx, task.ID)
 	now = now.Add(24 * time.Hour)
-	a.Store.SaveSettings(ctx, store.Settings{ArchiveAfterMinutes: 60})
-	if archived() {
-		t.Fatal("archived with no lane")
-	}
-	a.Store.SaveSettings(ctx, store.Settings{ArchiveLaneID: ptr(lane["Done"])})
+	a.Store.SaveSettings(ctx, store.Settings{})
 	if archived() {
 		t.Fatal("archived with no duration")
 	}
@@ -944,12 +820,10 @@ func TestHandoff(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
 	lanes := lanesByName(t, a)
-	wip, review := lanes["In progress"], lanes["Review"]
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Big refactor", LaneID: wip, Workdir: "/repo"})
+	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Big refactor", LaneID: lanes["In progress"], Workdir: "/repo"})
 
 	old, _ := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "start", Title: "Refactor", Mode: "plan", Model: "sonnet"})
 	a.Wait()
-	a.Store.SetSessionDoneLane(ctx, old.ID, &review)
 
 	if err := a.Handoff(ctx, old.ID, "then open a PR"); err != nil {
 		t.Fatal(err)
@@ -976,15 +850,8 @@ func TestHandoff(t *testing.T) {
 	}
 	child, _ := a.Store.Session(ctx, *got.ChildID)
 	if child.ParentID == nil || *child.ParentID != old.ID || child.TaskID != task.ID || child.Title != "Refactor" ||
-		child.Trigger != "handoff" || child.DoneLaneID == nil || *child.DoneLaneID != review {
+		child.Trigger != "handoff" {
 		t.Fatalf("new session = %+v", child)
-	}
-	// Only the new session's turn finishes the work; writing the brief does not.
-	if tk, _ := a.Store.Task(ctx, task.ID); tk.LaneID != review {
-		t.Fatalf("task in lane %d, want review %d", tk.LaneID, review)
-	}
-	if n, _ := a.Store.Notifications(ctx, true); len(n) != 1 {
-		t.Fatalf("notifications = %+v", n)
 	}
 }
 
@@ -1129,7 +996,6 @@ func TestSkillAutomationRunsAfterTurn(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
 	lanes := lanesByName(t, a)
-	review := lanes["Review"]
 	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Find a queue", Kind: "research", LaneID: lanes["In progress"]})
 	other, _ := a.Store.CreateTask(ctx, store.Task{Title: "Code it", Kind: "coding", LaneID: lanes["In progress"]})
 	sum, err := a.Store.SaveSkill(ctx, store.Skill{Name: "Summary", Body: "Summarise {{.Task.Title}}.", Artifact: true, Model: "fable",
@@ -1139,7 +1005,7 @@ func TestSkillAutomationRunsAfterTurn(t *testing.T) {
 	}
 	a.Store.SaveSkill(ctx, store.Skill{Name: "Notes", Body: "Note it.", Automations: []store.SkillAutomation{{Enabled: true}}})
 
-	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "research", Model: "sonnet", DoneLaneID: &review})
+	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "research", Model: "sonnet"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1163,10 +1029,6 @@ func TestSkillAutomationRunsAfterTurn(t *testing.T) {
 	arts, _ := a.Store.Artifacts(ctx, task.ID)
 	if len(arts) != 1 || arts[0].Skill != "Summary" || arts[0].Content != "ok" || *arts[0].SessionID != sess.ID {
 		t.Fatalf("artifacts = %+v", arts)
-	}
-	// The done lane waits for the skills.
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != review {
-		t.Fatalf("task in lane %d, want %d", got.LaneID, review)
 	}
 	if got, _ := a.Store.Session(ctx, sess.ID); got.Status != store.StatusIdle || got.Model != "sonnet" {
 		t.Fatalf("session = %+v", got)
@@ -1255,8 +1117,7 @@ func TestSummaryAfterTurnForksTheConversation(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
 	lanes := lanesByName(t, a)
-	wip, review := lanes["In progress"], lanes["Review"]
-	research, _ := a.Store.CreateTask(ctx, store.Task{Title: "Research", LaneID: wip, Workdir: "/repo"})
+	research, _ := a.Store.CreateTask(ctx, store.Task{Title: "Research", LaneID: lanes["In progress"], Workdir: "/repo"})
 	r.result = func(req agent.Request) string {
 		if req.Fork {
 			return "Whole session: found X in /repo/x.go."
@@ -1272,7 +1133,7 @@ func TestSummaryAfterTurnForksTheConversation(t *testing.T) {
 	}
 
 	a.Store.CreateTask(ctx, store.Task{Title: "Build", ContextFrom: []int64{research.ID}})
-	sess, _ := a.StartSession(ctx, StartOpts{TaskID: research.ID, Prompt: "dig", Mode: "bypassPermissions", Model: "sonnet", DoneLaneID: &review})
+	sess, _ := a.StartSession(ctx, StartOpts{TaskID: research.ID, Prompt: "dig", Mode: "bypassPermissions", Model: "sonnet"})
 	a.Wait()
 	reqs := r.requests()
 	if len(reqs) != 3 {
@@ -1302,13 +1163,9 @@ func TestSummaryAfterTurnForksTheConversation(t *testing.T) {
 		t.Fatalf("only the finished session is summarised: %+v", other)
 	}
 
-	// A follow-up makes the summary stale; regenerating it moves nothing and
-	// fires no rules.
-	if tk, _ := a.Store.Task(ctx, research.ID); tk.LaneID != review {
-		t.Fatalf("the turn should move the task: lane %d", tk.LaneID)
-	}
-	a.Store.SaveRule(ctx, store.Rule{Name: "Check", ToLaneID: review, Enabled: true, Prompt: "check"})
-	a.Store.MoveTask(ctx, research.ID, wip, 0)
+	// A follow-up makes the summary stale; regenerating it changes nothing
+	// on the task.
+	a.Store.SetTaskStatus(ctx, research.ID, store.TaskReview)
 	a.SendMessage(ctx, solo.ID, "more")
 	a.Wait()
 	before := len(r.requests())
@@ -1327,8 +1184,8 @@ func TestSummaryAfterTurnForksTheConversation(t *testing.T) {
 	if got, _ = a.Store.Session(ctx, sess.ID); got.SummaryStale || got.Summary == "" {
 		t.Fatalf("regenerated = %+v", got)
 	}
-	if tk, _ := a.Store.Task(ctx, research.ID); tk.LaneID != wip {
-		t.Fatalf("a summary must not move the task: lane %d", tk.LaneID)
+	if tk, _ := a.Store.Task(ctx, research.ID); tk.Status != store.TaskReview {
+		t.Fatalf("a summary must not change the task: %s", tk.Status)
 	}
 	if xs, _ := a.Store.Sessions(ctx, research.ID, ""); len(xs) != 2 {
 		t.Fatalf("a summary must not start sessions: %d", len(xs))
@@ -1566,46 +1423,6 @@ func TestRulesPerProject(t *testing.T) {
 	}
 }
 
-func TestRuleRunsSkillInLatestSession(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	wip, review, done := lanes["In progress"], lanes["Review"], lanes["Done"]
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Ship it", LaneID: wip})
-	sk, _ := a.Store.SaveSkill(ctx, store.Skill{Name: "Self-review", Body: "Review {{.Task.Title}}.", Artifact: true})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Review it", FromLaneID: &wip, ToLaneID: review, SkillID: &sk.ID, DoneLaneID: &done, Enabled: true})
-	// A prompt rule on the same move starts a new session; the skill still goes to the one that did the work.
-	a.Store.SaveRule(ctx, store.Rule{Name: "Also", ToLaneID: review, Prompt: "also", Enabled: true})
-
-	// The session's turn ends by moving the task to Review, which fires the rule in that same session.
-	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "code", DoneLaneID: &review})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	reqs := r.requests()
-	if len(reqs) != 3 {
-		t.Fatalf("requests = %+v", reqs)
-	}
-	var skillReq agent.Request
-	for _, q := range reqs[1:] {
-		if strings.HasPrefix(q.Prompt, `Apply the skill "Self-review"`) {
-			skillReq = q
-		}
-	}
-	if !strings.HasSuffix(skillReq.Prompt, "Review Ship it.") || skillReq.ResumeID != "claude-1" {
-		t.Fatalf("skill request = %+v", skillReq)
-	}
-	arts, _ := a.Store.Artifacts(ctx, task.ID)
-	if len(arts) != 1 || arts[0].Skill != "Self-review" || *arts[0].SessionID != sess.ID {
-		t.Fatalf("artifacts = %+v", arts)
-	}
-	// The skill went fine, so the task moves on to the rule's done lane.
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != done {
-		t.Fatalf("task in lane %d, want done %d", got.LaneID, done)
-	}
-}
-
 // With no session on the task, a skill rule starts one with the rule's
 // settings; the skill is its first turn, and the rule's done lane follows it.
 func TestRuleSkillWithoutSessionStartsOne(t *testing.T) {
@@ -1633,9 +1450,6 @@ func TestRuleSkillWithoutSessionStartsOne(t *testing.T) {
 	}
 	if arts, _ := a.Store.Artifacts(ctx, task.ID); len(arts) != 1 || arts[0].Skill != "Guard" || *arts[0].SessionID != started[0].ID {
 		t.Fatalf("artifacts = %+v", arts)
-	}
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != done {
-		t.Fatalf("task in lane %d, want done %d", got.LaneID, done)
 	}
 }
 
@@ -1674,9 +1488,6 @@ func TestRuleSkillWhileLatestRunsStartsNewSession(t *testing.T) {
 	if skillReq.ResumeID != "" || !strings.HasSuffix(skillReq.Prompt, "Guard it.") {
 		t.Fatalf("skill request = %+v", skillReq)
 	}
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != done {
-		t.Fatalf("task in lane %d, want done %d", got.LaneID, done)
-	}
 	if n, _ := a.Store.Notifications(ctx, true); slices.ContainsFunc(n, func(x store.Notification) bool { return strings.HasPrefix(x.Message, "Rule") }) {
 		t.Fatalf("notifications = %+v", n)
 	}
@@ -1690,9 +1501,8 @@ func TestStartSessionWithSkill(t *testing.T) {
 	lanes := lanesByName(t, a)
 	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Spec", Description: "Write the spec", LaneID: lanes["Todo"]})
 	sk, _ := a.Store.SaveSkill(ctx, store.Skill{Name: "Refine", Body: "Refine the spec."})
-	done := lanes["Review"]
 
-	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, SkillID: &sk.ID, Prompt: "The guard found: no tests.", DoneLaneID: &done})
+	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, SkillID: &sk.ID, Prompt: "The guard found: no tests."})
 	if err != nil || sess.Title != "Refine" {
 		t.Fatalf("session = %+v, %v", sess, err)
 	}
@@ -1705,9 +1515,6 @@ func TestStartSessionWithSkill(t *testing.T) {
 	brief, body, extra := strings.Index(p, "Write the spec"), strings.Index(p, "Refine the spec."), strings.Index(p, SkillContextIntro+"\n\nThe guard found: no tests.")
 	if !strings.HasPrefix(p, fmt.Sprintf(NewSkillIntro, "Refine")) || brief < 0 || body < brief || extra < body {
 		t.Fatalf("prompt = %q", p)
-	}
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != done {
-		t.Fatalf("task in lane %d, want done %d", got.LaneID, done)
 	}
 
 	// The prompt is optional with a skill; a skill needs a task and must exist.
@@ -1913,81 +1720,6 @@ func TestSessionPromptsPerProject(t *testing.T) {
 			t.Errorf("session %d system prompt = %q, want %q", i, reqs[i].SystemPrompt, w)
 		}
 	}
-}
-
-func TestMoveRuleMovesTaskAfterTurn(t *testing.T) {
-	ctx := context.Background()
-	setup := func(t *testing.T) (*App, *fakeRunner, map[string]int64, store.Task) {
-		a, r := newApp(t)
-		lanes := lanesByName(t, a)
-		wip, review := lanes["In progress"], lanes["Review"]
-		task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lanes["Todo"]})
-		a.Store.SaveRule(ctx, store.Rule{Name: "Then review", ToLaneID: wip, DoneLaneID: &review, Enabled: true})
-		return a, r, lanes, task
-	}
-
-	t.Run("turn after the move", func(t *testing.T) {
-		a, r, lanes, task := setup(t)
-		if started, err := a.MoveTask(ctx, task.ID, lanes["In progress"], 0); err != nil || len(started) != 0 {
-			t.Fatalf("a move rule starts nothing: %+v, %v", started, err)
-		}
-		if len(r.requests()) != 0 {
-			t.Fatal("a move rule ran an agent")
-		}
-		a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "p"})
-		a.Wait()
-		if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["Review"] {
-			t.Fatalf("task in lane %d, want review", got.LaneID)
-		}
-		n, _ := a.Store.Notifications(ctx, true)
-		if len(n) != 1 || !strings.Contains(n[0].Message, "moved to Review") {
-			t.Fatalf("notifications = %+v", n)
-		}
-	})
-
-	t.Run("not before it", func(t *testing.T) {
-		a, _, lanes, task := setup(t)
-		a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "p"})
-		a.Wait()
-		if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["Todo"] {
-			t.Fatal("task moved without entering the rule's lane")
-		}
-	})
-
-	t.Run("failed turn", func(t *testing.T) {
-		a, r, lanes, task := setup(t)
-		a.MoveTask(ctx, task.ID, lanes["In progress"], 0)
-		r.err = errors.New("boom")
-		a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "p"})
-		a.Wait()
-		if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["In progress"] {
-			t.Fatal("failed turn must not move the task")
-		}
-	})
-
-	t.Run("moved by hand meanwhile", func(t *testing.T) {
-		a, r, lanes, task := setup(t)
-		a.MoveTask(ctx, task.ID, lanes["In progress"], 0)
-		r.block = make(chan struct{})
-		a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "p"})
-		a.MoveTask(ctx, task.ID, lanes["Done"], 0)
-		close(r.block)
-		a.Wait()
-		if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["Done"] {
-			t.Fatal("a manual move must win")
-		}
-	})
-
-	t.Run("session's done lane wins", func(t *testing.T) {
-		a, _, lanes, task := setup(t)
-		a.MoveTask(ctx, task.ID, lanes["In progress"], 0)
-		done := lanes["Done"]
-		a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "p", DoneLaneID: &done})
-		a.Wait()
-		if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != done {
-			t.Fatalf("task in lane %d, want done", got.LaneID)
-		}
-	})
 }
 
 // Agents run in this computer's workdir of the task, project or rule, not the

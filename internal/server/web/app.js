@@ -88,11 +88,6 @@ function modeOptions(includeDefault) {
 }
 
 // Where the task goes when an agent turn finishes successfully; '' keeps it in place.
-function doneLaneSelect(lanes, value, attrs) {
-  return select([['', 'When done: stay in lane'], ...lanes.map(l => [l.id, `When done: move to ${l.name}`])], value ?? '', attrs);
-}
-const doneLaneValue = sel => sel.value ? Number(sel.value) : null;
-
 // Free-text input with suggestions; empty means the CLI's default model.
 function modelInput(value) {
   const list = h('datalist', { id: 'models-' + Math.random().toString(36).slice(2) }, state.meta.models.map(m => h('option', { value: m })));
@@ -240,9 +235,8 @@ function taskWorkdir(t) {
   return t.workdir || (p && p.workdir) || state.meta.workdir;
 }
 
-function laneName(id) {
-  const l = state.board && state.board.all_lanes.find(l => l.id === id);
-  return l ? l.name : '?';
+function statusName(t) {
+  return statusText[t.status] || t.status || '?';
 }
 
 function fieldLinks(task) {
@@ -306,10 +300,10 @@ function runningBadge(n) {
 }
 
 // How a task's latest agent turn ended, shown until the user dismisses the
-// session, moves the task or a new turn starts.
+// session, acts on the task (Ready, Approve, a status) or a new turn starts.
 const outcomes = {
   finished: ['◐ turn finished', 'The agent finished its turn: look at what it did'],
-  done: ['✓ done', 'The agent finished and the task reached its done lane'],
+  done: ['✓ done', 'The agent finished and the task is for review or done'],
   failed: ['✕ failed', 'The agent\'s turn failed'],
   cancelled: ['■ cancelled', 'The agent\'s turn was stopped'],
 };
@@ -368,134 +362,137 @@ function contextEl(tokens, window) {
 
 // ---------- board ----------
 
-let dragId = null;
+// A task's status, as the list's groups and the task's dialog name it.
+const statusText = { needs_you: 'Needs you', review: 'For review', running: 'Running', backlog: 'Backlog', done: 'Done' };
+const statusOrder = ['needs_you', 'review', 'running', 'backlog', 'done'];
 
+// Whether a group of the list is folded: as the user left it, else Done and
+// a backlog of more than 20 tasks are.
+function groupFolded(status, n) {
+  const saved = recall('group.folded.' + status);
+  if (saved) return saved === '1';
+  return status === 'done' || (status === 'backlog' && n > 20);
+}
+
+// The board is the project's tasks as a list grouped by status: Needs you,
+// For review, Running, Backlog (in its own order, with ↑ ↓ and Ready),
+// Done. The server sends them in that order.
 async function renderBoard() {
   const b = await loadBoard();
-  const board = h('div', { class: 'board' });
-  for (const lane of b.lanes) {
-    // The server orders each lane: by due time, then the rest as dragged.
-    const tasks = b.tasks.filter(t => t.lane_id === lane.id);
-    const cards = h('div', { class: 'lane-cards' }, tasks.map(card));
-    const laneEl = h('section', { class: 'lane' },
-      h('div', { class: 'lane-head' },
-        h('span', { class: 'dot', style: lane.color ? `background:${lane.color}` : null }),
-        lane.name, h('span', { class: 'count' }, tasks.length)),
-      cards,
-      h('div', { class: 'lane-add' }, h('input', {
-        placeholder: '+ Add task', 'data-lane': lane.id, onkeydown: async e => {
-          if (e.key !== 'Enter' || !e.target.value.trim()) return;
-          const title = e.target.value.trim();
-          e.target.value = '';
-          await api('POST', '/api/tasks', { title, lane_id: lane.id, project_id: state.projectId });
-          renderBoardInPlace();
-        },
-      })));
-    wireDrop(laneEl, cards, lane.id);
-    board.append(laneEl);
-  }
-  view.replaceChildren(board);
-  every(5000, () => { if (!dragId) renderBoardInPlace(); });
+  const order = b.statuses || statusOrder;
+  view.replaceChildren(h('div', { class: 'status-list' }, order.map(st => statusGroup(b, st, b.tasks.filter(t => t.status === st)))));
+  every(5000, () => renderBoardInPlace());
+}
+
+function statusGroup(b, status, tasks) {
+  const folded = groupFolded(status, tasks.length);
+  const head = h('button', {
+    class: 'ghost group-head', 'aria-expanded': String(!folded),
+    onclick: () => { remember('group.folded.' + status, folded ? '0' : '1'); renderBoardInPlace(); },
+  }, h('span', { class: 'chevron' }, folded ? '▸' : '▾'), h('span', { class: 'status-dot status-' + status }), statusText[status] || status,
+    h('span', { class: 'count' }, tasks.length));
+  // The backlog's own order: the stored backlog only (a backlog task a session runs on shows as running).
+  const backlog = tasks.filter(t => t.stored_status === 'backlog');
+  const add = status === 'backlog' ? h('div', { class: 'task-add' }, h('input', {
+    placeholder: '+ Add task to the backlog', onkeydown: async e => {
+      if (e.key !== 'Enter' || !e.target.value.trim()) return;
+      const title = e.target.value.trim();
+      e.target.value = '';
+      await api('POST', '/api/tasks', { title, project_id: state.projectId });
+      renderBoardInPlace();
+    },
+  })) : null;
+  return h('section', { class: 'status-group group-' + status },
+    head,
+    folded ? null : h('div', { class: 'group-rows' }, add, tasks.map(t => taskRow(t, b, backlog)),
+      tasks.length || add ? null : h('p', { class: 'muted small empty' }, 'None')));
 }
 
 async function renderBoardInPlace() {
-  const scroll = view.querySelector('.board')?.scrollLeft || 0;
+  const scroll = window.scrollY;
   const active = document.activeElement;
-  const focusedLane = active && active.closest('.lane-add') ? active.dataset.lane : null;
-  if (focusedLane && active.value) return; // don't clobber typing
+  const adding = active && active.closest('.task-add');
+  if (adding && active.value) return; // don't clobber typing
   state.timers.forEach(clearInterval);
   state.timers = [];
   await renderBoard();
-  view.querySelector('.board').scrollLeft = scroll;
-  // The re-render replaces the inputs; keep the cursor in the lane's add box.
-  const input = focusedLane && view.querySelector(`.lane-add input[data-lane="${focusedLane}"]`);
-  if (input) { input.value = active.value; input.focus(); }
+  window.scrollTo(0, scroll);
+  // The re-render replaces the input; keep the cursor in it.
+  const input = adding && view.querySelector('.task-add input');
+  if (input) input.focus();
 }
 
-// Under a card whose agent runs: how full its context is and the usage left.
+// Under a task whose agent runs: how full its context is and the usage left.
 function runningMeta(ctx, lim) {
   const parts = [ctx && contextEl(ctx.tokens, ctx.window), lim && limitsEl(lim)].filter(Boolean);
   return parts.length ? h('div', { class: 'card-meta' }, ...parts) : null;
 }
 
-function card(t) {
-  // A click opens the task in a dialog over the board.
-  const el = h('article', { class: 'card', draggable: 'true', onclick: () => openTaskDialog(t.id) },
-    h('div', { class: 'card-title' }, t.title),
-    h('div', { class: 'card-meta' }, watchedBadge(t), kindBadge(t.kind), dueBadge(t), buildsOnBadge(t), needsInputBadge(state.board.needs_input[t.id]), runningBadge(state.board.running[t.id]), outcomeBadge(t.id, state.board.agent_status[t.id]), workflowBadge((state.board.workflows || {})[t.id]), slackBadge(t), fieldLinks(t)),
-    runningMeta(state.board.running_context[t.id], state.board.running_limits[t.id]));
+// The phase of a task's workflow under way, e.g. "Review 3/6", and, while it
+// waits for the user, why.
+function phaseBadge(wf) {
+  if (!wf) return null;
+  const needs = wf.status === 'needs_you';
+  return h('span', {
+    class: 'badge workflow' + (needs ? ' needs-input' : ''),
+    title: `Workflow ${wf.name}: phase ${wf.phase + 1} of ${wf.phases}` + (wf.reason ? ' — ' + wf.reason : ''),
+  }, `⛓ ${wf.phase_name || 'phase'} ${wf.phase + 1}/${wf.phases}`);
+}
+
+// Ready starts the task's workflow; an error (a run under way, another computer's) shows and the task stays.
+async function readyTask(id) {
+  await api('POST', `/api/tasks/${id}/ready`, {});
+  toast('Ready: its workflow started');
+}
+
+async function approveTask(id) {
+  await api('POST', `/api/tasks/${id}/approve`);
+  toast('Approved: done');
+}
+
+// One task of the list: its title, kind, workflow phase and why it needs you, due time, agents; and what
+// its status lets you do: Ready and ↑ ↓ in the backlog, Approve for review, Open when it needs you.
+function taskRow(t, b, backlog) {
+  const wf = (b.workflows || {})[t.id];
+  const act = fn => async e => { e.stopPropagation(); try { await fn(); } finally { renderBoardInPlace(); } };
+  const i = backlog.findIndex(x => x.id === t.id);
+  const move = d => act(() => api('POST', `/api/tasks/${t.id}/move`, { index: i + d }));
+  const actions = t.stored_status === 'backlog' && t.status === 'backlog' ? [
+    h('button', { class: 'ghost small', title: 'Up', disabled: i <= 0, onclick: move(-1) }, '↑'),
+    h('button', { class: 'ghost small', title: 'Down', disabled: i < 0 || i === backlog.length - 1, onclick: move(1) }, '↓'),
+    h('button', { class: 'small', title: 'Start its workflow', onclick: act(() => readyTask(t.id)) }, 'Ready'),
+  ] : t.status === 'review' ? [h('button', { class: 'small', title: 'The work is done: close the task', onclick: act(() => approveTask(t.id)) }, 'Approve')]
+    : t.status === 'needs_you' ? [h('button', { class: 'small', onclick: e => { e.stopPropagation(); openTaskDialog(t.id); } }, 'Open')]
+      : [];
+  const el = h('article', { class: 'task-row status-' + t.status, onclick: () => openTaskDialog(t.id) },
+    h('div', { class: 'grow' },
+      h('div', { class: 'card-title' }, t.title),
+      h('div', { class: 'card-meta' }, watchedBadge(t), kindBadge(t.kind), phaseBadge(wf), dueBadge(t), buildsOnBadge(t),
+        needsInputBadge(b.needs_input[t.id]), runningBadge(b.running[t.id]), outcomeBadge(t.id, b.agent_status[t.id]), slackBadge(t), fieldLinks(t)),
+      wf && wf.status === 'needs_you' && wf.reason ? h('div', { class: 'wf-reason needs small' }, wf.reason) : null,
+      runningMeta(b.running_context[t.id], b.running_limits[t.id])),
+    h('div', { class: 'row task-row-actions' }, actions));
   el.dataset.id = t.id;
-  el.addEventListener('dragstart', e => {
-    dragId = t.id;
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', String(t.id));
-    requestAnimationFrame(() => el.classList.add('dragging'));
-  });
-  el.addEventListener('dragend', () => {
-    dragId = null;
-    el.classList.remove('dragging');
-    document.querySelectorAll('.drop-marker').forEach(m => m.remove());
-    document.querySelectorAll('.lane.drag-over').forEach(l => l.classList.remove('drag-over'));
-  });
   return el;
-}
-
-function dropIndex(container, y) {
-  const cards = [...container.querySelectorAll('.card:not(.dragging)')];
-  const i = cards.findIndex(c => {
-    const r = c.getBoundingClientRect();
-    return y < r.top + r.height / 2;
-  });
-  return { index: i < 0 ? cards.length : i, before: cards[i] };
-}
-
-function wireDrop(laneEl, container, laneId) {
-  const marker = h('div', { class: 'drop-marker' });
-  laneEl.addEventListener('dragover', e => {
-    if (dragId == null) return;
-    e.preventDefault();
-    laneEl.classList.add('drag-over');
-    const { before } = dropIndex(container, e.clientY);
-    if (before) container.insertBefore(marker, before); else container.append(marker);
-  });
-  laneEl.addEventListener('dragleave', e => {
-    if (!laneEl.contains(e.relatedTarget)) {
-      laneEl.classList.remove('drag-over');
-      marker.remove();
-    }
-  });
-  laneEl.addEventListener('drop', async e => {
-    e.preventDefault();
-    const id = dragId;
-    if (id == null) return;
-    const { index, before } = dropIndex(container, e.clientY);
-    marker.remove();
-    laneEl.classList.remove('drag-over');
-    const el = document.querySelector(`.card[data-id="${id}"]`);
-    if (el) { if (before) container.insertBefore(el, before); else container.append(el); }
-    const res = await api('POST', `/api/tasks/${id}/move`, { lane_id: laneId, index });
-    if (res && res.started.length) toast(`Started ${res.started.map(s => s.title).join(', ')}`);
-    renderBoardInPlace();
-  });
 }
 
 // ---------- list ----------
 
 async function renderList() {
   const b = await loadBoard();
-  const laneOrder = Object.fromEntries(b.lanes.map(l => [l.id, l.position]));
+  const rank = Object.fromEntries(statusOrder.map((s, i) => [s, i]));
   const filter = h('input', { placeholder: 'Filter…', oninput: draw });
-  const laneSel = select([['', 'All lanes'], ...b.lanes.map(l => [l.id, l.name])], '', { onchange: draw });
+  const statusSel = select([['', 'All statuses'], ...statusOrder.map(s => [s, statusText[s]])], '', { onchange: draw });
   const tbody = h('tbody');
   function draw() {
     const q = filter.value.toLowerCase();
     const rows = b.tasks
-      .filter(t => !laneSel.value || t.lane_id === Number(laneSel.value))
+      .filter(t => !statusSel.value || t.status === statusSel.value)
       .filter(t => !q || (t.title + ' ' + t.description).toLowerCase().includes(q))
-      .sort((a, c) => laneOrder[a.lane_id] - laneOrder[c.lane_id]); // stable: keeps the server's order within a lane
+      .sort((a, c) => rank[a.status] - rank[c.status]); // stable: keeps the server's order within a status
     tbody.replaceChildren(...rows.map(t => h('tr', { class: 'clickable', onclick: () => openTaskDialog(t.id) },
       h('td', {}, h('div', {}, t.title), t.description ? h('div', { class: 'muted small' }, trunc(t.description, 120)) : null),
-      h('td', {}, laneName(t.lane_id)),
+      h('td', {}, statusText[t.status] || t.status),
       h('td', {}, kindBadge(t.kind) || 'task'),
       h('td', { class: 'small', title: fmtTime(t.due_at) }, dueBadge(t)),
       h('td', {}, needsInputBadge(b.needs_input[t.id]), runningBadge(b.running[t.id]), outcomeBadge(t.id, b.agent_status[t.id]), slackBadge(t), fieldLinks(t)),
@@ -503,8 +500,8 @@ async function renderList() {
   }
   draw();
   view.replaceChildren(h('div', { class: 'panel' },
-    h('div', { class: 'toolbar' }, filter, hint('/'), laneSel),
-    h('table', {}, h('thead', {}, h('tr', {}, ['Task', 'Lane', 'Kind', 'Due', 'Links', 'Updated'].map(x => h('th', {}, x)))), tbody)));
+    h('div', { class: 'toolbar' }, filter, hint('/'), statusSel),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Task', 'Status', 'Kind', 'Due', 'Links', 'Updated'].map(x => h('th', {}, x)))), tbody)));
   filter.focus();
 }
 
@@ -520,17 +517,17 @@ async function renderArchive() {
     const rows = tasks.filter(t => !q || (t.title + ' ' + t.description).toLowerCase().includes(q));
     tbody.replaceChildren(...rows.map(t => h('tr', { class: 'clickable', onclick: () => openTaskDialog(t.id) },
       h('td', {}, h('div', {}, t.title), t.description ? h('div', { class: 'muted small' }, trunc(t.description, 120)) : null),
-      h('td', {}, laneName(t.lane_id)),
+      h('td', {}, statusName(t)),
       h('td', {}, kindBadge(t.kind) || 'task'),
       h('td', {}, fieldLinks(t)),
       h('td', { class: 'muted small', title: fmtTime(t.archived_at) }, ago(t.archived_at)),
       h('td', {}, h('button', {
-        class: 'ghost small', title: 'Back to the end of its lane',
+        class: 'ghost small', title: 'Back to the list, with its status',
         onclick: async e => {
           e.stopPropagation();
           await api('POST', `/api/tasks/${t.id}/unarchive`);
           tasks.splice(tasks.indexOf(t), 1);
-          toast(`Restored to ${laneName(t.lane_id)}`);
+          toast(`Restored: ${statusName(t)}`);
           draw();
         },
       }, 'Restore')))));
@@ -539,7 +536,7 @@ async function renderArchive() {
   view.replaceChildren(h('div', { class: 'panel' },
     h('div', { class: 'toolbar' }, h('h2', { class: 'grow', style: 'flex:1' }, 'Archive'), filter, hint('/')),
     tasks.length
-      ? h('table', {}, h('thead', {}, h('tr', {}, ['Task', 'Lane', 'Kind', 'Links', 'Archived', ''].map(x => h('th', {}, x)))), tbody)
+      ? h('table', {}, h('thead', {}, h('tr', {}, ['Task', 'Status', 'Kind', 'Links', 'Archived', ''].map(x => h('th', {}, x)))), tbody)
       : h('p', { class: 'muted' }, 'Nothing archived yet.')));
   filter.focus();
 }
@@ -690,58 +687,75 @@ async function taskView(id, { every, leave, reload }) {
   // The title heads the dialog's top bar, left of the watch eye.
   const title = h('input', { class: 'title-input', value: t.title, onchange: e => save({ title: e.target.value }) });
 
-  // Watching a task counts it in the ⌥K picker until it reaches Done; ⌥W clicks this icon. The dialog puts
+  // Watching a task counts it in the ⌥K picker until it is done; ⌥W clicks this icon. The dialog puts
   // it in its top bar, beside close.
   const watch = h('button', {
     class: 'ghost small watch-toggle', onclick: async () => { await save({ watched: !t.watched }); drawWatch(); },
   }, '👁');
   const drawWatch = () => {
-    watch.title = t.watched ? 'Watched — click to stop watching (⌥W)' : 'Watch: list this task in ⌥J and count it in the project picker (⌥K) until it reaches Done (⌥W)';
+    watch.title = t.watched ? 'Watched — click to stop watching (⌥W)' : 'Watch: list this task in ⌥J and count it in the project picker (⌥K) until it is done (⌥W)';
     watch.setAttribute('aria-pressed', String(!!t.watched));
     watch.classList.toggle('on', !!t.watched);
   };
   drawWatch();
 
-  // The lane select in the side panel; Done in the top bar (⌥D) moves the task to the lane named Done.
-  const moveTo = async laneId => {
-    const res = await api('POST', `/api/tasks/${id}/move`, { lane_id: laneId, index: -1 });
-    if (res.started.length) toast(`Started ${res.started.map(s => s.title).join(', ')}`);
+  // The task's status and what it lets you do: Ready in the backlog, Approve for review; Done in the top
+  // bar (⌥D) marks it done by hand, Back to backlog puts it back. Both stop a workflow under way.
+  const setStatus = async status => {
+    await api('POST', `/api/tasks/${id}/status`, { status });
     await reloadStatus();
+    workflow.reload();
   };
-  const lane = select(state.board.all_lanes.map(l => [l.id, l.name]), t.lane_id, { onchange: e => moveTo(Number(e.target.value)) });
-  const doneLane = state.board.all_lanes.find(l => l.name.toLowerCase() === 'done');
+  const statusEl = h('div', { class: 'row task-status' });
+  const drawTaskStatus = () => {
+    const backlog = t.stored_status === 'backlog' && !t.archived_at;
+    statusEl.replaceChildren(...[
+      h('span', { class: 'badge status-badge status-' + t.status, title: t.status !== t.stored_status ? 'A session runs on it; it stays in the backlog' : null },
+        statusText[t.status] || t.status),
+      h('span', { class: 'grow' }),
+      backlog ? h('button', { class: 'small', title: 'Start its workflow', onclick: async () => { await readyTask(id); await reloadStatus(); workflow.reload(); } }, 'Ready') : null,
+      t.stored_status === 'review' ? h('button', { class: 'small', title: 'The work is done: close the task', onclick: async () => { await approveTask(id); await reloadStatus(); } }, 'Approve') : null,
+      t.stored_status !== 'backlog' && !t.archived_at ? h('button', {
+        class: 'ghost small', title: 'Back to the backlog; a workflow under way stops',
+        onclick: () => { if (!inWorkflow() || confirm('Stop its workflow and put the task back in the backlog?')) setStatus('backlog'); },
+      }, 'Back to backlog') : null].filter(Boolean));
+  };
+  const inWorkflow = () => workflow.active();
   const done = h('button', {
-    class: 'ghost small done-toggle', title: 'Move the task to Done (⌥D)',
-    onclick: async () => { await moveTo(doneLane.id); toast('Moved to ' + doneLane.name); },
+    class: 'ghost small done-toggle', title: 'Mark the task done (⌥D); a workflow under way stops',
+    onclick: async () => {
+      if (inWorkflow() && !confirm('Stop its workflow and mark the task done?')) return;
+      await setStatus('done');
+      toast('Marked done');
+    },
   }, '✓ Done', hint('⌥D'));
-  const drawDone = () => done.classList.toggle('hidden', !doneLane || t.lane_id === doneLane.id || !!t.archived_at);
+  const drawDone = () => done.classList.toggle('hidden', t.stored_status === 'done' || !!t.archived_at);
   drawDone();
 
   const archived = t.archived_at
     ? h('div', { class: 'row archived-note' }, h('span', { class: 'grow' }, 'Archived ' + ago(t.archived_at)),
       h('button', { class: 'small', onclick: async () => { await api('POST', `/api/tasks/${id}/unarchive`); reload(); } }, 'Restore'))
     : null;
-  // The agent status, redrawn when a session's state or the lane changes.
+  // The agent status, redrawn when a session's state or the task's status changes.
   const agentStatus = h('div', { class: 'card-meta agent-status' });
   const drawStatus = st => agentStatus.replaceChildren(...[agentStatusEl(id, st)].filter(Boolean));
-  // Also catches a move by an agent turn's done lane while the dialog is open.
+  // Also catches a status set by the workflow or an agent's turn while the dialog is open.
   const reloadStatus = () => api('GET', `/api/tasks/${id}`).then(d => {
-    Object.assign(t, { lane_id: d.task.lane_id, watched: d.task.watched });
-    if (document.activeElement !== lane) lane.value = t.lane_id;
+    Object.assign(t, { status: d.task.status, stored_status: d.task.stored_status, watched: d.task.watched });
     drawStatus(d.agent_status);
     drawWatch();
     drawDone();
+    drawTaskStatus();
   });
   drawStatus(data.agent_status);
   side.append(h('div', { class: 'panel' },
     archived,
+    statusEl,
     agentStatus,
     h('label', {}, 'Project'),
     select(state.board.projects.map(p => [p.id, p.name]), t.project_id, {
       onchange: async e => { await save({ project_id: Number(e.target.value) }); toast('Moved to ' + projectName(t.project_id)); },
     }),
-    h('label', {}, 'Lane'),
-    lane,
     h('label', {}, 'Kind'),
     select(state.meta.kinds.map(k => [k, k]), t.kind, { onchange: e => save({ kind: e.target.value }) }),
     h('label', {}, 'Due — you get a notification at this time'),
@@ -805,8 +819,9 @@ async function taskView(id, { every, leave, reload }) {
   drawTabs();
   // An open question shows first; otherwise the tab last looked at.
   showTab(activity.openCount() || recall('task.tab') === 'activity' ? 'activity' : 'sessions');
-  // The workflow's pipeline heads the sessions and the thread.
-  const workflow = workflowPanel(id, data.workflow, { openSession: sid => focus(sid) });
+  // The workflow's pipeline heads the sessions and the thread; its changes redraw the task's status.
+  const workflow = workflowPanel(id, data.workflow, { openSession: sid => focus(sid), changed: () => reloadStatus() });
+  drawTaskStatus();
   const main = h('div', {}, workflow.el, h('div', { class: 'task-tabs' }, tabSessions, tabActivity), sessionsTab, activity.el);
   let sessionsState = JSON.stringify(data.sessions.map(s => [s.id, s.status, s.needs_input, s.seen]));
   every(5000, () => slack.reload());
@@ -1127,13 +1142,12 @@ function newSessionPanel(task, onStarted) {
   };
   drawContextLabel();
   const workdir = workdirSelect('', `Default (${taskWorkdir(task)})`);
-  const doneLane = doneLaneSelect(state.board.all_lanes, '');
   // With a skill the session's first turn applies it (it brings the task's context itself); the prompt, if any, goes along.
   const start = async (skillId = null) => {
     if (!skillId && !prompt.value.trim()) return;
     const s = await api('POST', `/api/tasks/${task.id}/sessions`, {
       prompt: prompt.value, mode: mode.value, agent: agentSel.value, model: model.value, workdir: workdir.value, include_context: ctx.checked,
-      done_lane_id: doneLaneValue(doneLane), ...(skillId ? { skill_id: skillId } : {}),
+      ...(skillId ? { skill_id: skillId } : {}),
     });
     prompt.value = '';
     const full = await api('GET', `/api/sessions/${s.id}`);
@@ -1157,7 +1171,6 @@ function newSessionPanel(task, onStarted) {
       h('div', { class: 'grow', style: 'min-width:200px' }, mode),
       h('div', { class: 'grow', style: 'min-width:140px' }, model, modelList),
       h('div', { class: 'grow', style: 'min-width:200px' }, workdir),
-      h('div', { class: 'grow', style: 'min-width:200px' }, doneLane),
       h('label', { class: 'row', style: 'margin:0' }, ctx, ctxLabel),
       runSkill,
       h('button', { onclick: () => start() }, 'Start', hint('⌘↵'))));
@@ -1299,11 +1312,6 @@ function sessionComponent(session, messages, task) {
   let turnStart = 0; // when the prompt of the latest turn was sent
   const input = h('textarea', { rows: 2, placeholder: 'Reply to continue this session… (⌘↵ to send)' });
   const send = h('button', {}, 'Send', hint('⌘↵'));
-  // Task sessions can change where the task goes when the agent finishes, even mid-run.
-  const doneLane = session.task_id && state.board ? doneLaneSelect(state.board.all_lanes, session.done_lane_id, {
-    class: 'small', style: 'width:auto',
-    onchange: async e => { c.session = await api('PATCH', `/api/sessions/${c.session.id}`, { done_lane_id: doneLaneValue(e.target) }); },
-  }) : null;
   // Applies a skill to the session's work as its next turn.
   const runSkill = state.skills.length ? select([['', 'Run skill…'], ...state.skills.map(sk => [sk.id, sk.name])], '', {
     class: 'small', style: 'width:auto', title: 'Apply a skill to the work of this session',
@@ -1318,7 +1326,7 @@ function sessionComponent(session, messages, task) {
   // A session another node runs goes on only there: here it is read-only.
   const readOnly = h('div', { class: 'read-only-bar muted' });
   const foot = h('div', { class: 'session-foot' }, readOnly, input,
-    h('div', { class: 'row', style: 'margin-top:6px; justify-content:flex-end' }, runSkill, doneLane, send));
+    h('div', { class: 'row', style: 'margin-top:6px; justify-content:flex-end' }, runSkill, send));
   // What tasks building on this one get instead of the transcript; collapsed
   // until opened, and the open state survives redraws.
   const summary = h('details', { class: 'session-summary' });
@@ -1467,7 +1475,6 @@ function sessionComponent(session, messages, task) {
 
   c.update = (s, msgs) => {
     c.session = s;
-    if (doneLane && document.activeElement !== doneLane) doneLane.value = s.done_lane_id ?? '';
     for (const m of msgs) {
       if (m.id <= last) continue; // a refresh and the poll may both fetch it
       appendMessage(body, m);
@@ -1497,7 +1504,6 @@ function schedulesPanel(taskId, schedules) {
     }),
     h('div', { class: 'grow' },
       h('code', {}, x.cron), ' ', h('span', { class: 'badge' }, x.action),
-      x.done_lane_id ? h('span', { class: 'badge' }, '→ ' + laneName(x.done_lane_id)) : null,
       h('div', { class: 'muted small' }, trunc(x.prompt, 80)),
       h('div', { class: 'muted small' }, x.enabled && x.next_run_at ? 'Next: ' + fmtTime(x.next_run_at) : 'Paused')),
     h('button', { class: 'ghost small', onclick: async () => { await api('DELETE', `/api/schedules/${x.id}`); draw(await reload()); } }, '✕'))));
@@ -1508,18 +1514,15 @@ function schedulesPanel(taskId, schedules) {
   const action = select([['agent', 'Run agent'], ['remind', 'Remind me']], 'agent');
   const prompt = h('textarea', { rows: 2, placeholder: 'Prompt (agent) or reminder text. Template vars: {{.Context}}, {{.Task.Title}}, {{.Fields.pull_request}}' });
   const mode = select(modeOptions(true), '');
-  const doneLane = doneLaneSelect(state.board.all_lanes, '');
   return h('div', { class: 'panel' },
     h('h3', {}, 'Recurring'),
     list,
     h('label', {}, 'Cron (min hour day month weekday) or @daily, @hourly'),
     cron, h('label', {}, 'Action'), action, h('label', {}, 'Prompt / message'), prompt, h('label', {}, 'Agent mode'), mode,
-    h('label', {}, 'After the agent finishes'), doneLane,
     h('div', { class: 'row', style: 'margin-top:8px; justify-content:flex-end' }, h('button', {
       onclick: async () => {
         await api('POST', `/api/tasks/${taskId}/schedules`, {
           cron: cron.value, action: action.value, prompt: prompt.value, mode: mode.value, enabled: true,
-          done_lane_id: action.value === 'agent' ? doneLaneValue(doneLane) : null,
         });
         cron.value = prompt.value = '';
         draw(await reload());
@@ -1616,19 +1619,19 @@ async function sessionDialog(opts = {}) {
   // watch: the new task starts out watched (⌘⇧↵).
   const start = async (watch = false) => {
     if (!prompt.value.trim()) return;
-    const s = await api('POST', '/api/sessions', { prompt: prompt.value, project_id: projectId, agent: agentSel.value, model: model.value, mode: mode.value, context_from: buildsOn.ids(), watched: watch });
+    const s = await api('POST', '/api/sessions', { prompt: prompt.value, project_id: projectId, agent: agentSel.value, model: model.value, mode: mode.value, context_from: buildsOn.ids(), watched: watch, ready: true });
     remember('session.agent', agentSel.value);
     remember('session.model', model.value);
     remember('session.mode', mode.value);
     dlg.close();
-    const next = afterSessionStart(location.hash, s.id);
+    const next = s.id ? afterSessionStart(location.hash, s.id) : null;
     if (next) go(next);
-    else toast(`Task #${s.task_id} created, session started`);
+    else toast(s.id ? `Task #${s.task_id} created, session started` : `Task #${s.task_id} created, its workflow started`);
   };
   submitOnCmdEnter([prompt], start);
   dlg.replaceChildren(h('h2', {}, 'New agent session'),
     h('label', {}, 'Prompt'), prompt,
-    h('p', { class: 'muted small' }, 'A new task holds the session: its title is the first line of the prompt, its description the whole prompt.'),
+    h('p', { class: 'muted small' }, 'A new task holds the session, ready: the prompt is the first message of its conversation. Its title is the first line of the prompt, its description the whole prompt.'),
     where,
     buildsOn.el,
     h('div', { class: 'row' },
@@ -1824,50 +1827,23 @@ async function revisionDialog(revisionId, latest, done) {
 
 async function renderSettings() {
   const b = await loadBoard();
-  const [rules, settings, skills, kinds, prompts, workflows] = await Promise.all([api('GET', '/api/rules'), api('GET', '/api/settings'), api('GET', '/api/skills'),
+  const [settings, skills, kinds, prompts, workflows] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/skills'),
     api('GET', '/api/kinds'), api('GET', '/api/session-prompts'), api('GET', '/api/workflows')]);
   state.skills = skills;
   const rerender = () => renderSettings();
 
-  const lanes = h('div', { class: 'panel' }, h('h2', {}, 'Lanes'),
-    h('p', { class: 'muted small' }, 'Board columns, left to right.'),
-    b.all_lanes.map((l, i) => {
-      const name = h('input', { value: l.name });
-      const color = h('input', { type: 'color', value: l.color || '#888888', style: 'width:42px;padding:2px' });
-      const saveLane = () => api('PATCH', `/api/lanes/${l.id}`, { name: name.value, color: color.value });
-      name.addEventListener('change', saveLane);
-      color.addEventListener('change', saveLane);
-      const move = async d => {
-        const ids = b.all_lanes.map(x => x.id);
-        [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
-        await api('POST', '/api/lanes/reorder', { ids });
-        rerender();
-      };
-      return h('div', { class: 'row', style: 'margin-bottom:6px' }, color, h('div', { class: 'grow' }, name),
-        h('button', { class: 'ghost', disabled: i === 0, onclick: () => move(-1) }, '↑'),
-        h('button', { class: 'ghost', disabled: i === b.all_lanes.length - 1, onclick: () => move(1) }, '↓'),
-        h('button', { class: 'danger', onclick: async () => { await api('DELETE', `/api/lanes/${l.id}`); rerender(); } }, 'Delete'));
-    }),
-    h('input', {
-      placeholder: '+ New lane (Enter)', onkeydown: async e => {
-        if (e.key === 'Enter' && e.target.value.trim()) { await api('POST', '/api/lanes', { name: e.target.value }); rerender(); }
-      },
-    }));
-
   const projects = h('div', { class: 'panel' }, h('h2', {}, 'Projects'),
-    h('p', { class: 'muted small' }, 'Each project is a board of its own on the same lanes; pick one at the top, and untick the lanes it does not use (a hidden lane still shows while the project has tasks in it). Rules and auto-archive apply to all of them. ' +
+    h('p', { class: 'muted small' }, 'Each project has its own tasks; pick one at the top. Workflows and auto-archive apply to all of them. ' +
       "Agents on a project's tasks run in its directory unless the task or session picks another."),
     b.projects.map((p, i) => {
       const name = h('input', { value: p.name });
       const color = h('input', { type: 'color', value: p.color || '#888888', style: 'width:42px;padding:2px' });
       const workdir = localWorkdirSelect(p, `App default (${state.meta.workdir})`, { title: 'Default working directory for agents' });
-      const shows = b.all_lanes.map(l => h('input', { type: 'checkbox', checked: !p.hidden_lanes.includes(l.id) }));
       const saveProject = async () => {
-        const hidden = b.all_lanes.filter((l, j) => !shows[j].checked).map(l => l.id);
         try {
-          await api('PATCH', `/api/projects/${p.id}`, { name: name.value, color: color.value, workdir: workdir.value, hidden_lanes: hidden });
+          await api('PATCH', `/api/projects/${p.id}`, { name: name.value, color: color.value, workdir: workdir.value });
         } catch {
-          rerender(); // e.g. the last shown lane: back to what is saved
+          rerender(); // back to what is saved
           return;
         }
         loadBoard();
@@ -1875,7 +1851,6 @@ async function renderSettings() {
       name.addEventListener('change', saveProject);
       color.addEventListener('change', saveProject);
       workdir.addEventListener('change', saveProject);
-      shows.forEach(c => c.addEventListener('change', saveProject));
       const move = async d => {
         const ids = b.projects.map(x => x.id);
         [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
@@ -1889,9 +1864,7 @@ async function renderSettings() {
           h('button', {
             class: 'danger', title: 'Only a project without tasks (archived ones included) can be deleted',
             onclick: async () => { await api('DELETE', `/api/projects/${p.id}`); rerender(); },
-          }, 'Delete')),
-        h('div', { class: 'row small muted', style: 'flex-wrap:wrap;gap:4px 12px;margin-top:4px' }, 'Lanes shown:',
-          b.all_lanes.map((l, j) => h('label', { class: 'row', style: 'margin:0;gap:4px', title: 'Shown on this project\'s board' }, shows[j], l.name))));
+          }, 'Delete')));
     }),
     h('input', {
       placeholder: '+ New project (Enter)', onkeydown: async e => {
@@ -1914,28 +1887,8 @@ async function renderSettings() {
     h('div', { class: 'row', style: 'margin-top:10px' }, h('div', { class: 'grow' }, fKey), h('div', { class: 'grow' }, fLabel), fType,
       h('button', { onclick: async () => { await api('POST', '/api/fields', { key: fKey.value, label: fLabel.value, type: fType.value }); rerender(); } }, 'Add')));
 
-  const laneLabel = id => id == null ? 'Any lane' : (b.all_lanes.find(l => l.id === id) || {}).name || '?';
-  const rulesPanel = h('div', { class: 'panel' },
-    h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Transition rules'), h('button', { onclick: () => ruleDialog(null, b, skills, rerender) }, '+ Add rule')),
-    h('p', { class: 'muted small' }, 'When a task moves between lanes, start an agent session automatically, run a skill in the task\'s latest session (a new one if it has none or it is working), ' +
-      'or move the task on once an agent turn on it finishes. ' +
-      'A project\'s rule replaces any-project rules for the same transition. A rule for a kind fires only for tasks of that kind.'),
-    rules.length ? h('table', {}, h('thead', {}, h('tr', {}, ['', 'Rule', 'Project', 'Kind', 'Transition', 'Action', 'Mode', 'When done', ''].map(x => h('th', {}, x)))),
-      h('tbody', {}, rules.map(r => h('tr', {},
-        h('td', {}, h('input', { type: 'checkbox', checked: r.enabled, onchange: async e => { await api('PUT', `/api/rules/${r.id}`, { ...r, enabled: e.target.checked }); } })),
-        h('td', {}, r.name),
-        h('td', { class: 'small' }, r.project_id ? projectName(r.project_id) : 'Any'),
-        h('td', { class: 'small' }, r.kind || 'Any'),
-        h('td', {}, `${laneLabel(r.from_lane_id)} → ${laneLabel(r.to_lane_id)}`),
-        h('td', { class: 'small' }, isMoveRule(r) ? `Move to ${laneLabel(r.done_lane_id)} after an agent turn` : r.skill_id ? 'Skill: ' + ((skills.find(sk => sk.id === r.skill_id) || {}).name || '?') : h('code', {}, trunc(r.prompt, 80))),
-        h('td', { class: 'muted small' }, r.skill_id || isMoveRule(r) ? '—' : r.mode || 'app default'),
-        h('td', { class: 'muted small' }, isMoveRule(r) ? '—' : r.done_lane_id ? '→ ' + laneLabel(r.done_lane_id) : 'stay'),
-        h('td', {}, h('button', { class: 'ghost small', onclick: () => ruleDialog(r, b, skills, rerender) }, 'Edit'), ' ',
-          h('button', { class: 'danger small', onclick: async () => { await api('DELETE', `/api/rules/${r.id}`); rerender(); } }, 'Delete'))))))
-      : h('p', { class: 'muted' }, 'No rules yet.'));
-
-  view.replaceChildren(h('div', { style: 'max-width:900px' }, projects, lanes, workdirsPanel(settings.workdirs, rerender), workflowsPanel(workflows, kinds, skills, b, rerender), rulesPanel,
-    skillsPanel(skills, b, rerender), sessionPromptsPanel(prompts, b.projects, rerender), sessionLanePanel(b.all_lanes, settings), archivePanel(b.all_lanes, settings), fields,
+  view.replaceChildren(h('div', { style: 'max-width:900px' }, projects, workdirsPanel(settings.workdirs, rerender), workflowsPanel(workflows, kinds, skills, b, rerender),
+    skillsPanel(skills, b, rerender), sessionPromptsPanel(prompts, b.projects, rerender), archivePanel(settings), fields,
     kindsPanel(kinds, rerender)));
 }
 
@@ -1970,64 +1923,53 @@ function kindsPanel(kinds, rerender) {
 // ---------- workflows ----------
 
 // A task's workflow under way on its card: the phase it is in and how it goes.
-function workflowBadge(wf) {
-  if (!wf) return null;
-  const needs = wf.status === 'needs_you';
-  return h('span', {
-    class: 'badge workflow' + (needs ? ' needs-input' : ''),
-    title: `Workflow ${wf.name}: phase ${wf.phase + 1} of ${wf.phases}` + (wf.reason ? ' — ' + wf.reason : ''),
-  }, `⛓ phase ${wf.phase + 1}/${wf.phases} · ${needs ? '✋ needs you' : wf.status}`);
-}
-
-const stepTypes = [['skill', 'Skill'], ['command', 'Command'], ['gate', 'Gate (you approve)']];
+const stepTypes = [['conversation', 'Conversation (with you)'], ['skill', 'Skill'], ['command', 'Command'], ['gate', 'Gate (you approve)']];
 
 // One step of a workflow in words, for Settings.
 function stepLabel(st, skills) {
   const skill = id => (skills.find(s => s.id === id) || {}).name || '?';
-  const what = st.type === 'skill' ? 'skill ' + skill(st.skill_id) : st.type === 'command' ? st.command : 'your approval';
+  const what = st.type === 'skill' ? 'skill ' + skill(st.skill_id) : st.type === 'command' ? st.command
+    : st.type === 'conversation' ? (st.skill_id ? 'conversation with skill ' + skill(st.skill_id) : 'conversation with you') : 'your approval';
   const fix = st.fixer_skill_id ? ` · fixer ${skill(st.fixer_skill_id)}, ${st.max_rounds} rounds` : '';
   return `${st.name} (${what}${fix})`;
 }
 
-// workflowsPanel lists the task kinds, each with its workflow (at most one) to add, edit or delete.
+// workflowsPanel lists the task kinds, each with its workflow: its own, to edit or delete, or the
+// built-in Conversation, to customize.
 function workflowsPanel(workflows, kinds, skills, b, rerender) {
   const byKind = Object.fromEntries(workflows.map(w => [w.kind, w]));
-  const lane = id => id == null ? 'stays' : laneName(id);
   return h('div', { class: 'panel workflows-panel' }, h('h2', {}, 'Workflows'),
-    h('p', { class: 'muted small' }, 'A kind\'s workflow takes its tasks through phases, started by hand from the task (Start workflow). ' +
-      'The steps of a phase run side by side; the next phase starts once all of them pass. A failed step\'s fixer runs, then the phase again, ' +
-      'up to its rounds; what is left waits for you. While a task is in its workflow, no transition rule or skill automation acts on it. ' +
+    h('p', { class: 'muted small' }, 'Every task goes through its kind\'s workflow once you mark it Ready; a kind without one of its own talks it through with you ' +
+      '(the built-in Conversation: an agent session, turn by turn, until you finish it). The steps of a phase run side by side; the next phase starts once all of them pass. ' +
+      'A failed step\'s fixer runs, then the phase again, up to its rounds; what is left waits for you. When the last phase passes, the task waits for your Approve. ' +
       'A task in progress keeps the workflow as it was when it started.'),
     h('table', {}, h('tbody', {}, kinds.map(k => {
       const w = byKind[k.name];
+      const own = w && !w.builtin;
       return h('tr', {},
         h('td', {}, kindBadge(k.name) || h('span', { class: 'badge' }, k.name)),
-        h('td', { class: 'small' }, w ? [h('div', {}, w.name, h('span', { class: 'muted' }, ` · start → ${lane(w.start_lane_id)}, done → ${lane(w.done_lane_id)}`)),
+        h('td', { class: 'small' }, own ? [h('div', {}, w.name),
           h('ol', { class: 'wf-phases' }, w.phases.map(p => h('li', {}, h('b', {}, p.name), ': ', p.steps.map(st => stepLabel(st, skills)).join(' ‖ '))))]
-          : h('span', { class: 'muted' }, 'No workflow')),
-        h('td', {}, w ? [h('button', { class: 'ghost small', onclick: () => workflowDialog(w, k.name, skills, b, rerender) }, 'Edit'), ' ',
+          : h('span', { class: 'muted' }, 'Conversation (built-in)')),
+        h('td', {}, own ? [h('button', { class: 'ghost small', onclick: () => workflowDialog(w, k.name, skills, b, rerender) }, 'Edit'), ' ',
           h('button', {
             class: 'danger small', onclick: async () => {
-              if (!confirm(`Delete the workflow of ${k.name}? Tasks in it go on with their copy.`)) return;
+              if (!confirm(`Delete the workflow of ${k.name}? Its tasks talk it through (the built-in Conversation) from now on; those under way go on with their copy.`)) return;
               await api('DELETE', `/api/workflows/${encodeURIComponent(k.name)}`);
               rerender();
             },
           }, 'Delete')]
-          : h('button', { class: 'ghost small', onclick: () => workflowDialog(null, k.name, skills, b, rerender) }, '+ Add workflow')));
+          : h('button', { class: 'ghost small', onclick: () => workflowDialog(null, k.name, skills, b, rerender) }, 'Customize')));
     }))));
 }
 
-// workflowDialog edits a kind's workflow: its lanes, its phases and their steps, in order (↑ ↓).
+// workflowDialog edits a kind's workflow: its phases and their steps, in order (↑ ↓). A new one starts
+// as the built-in Conversation.
 function workflowDialog(wf, kind, skills, b, done) {
-  const byName = n => (b.all_lanes.find(l => l.name.toLowerCase() === n) || {}).id ?? null;
-  // A new workflow starts in In progress and ends in Review.
   const w = wf ? JSON.parse(JSON.stringify(wf))
-    : { name: kind, start_lane_id: byName('in progress'), done_lane_id: byName('review'), phases: [{ name: 'Phase 1', steps: [] }] };
+    : { name: kind, phases: [{ name: 'Conversation', steps: [{ name: 'Conversation', type: 'conversation' }] }] };
   const dlg = document.getElementById('dialog');
   const name = h('input', { value: w.name });
-  const laneOpts = [['', 'Stay where it is'], ...b.all_lanes.map(l => [l.id, l.name])];
-  const startLane = select(laneOpts, w.start_lane_id ?? '');
-  const doneLane = select(laneOpts, w.done_lane_id ?? '');
   const skillOpts = none => [['', none], ...skills.map(s => [s.id, s.name])];
   const phasesEl = h('div', { class: 'wf-editor' });
   const swap = (list, i, d) => { [list[i], list[i + d]] = [list[i + d], list[i]]; draw(); };
@@ -2036,6 +1978,8 @@ function workflowDialog(wf, kind, skills, b, done) {
     const field = (el, key, conv = x => x) => { el.addEventListener('change', () => { st[key] = conv(el.value); }); return el; };
     const type = select(stepTypes, st.type, { onchange: e => { st.type = e.target.value; draw(); } });
     const body = st.type === 'skill' ? [h('label', {}, 'Skill'), field(select(skillOpts('Pick a skill'), st.skill_id ?? ''), 'skill_id', num)]
+      : st.type === 'conversation' ? [h('label', {}, 'Skill its session starts with (optional)'), field(select(skillOpts('None: the task with its context'), st.skill_id ?? ''), 'skill_id', num),
+        h('p', { class: 'muted small' }, 'An agent session you talk with, turn by turn; it passes when you finish the conversation on the task.')]
       : st.type === 'command' ? [h('label', {}, 'Command (sh -c in the task\'s directory; exit 0 passes). Template vars, shell-quoted: {{.Task.ID}}, {{.Fields.pull_request}}'),
         field(h('input', { class: 'mono', value: st.command || '', placeholder: 'factory check --pr {{.Fields.pull_request}} --task {{.Task.ID}} --gate --format agent' }), 'command'),
         h('label', {}, 'Timeout, seconds'), field(h('input', { type: 'number', min: 1, value: st.timeout_seconds || 600 }), 'timeout_seconds', Number),
@@ -2043,7 +1987,7 @@ function workflowDialog(wf, kind, skills, b, done) {
         field(h('input', { class: 'mono', value: (st.fail_codes || []).join(', '), placeholder: '1' }), 'fail_codes',
           v => v.split(',').map(x => x.trim()).filter(Boolean).map(Number))]
       : [h('p', { class: 'muted small' }, 'Waits until you approve or reject it on the task.')];
-    const fixer = st.type === 'gate' ? null : h('div', { class: 'row' },
+    const fixer = st.type === 'gate' || st.type === 'conversation' ? null : h('div', { class: 'row' },
       h('div', { class: 'grow' }, h('label', {}, 'Fixer — runs on a fail with the findings'), field(select(skillOpts('No fixer: a fail needs you'), st.fixer_skill_id ?? ''), 'fixer_skill_id', num)),
       h('div', {}, h('label', {}, 'Rounds'), field(h('input', { type: 'number', min: 1, value: st.max_rounds || 3, style: 'width:70px' }), 'max_rounds', Number)));
     return h('div', { class: 'wf-step' },
@@ -2065,15 +2009,11 @@ function workflowDialog(wf, kind, skills, b, done) {
   draw();
   dlg.replaceChildren(h('h2', {}, `Workflow for ${kind} tasks`),
     h('label', {}, 'Name'), name,
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', {}, 'When it starts, move the task to'), startLane),
-      h('div', { class: 'grow' }, h('label', {}, 'When it is done, move the task to'), doneLane)),
     h('label', {}, 'Phases, in order'), phasesEl,
     h('div', { class: 'dialog-actions' }, cancelButton(dlg),
       h('button', {
         onclick: async () => {
           w.name = name.value;
-          w.start_lane_id = num(startLane.value);
-          w.done_lane_id = num(doneLane.value);
           await api('PUT', `/api/workflows/${encodeURIComponent(kind)}`, w);
           dlg.close();
           done();
@@ -2084,28 +2024,26 @@ function workflowDialog(wf, kind, skills, b, done) {
 
 const stepStatusText = {
   pending: 'pending', running: 'running', pass: '✓ pass', fail: '✕ fail', needs_you: '✋ needs you', fixing: '🔧 fixing',
-  skipped: '↷ skipped', approved: '✓ approved', rejected: '✕ rejected',
+  skipped: '↷ skipped', approved: '✓ approved', rejected: '✕ rejected', waiting: '💬 your turn',
 };
 
 // workflowPanel is the task's workflow as a pipeline: its phases and their steps with their status, round,
-// sessions and a command's output, and the controls: Start, Stop, Continue, Skip, Approve and Reject.
-function workflowPanel(taskId, initial, { openSession }) {
+// sessions and a command's output, and the controls: Stop, Continue, Skip, Finish conversation, Approve and
+// Reject. A task without a run shows nothing here: Ready starts it. changed runs after a control.
+function workflowPanel(taskId, initial, { openSession, changed }) {
   const el = h('div', { class: 'panel workflow-pipeline' });
   let shown = '';
-  const act = async (method, path, body) => { await api(method, path, body); await reload(); };
+  let latest = initial;
+  const act = async (method, path, body) => { await api(method, path, body); await reload(); if (changed) changed(); };
   const draw = wf => {
     const run = wf.run;
-    if (!run && !wf.available) { el.replaceChildren(); el.classList.add('hidden'); return; }
+    latest = wf;
+    if (!run) { el.replaceChildren(); el.classList.add('hidden'); return; }
     el.classList.remove('hidden');
     const active = run && (run.status === 'running' || run.status === 'needs_you');
     const controls = h('div', { class: 'row' },
-      !active && wf.available ? h('button', { class: 'small', onclick: () => act('POST', `/api/tasks/${taskId}/workflow/start`) }, run ? 'Start again' : 'Start workflow') : null,
       active && run.status === 'needs_you' ? h('button', { class: 'small', title: 'Run the steps of this phase that have not passed again, rounds from 0', onclick: () => act('POST', `/api/tasks/${taskId}/workflow/resume`) }, 'Continue') : null,
-      active ? h('button', { class: 'ghost small', onclick: () => { if (confirm('Stop the workflow? Its running sessions and commands are stopped.')) act('POST', `/api/tasks/${taskId}/workflow/stop`); } }, 'Stop') : null);
-    if (!run) {
-      el.replaceChildren(h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Workflow'), controls));
-      return;
-    }
+      active ? h('button', { class: 'ghost small', onclick: () => { if (confirm('Stop the workflow? Its running sessions and commands are stopped and the task goes back to the backlog.')) act('POST', `/api/tasks/${taskId}/workflow/stop`); } }, 'Stop') : null);
     const sessionLink = (id, label) => id ? h('a', { href: '#', onclick: e => { e.preventDefault(); openSession(id); } }, label) : null;
     const phases = run.workflow.phases.map((p, i) => {
       const steps = run.steps.filter(st => st.phase === i);
@@ -2117,6 +2055,7 @@ function workflowPanel(taskId, initial, { openSession }) {
           const passed = ['pass', 'skipped', 'approved'].includes(st.status);
           const current = active && i === run.phase;
           const gateWaits = current && def.type === 'gate' && st.status === 'pending';
+          const talking = current && def.type === 'conversation' && !passed;
           return h('div', { class: 'wf-run-step status-' + st.status },
             h('div', { class: 'row' },
               h('span', { class: 'badge step-' + st.status }, stepStatusText[st.status] || st.status),
@@ -2130,7 +2069,8 @@ function workflowPanel(taskId, initial, { openSession }) {
                   if (comment !== null) act('POST', `/api/workflow-steps/${st.id}/reject`, { comment });
                 },
               }, 'Reject') : null,
-              current && !passed ? h('button', { class: 'ghost small', title: 'Count it as passed', onclick: () => act('POST', `/api/workflow-steps/${st.id}/skip`, {}) }, 'Skip') : null),
+              talking ? h('button', { class: 'small', title: 'The conversation is over: the workflow goes on', onclick: () => act('POST', `/api/workflow-steps/${st.id}/finish`, {}) }, 'Finish conversation') : null,
+              current && !passed && !talking ? h('button', { class: 'ghost small', title: 'Count it as passed', onclick: () => act('POST', `/api/workflow-steps/${st.id}/skip`, {}) }, 'Skip') : null),
             st.summary ? h('div', { class: 'muted small' }, st.summary) : null,
             st.output ? h('details', { class: 'wf-output' }, h('summary', {}, `Output${st.exit_code != null ? ' (exit ' + st.exit_code + ')' : ''}`),
               h('pre', { class: 'mono' }, st.output)) : null);
@@ -2139,46 +2079,36 @@ function workflowPanel(taskId, initial, { openSession }) {
     const status = run.status === 'needs_you' ? '✋ needs you' : run.status;
     el.replaceChildren(
       h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Workflow ${run.workflow.name}`, h('span', { class: 'muted small' }, ` · phase ${Math.min(run.phase + 1, run.workflow.phases.length)}/${run.workflow.phases.length} · ${status}`)), controls),
-      run.reason ? h('p', { class: run.status === 'needs_you' ? 'wf-reason needs' : 'wf-reason muted small' }, run.reason) : null,
-      phases);
+      ...[run.reason ? h('p', { class: run.status === 'needs_you' ? 'wf-reason needs' : 'wf-reason muted small' }, run.reason) : null].filter(Boolean),
+      ...phases);
   };
   const reload = async () => {
     const wf = await api('GET', `/api/tasks/${taskId}/workflow`);
     const now = JSON.stringify(wf);
-    if (now !== shown) { shown = now; draw(wf); }
+    if (now !== shown) { shown = now; draw(wf); if (changed) changed(); }
   };
   shown = JSON.stringify(initial);
   draw(initial);
-  return { el, reload };
+  const active = () => !!(latest.run && (latest.run.status === 'running' || latest.run.status === 'needs_you'));
+  return { el, reload, active };
 }
 
 // ---------- skills ----------
 
-// One automation in words, e.g. "research tasks · Assistant · in Review".
-function automationLabel(a) {
-  return [a.kind ? `${a.kind} tasks` : 'any task', a.project_id ? projectName(a.project_id) : null,
-    a.lane_id ? 'in ' + laneName(a.lane_id) : null].filter(Boolean).join(' · ');
-}
-
 function skillsPanel(skills, b, rerender) {
-  const runsWhen = sk => {
-    const on = sk.automations.filter(a => a.enabled);
-    return on.length ? 'After a turn on ' + on.map(automationLabel).join('; ') : 'By hand only';
-  };
   return h('div', { class: 'panel' },
     h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Skills'), h('button', { onclick: () => skillDialog(null, b, rerender) }, '+ Add skill')),
-    h('p', { class: 'muted small' }, 'Instructions an agent applies to the work of its session: automatically after a successful turn on a ' +
-      'matching task, or by hand from a session ("Run skill"). A skill can keep the agent\'s reply as an artifact on the task.'),
-    skills.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Skill', 'Runs', 'Model', 'Artifact', ''].map(x => h('th', {}, x)))),
+    h('p', { class: 'muted small' }, 'Instructions an agent applies: as a step of a workflow, or by hand from a task ("Run skill") or a session. ' +
+      'A skill can keep the agent\'s reply as an artifact on the task.'),
+    skills.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Skill', 'Model', 'Artifact', ''].map(x => h('th', {}, x)))),
       h('tbody', {}, skills.map(sk => h('tr', {},
         h('td', {}, sk.name, sk.description ? h('div', { class: 'muted small' }, sk.description) : null),
-        h('td', { class: 'small' }, runsWhen(sk)),
         h('td', { class: 'muted small' }, sk.model || 'session\'s'),
         h('td', { class: 'muted small' }, sk.artifact ? 'kept' : '—'),
         h('td', {}, h('button', { class: 'ghost small', onclick: () => skillDialog(sk, b, rerender) }, 'Edit'), ' ',
           h('button', {
             class: 'danger small', onclick: async () => {
-              if (confirm(`Delete skill ${sk.name} and the transition rules that run it? Artifacts it made stay.`)) { await api('DELETE', `/api/skills/${sk.id}`); rerender(); }
+              if (confirm(`Delete skill ${sk.name}? Artifacts it made stay.`)) { await api('DELETE', `/api/skills/${sk.id}`); rerender(); }
             },
           }, 'Delete'))))))
       : h('p', { class: 'muted' }, 'No skills yet.'));
@@ -2193,20 +2123,6 @@ function skillDialog(skill, b, done) {
   const artifact = h('input', { type: 'checkbox', checked: skill.artifact });
   const [model, modelList] = modelInput(skill.model);
   model.placeholder = 'Model — the session\'s';
-  const nullableID = sel => sel.value ? Number(sel.value) : null;
-  const rows = h('div');
-  const addRow = a => {
-    const enabled = h('input', { type: 'checkbox', checked: a.enabled, title: 'Enabled' });
-    const kind = select([['', 'Any kind'], ...state.meta.kinds.map(k => [k, k])], a.kind);
-    const project = select([['', 'Any project'], ...b.projects.map(p => [p.id, p.name])], a.project_id ?? '');
-    const lane = select([['', 'In any lane'], ...b.all_lanes.map(l => [l.id, 'In ' + l.name])], a.lane_id ?? '');
-    const row = h('div', { class: 'row automation', style: 'margin-bottom:6px' }, enabled,
-      h('div', { class: 'grow' }, kind), h('div', { class: 'grow' }, project), h('div', { class: 'grow' }, lane),
-      h('button', { class: 'ghost small', title: 'Remove', onclick: () => row.remove() }, '✕'));
-    row.value = () => ({ enabled: enabled.checked, kind: kind.value, project_id: nullableID(project), lane_id: nullableID(lane) });
-    rows.append(row);
-  };
-  skill.automations.forEach(addRow);
   dlg.replaceChildren(h('h2', {}, skill.id ? 'Edit skill' : 'New skill'),
     h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', {}, 'Name'), name),
       h('div', { class: 'grow' }, h('label', {}, 'Description'), description)),
@@ -2215,17 +2131,12 @@ function skillDialog(skill, b, done) {
     body,
     h('label', {}, 'Model for the skill\'s turn, e.g. fable — empty keeps the session\'s model'), model, modelList,
     h('label', { class: 'row', style: 'margin-top:8px' }, artifact, 'Keep the agent\'s reply as an artifact on the task'),
-    h('label', {}, 'Run automatically after an agent turn finishes successfully, on a task that matches any of:'),
-    rows,
-    h('button', { class: 'ghost small', onclick: () => addRow({ enabled: true, kind: '', project_id: null, lane_id: null }) }, '+ Add condition'),
     h('div', { class: 'dialog-actions' },
       cancelButton(dlg),
       h('button', {
         onclick: async () => {
-          const out = {
-            name: name.value, description: description.value, body: body.value, artifact: artifact.checked, model: model.value,
-            automations: [...rows.children].map(r => r.value()),
-          };
+          // Its automations, from before workflows, stay as they are.
+          const out = { name: name.value, description: description.value, body: body.value, artifact: artifact.checked, model: model.value };
           await api(skill.id ? 'PATCH' : 'POST', skill.id ? `/api/skills/${skill.id}` : '/api/skills', out);
           dlg.close();
           done();
@@ -3059,135 +2970,27 @@ function sessionPromptsPanel(prompts, projects, rerender) {
     prompts.length ? prompts.map(item) : h('p', { class: 'muted' }, 'No session prompts.'));
 }
 
-// The lane a task made for a new agent session (⌥P) starts in.
-function sessionLanePanel(lanes, settings) {
-  const lane = select([['', `First lane (${lanes[0]?.name ?? ''})`], ...lanes.map(l => [l.id, l.name])], settings.session_lane_id ?? '', {
-    onchange: async () => {
-      await api('PUT', '/api/settings', { ...await api('GET', '/api/settings'), session_lane_id: lane.value ? Number(lane.value) : null });
-      toast('Saved');
-    },
-  });
-  return h('div', { class: 'panel' }, h('h2', {}, 'New sessions'),
-    h('p', { class: 'muted small' }, 'A new agent session (⌥P) gets a task of its own; the task starts in this lane.'),
-    h('label', {}, 'Lane'), lane);
-}
-
-// Auto-archive: which lane, and how long a task stays there first.
-function archivePanel(lanes, settings) {
+// Auto-archive: how long a task stays done before it is archived; off archives none.
+function archivePanel(settings) {
   const units = [[1440, 'days'], [60, 'hours'], [1, 'minutes']];
   const mins = settings.archive_after_minutes;
   const [unit] = units.find(([u]) => mins > 0 && mins % u === 0) || units[0];
-  const lane = select([['', 'Off — never archive automatically'], ...lanes.map(l => [l.id, l.name])], settings.archive_lane_id ?? '');
+  const on = h('input', { type: 'checkbox', checked: mins > 0 });
   const amount = h('input', { type: 'number', min: 1, step: 1, value: mins > 0 ? mins / unit : 7, style: 'width:90px' });
   const unitSel = select(units, unit, { style: 'width:auto' });
   const save = async () => {
     const n = Math.round(Number(amount.value));
-    if (!(n > 0)) { toast('Enter a positive number'); return; }
-    await api('PUT', '/api/settings', { archive_lane_id: lane.value ? Number(lane.value) : null, archive_after_minutes: n * Number(unitSel.value) });
+    if (on.checked && !(n > 0)) { toast('Enter a positive number'); return; }
+    // The rest of the settings (this computer's workdirs, the lanes kept unused) stay as they are.
+    await api('PUT', '/api/settings', { ...await api('GET', '/api/settings'), archive_after_minutes: on.checked ? n * Number(unitSel.value) : 0 });
     toast('Saved');
   };
-  [lane, amount, unitSel].forEach(el => el.addEventListener('change', save));
+  [on, amount, unitSel].forEach(el => el.addEventListener('change', save));
   return h('div', { class: 'panel' }, h('h2', {}, 'Archive'),
-    h('p', { class: 'muted small' }, 'Tasks that stay in this lane long enough move to the Archive (top menu). Restore brings one back.'),
+    h('p', { class: 'muted small' }, 'Tasks done for long enough move to the Archive (top menu). Restore brings one back with its status.'),
     h('div', { class: 'row' },
-      h('div', { class: 'grow' }, h('label', {}, 'Lane'), lane),
-      h('div', {}, h('label', {}, 'After'), h('div', { class: 'row' }, amount, unitSel))));
+      h('label', { class: 'row', style: 'margin:0' }, on, 'Archive done tasks after'), amount, unitSel));
 }
-
-// A rule with neither prompt nor skill moves the task to its done lane once an agent turn on it finishes.
-const isMoveRule = r => !r.skill_id && !r.prompt.trim();
-
-// The rule to save from the dialog's values, or why it can't be saved. Only the chosen action's fields go
-// with it: a move rule has no prompt, mode or directory, a skill rule no prompt.
-function ruleBody(rule, v) {
-  const move = v.action === 'move';
-  const skill = v.action && !move ? Number(v.action) : null;
-  const session = !move && !skill;
-  if (!v.name.trim()) return [null, 'Give the rule a name'];
-  if (move && v.moveTo === v.to) return [null, 'Move the task to a lane other than To, the lane the rule watches'];
-  return [{
-    ...rule, name: v.name, prompt: session ? v.prompt : '', skill_id: skill, mode: session ? v.mode : '',
-    workdir: session ? v.workdir : '', project_id: v.project ? Number(v.project) : null, kind: v.kind || '',
-    from_lane_id: v.from ? Number(v.from) : null, to_lane_id: Number(v.to),
-    done_lane_id: move ? Number(v.moveTo) : v.doneLane ? Number(v.doneLane) : null,
-  }, null];
-}
-
-// The lanes a move rule can move its task to: any but To, the lane it watches. keep stays chosen if it can,
-// else a Review lane, else the first.
-function moveToLanes(lanes, to, keep) {
-  const opts = lanes.filter(l => String(l.id) !== String(to));
-  const pick = opts.find(l => String(l.id) === String(keep)) || opts.find(l => /review/i.test(l.name)) || opts[0];
-  return [opts.map(l => [l.id, l.name]), pick ? pick.id : ''];
-}
-
-function ruleDialog(rule, b, skills, done) {
-  const lanes = b.all_lanes;
-  // Automated sessions usually end in review, so new rules default to a Review lane if there is one.
-  const review = lanes.find(l => /review/i.test(l.name));
-  rule = rule || { name: '', project_id: null, kind: '', from_lane_id: null, to_lane_id: lanes[0].id, prompt: '{{.Context}}\n\n', skill_id: null,
-    mode: '', workdir: '', done_lane_id: review ? review.id : null, enabled: true };
-  const dlg = document.getElementById('dialog');
-  const name = h('input', { value: rule.name, placeholder: 'e.g. Start coding' });
-  const project = select([['', 'Any project'], ...b.projects.map(p => [p.id, p.name])], rule.project_id ?? '');
-  const kind = select([['', 'Any kind'], ...state.meta.kinds.map(k => [k, k])], rule.kind || '');
-  const from = select([['', 'Any lane'], ...lanes.map(l => [l.id, l.name])], rule.from_lane_id ?? '');
-  const to = select(lanes.map(l => [l.id, l.name]), rule.to_lane_id);
-  const action = select([['', 'Start a new agent session with a prompt'],
-    ...skills.map(sk => [sk.id, `Run skill "${sk.name}" in the task's latest session (or a new one)`]),
-    ['move', 'Move the task once an agent turn on it finishes']], rule.id && isMoveRule(rule) ? 'move' : rule.skill_id ?? '');
-  const moveTo = h('select', {});
-  const fillMoveTo = () => {
-    const [opts, pick] = moveToLanes(lanes, to.value, moveTo.value || rule.done_lane_id);
-    moveTo.replaceChildren(...select(opts, pick).children);
-    moveTo.value = pick;
-  };
-  to.onchange = fillMoveTo;
-  fillMoveTo();
-  const prompt = h('textarea', { rows: 6 }, rule.prompt);
-  const mode = select(modeOptions(true), rule.mode);
-  const workdir = localWorkdirSelect(rule, "Task directory, else the project's, else app default");
-  const doneLane = doneLaneSelect(lanes, rule.done_lane_id);
-  // A skill continues an existing session: prompt, mode and directory are the session's.
-  const sessionOpts = h('div', {},
-    h('label', {}, 'Prompt template — use a skill like /p-dev:code, and {{.Context}} (the task plus results of tasks it builds on), {{.Task.Title}}, {{.Task.Description}}, {{.Fields.pull_request}}'),
-    prompt,
-    h('label', {}, 'Agent mode'), mode,
-    h('label', {}, 'Working directory'), workdir);
-  const moveOpts = h('div', {}, h('label', {}, 'Once an agent turn on it finishes, move it from To to (skipped if the task was moved meanwhile)'), moveTo);
-  const doneOpts = h('div', {}, h('label', {}, 'After the agent finishes (skipped if the task was moved meanwhile)'), doneLane);
-  const showOpts = () => {
-    sessionOpts.classList.toggle('hidden', !!action.value);
-    moveOpts.classList.toggle('hidden', action.value !== 'move');
-    doneOpts.classList.toggle('hidden', action.value === 'move');
-  };
-  action.onchange = showOpts;
-  showOpts();
-  dlg.replaceChildren(h('h2', {}, rule.id ? 'Edit rule' : 'New rule'),
-    h('label', {}, 'Name'), name,
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', {}, 'Tasks in project'), project),
-      h('div', { class: 'grow' }, h('label', {}, 'Of kind'), kind)),
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', {}, 'From'), from), h('div', { class: 'grow' }, h('label', {}, 'To'), to)),
-    h('label', {}, 'Then'), action,
-    sessionOpts, moveOpts, doneOpts,
-    h('div', { class: 'dialog-actions' },
-      cancelButton(dlg),
-      h('button', {
-        onclick: async () => {
-          const [body, err] = ruleBody(rule, {
-            name: name.value, project: project.value, kind: kind.value, from: from.value, to: to.value, action: action.value,
-            prompt: prompt.value, mode: mode.value, workdir: workdir.value, moveTo: moveTo.value, doneLane: doneLane.value,
-          });
-          if (err) return toast(err);
-          await api(rule.id ? 'PUT' : 'POST', rule.id ? `/api/rules/${rule.id}` : '/api/rules', body);
-          dlg.close();
-          done();
-        },
-      }, 'Save')));
-  dlg.showModal();
-}
-
-// ---------- quick reminder ----------
 
 function askNotificationPermission() {
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
@@ -3239,20 +3042,20 @@ async function newTaskDialog(opts = {}) {
   const desc = h('textarea', { rows: 4, placeholder: 'Description' });
   const kind = select(state.meta.kinds.map(k => [k, k]), 'task');
   const project = select(state.board.projects.map(p => [p.id, p.name]), from ? from.project_id : state.projectId);
-  const lane = select(state.board.lanes.map(l => [l.id, l.name]), state.board.lanes[0]?.id);
   const due = h('input', { type: 'datetime-local' });
   const memories = memoryPicker(title, desc);
   const buildsOn = buildsOnPicker(from ? [from] : [], from ? from.project_id : state.projectId);
   if (opts.memory) memories.add(opts.memory);
   if (from) (await api('GET', `/api/tasks/${from.id}`)).memories.forEach(memories.add);
-  // watch: the task starts out watched (⌘⇧↵).
-  const create = async (watch = false) => {
+  // watch: the task starts out watched (⌘⇧↵); ready: its workflow starts at once.
+  const create = async (watch = false, ready = false) => {
     if (!title.value.trim()) return;
     if (due.value) askNotificationPermission();
     const t = await api('POST', '/api/tasks', {
-      title: title.value, description: desc.value, kind: kind.value, lane_id: Number(lane.value), due_at: fromLocalInput(due.value),
-      project_id: Number(project.value), context_from: buildsOn.ids(), memories: memories.ids(), watched: watch,
+      title: title.value, description: desc.value, kind: kind.value, due_at: fromLocalInput(due.value),
+      project_id: Number(project.value), context_from: buildsOn.ids(), memories: memories.ids(), watched: watch, ready,
     });
+    if (t.ready_error) toast('Created, but not ready: ' + t.ready_error);
     dlg.close();
     // Back to the board, on the new task's project, where the task now shows.
     state.projectId = t.project_id;
@@ -3260,17 +3063,18 @@ async function newTaskDialog(opts = {}) {
     go('#/board');
   };
   title.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) create(); });
-  submitOnCmdEnter([title, desc, kind, project, lane, due], create);
+  submitOnCmdEnter([title, desc, kind, project, due], create);
   // replaceChildren would draw a null as the text "null", unlike h().
   dlg.replaceChildren(...[h('h2', {}, from ? 'New follow-up task' : opts.memory ? `New task on ${opts.memory.name}` : 'New task'),
     h('label', {}, 'Title'), title, h('label', {}, 'Description'), desc,
     buildsOn.el,
     memories.el,
     h('label', {}, 'Project'), project,
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', {}, 'Kind'), kind), h('div', { class: 'grow' }, h('label', {}, 'Lane'), lane)),
+    h('label', {}, 'Kind'), kind,
     h('label', {}, 'Due (optional) — you get a notification at this time'), due,
     h('div', { class: 'dialog-actions' }, cancelButton(dlg),
       h('button', { class: 'ghost', onclick: () => create(true) }, 'Create & watch', hint('⌘⇧↵')),
+      h('button', { class: 'ghost', title: 'Create it and start its workflow at once', onclick: () => create(false, true) }, 'Create & ready'),
       h('button', { onclick: () => create() }, 'Create', hint('⌘↵')))].filter(Boolean));
   dlg.showModal();
   title.focus();
@@ -3440,7 +3244,7 @@ const shortcuts = [
   { keys: '⌥P', code: 'KeyP', label: 'Agent session in a new task, building on the open one', run: async () => sessionDialog({ buildsOn: await shownTask() }) },
   { keys: '⌥C', code: 'KeyC', label: 'Copy the open task\'s link', run: () => copyTaskLink(taskDialog.id) },
   { keys: '⌥W', code: 'KeyW', label: 'Watch or unwatch the open task', run: toggleWatch },
-  { keys: '⌥D', code: 'KeyD', label: 'Move the open task to Done', run: moveShownToDone },
+  { keys: '⌥D', code: 'KeyD', label: 'Mark the open task done', run: moveShownToDone },
   { keys: '⌥M', code: 'KeyM', label: 'Notifications', run: toggleNotifications },
   { keys: '⌥K', code: 'KeyK', label: 'Pick a project', run: projectPicker },
   { keys: '⌥J', code: 'KeyJ', label: 'Watched tasks', run: watchedPicker },
@@ -3497,7 +3301,7 @@ function toggleWatch() {
 // ⌥D: the open task's Done button.
 function moveShownToDone() {
   const btn = document.querySelector('.done-toggle');
-  if (!btn) toast('Open a task to move it to Done');
+  if (!btn) toast('Open a task to mark it done');
   else if (btn.classList.contains('hidden')) toast('The task is already done');
   else btn.click();
 }
@@ -3572,9 +3376,9 @@ async function projectPicker() {
   });
 }
 
-// How the ⌥J picker names a watched task: its id and title, then its project and lane.
-function watchedLabel(t, projects, lanes) {
-  const where = [projects.find(p => p.id === t.project_id)?.name, lanes.find(l => l.id === t.lane_id)?.name].filter(Boolean);
+// How the ⌥J picker names a watched task: its id and title, then its project and status.
+function watchedLabel(t, projects) {
+  const where = [projects.find(p => p.id === t.project_id)?.name, statusText[t.status]].filter(Boolean);
   return [`#${t.id} ${t.title}`, where.length ? ' · ' + where.join(' · ') : ''];
 }
 
@@ -3593,7 +3397,7 @@ async function watchedPicker() {
   pickerDialog({
     title: 'Watched tasks', items: tasks, start: tasks.findIndex(t => t.id === taskDialog.id),
     label: t => {
-      const [name, where] = watchedLabel(t, state.board.projects, state.board.all_lanes);
+      const [name, where] = watchedLabel(t, state.board.projects);
       return [agentDot(t.agent_status), name, where ? h('span', { class: 'small task-search-note' }, where) : null];
     },
     help: '↑/↓ to choose, Enter opens the task, Esc closes.',
@@ -3601,10 +3405,10 @@ async function watchedPicker() {
   });
 }
 
-// How the ⌥S search notes a found task: its project, then its lane, or "archived".
-function searchNote(t, projects, lanes) {
+// How the ⌥S search notes a found task: its project, then its status, or "archived".
+function searchNote(t, projects) {
   return [projects.find(p => p.id === t.project_id)?.name,
-    t.archived_at ? 'archived' : lanes.find(l => l.id === t.lane_id)?.name];
+    t.archived_at ? 'archived' : statusText[t.status]];
 }
 
 // ⌥S: a search over every task of every project, archived ones included, by words or #id; the
@@ -3614,7 +3418,7 @@ async function searchDialog() {
   const dlg = document.getElementById('dialog');
   const search = taskSearch({
     placeholder: 'Search tasks by words or #id…', exclude: () => false,
-    note: t => searchNote(t, state.board.projects, state.board.all_lanes),
+    note: t => searchNote(t, state.board.projects),
     onPick: t => { dlg.close(); openTaskDialog(t.id); },
   });
   dlg.replaceChildren(h('h2', {}, 'Search tasks'), h('div', { class: 'search-dialog' }, search.el),

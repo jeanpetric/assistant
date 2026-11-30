@@ -794,7 +794,6 @@ func TestNeedsInputMigrationKeepsData(t *testing.T) {
 }
 
 func TestAgentStatusDerivation(t *testing.T) {
-	lane := func(id int64) *int64 { return &id }
 	cases := []struct {
 		name string
 		xs   []agentSession // latest first
@@ -810,11 +809,13 @@ func TestAgentStatusDerivation(t *testing.T) {
 			{ID: 3, Status: StatusError, Error: "boom"},
 			{ID: 2, Status: StatusIdle, NeedsInput: "asked a question", Seen: true},
 		}, AgentStatus{Status: AgentNeedsYou, SessionID: 2, Reason: "asked a question"}, true},
-		{"turn finished", []agentSession{{ID: 1, Status: StatusIdle, LaneID: 5}},
+		{"turn finished", []agentSession{{ID: 1, Status: StatusIdle, TaskStatus: TaskBacklog}},
 			AgentStatus{Status: AgentFinished, SessionID: 1}, true},
-		{"finished, task not in its done lane", []agentSession{{ID: 1, Status: StatusIdle, LaneID: 5, DoneLaneID: lane(6)}},
+		{"finished, task still running", []agentSession{{ID: 1, Status: StatusIdle, TaskStatus: TaskRunning}},
 			AgentStatus{Status: AgentFinished, SessionID: 1}, true},
-		{"done", []agentSession{{ID: 1, Status: StatusIdle, LaneID: 6, DoneLaneID: lane(6)}},
+		{"done: for review", []agentSession{{ID: 1, Status: StatusIdle, TaskStatus: TaskReview}},
+			AgentStatus{Status: AgentDone, SessionID: 1}, true},
+		{"done: done", []agentSession{{ID: 1, Status: StatusIdle, TaskStatus: TaskDone}},
 			AgentStatus{Status: AgentDone, SessionID: 1}, true},
 		{"failed", []agentSession{{ID: 1, Status: StatusError, Error: "exit 1"}},
 			AgentStatus{Status: AgentFailed, SessionID: 1, Reason: "exit 1"}, true},
@@ -868,7 +869,7 @@ func TestAgentStatuses(t *testing.T) {
 	if st, _ := status(); st.Status != AgentFinished {
 		t.Fatalf("finished: %+v", st)
 	}
-	s.MoveTask(ctx, task.ID, done, -1)
+	s.SetTaskStatus(ctx, task.ID, TaskReview)
 	if st, _ := status(); st.Status != AgentDone {
 		t.Fatalf("done: %+v", st)
 	}
@@ -1496,7 +1497,7 @@ func TestWatchedTasksCountPerProjectAndEndInDone(t *testing.T) {
 	}
 }
 
-func TestWatchedTasksListsEveryProjectsByProjectThenLane(t *testing.T) {
+func TestWatchedTasksListsEveryProjectsByProjectThenStatus(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	other, _ := s.CreateProject(ctx, Project{Name: "Other"})
@@ -1508,6 +1509,7 @@ func TestWatchedTasksListsEveryProjectsByProjectThenLane(t *testing.T) {
 	for _, id := range []int64{inOther.ID, later.ID, first.ID, archived.ID} {
 		s.SetWatched(ctx, id, true)
 	}
+	s.SetTaskStatus(ctx, first.ID, TaskReview)
 	s.ArchiveTask(ctx, archived.ID)
 	got, err := s.WatchedTasks(ctx)
 	if err != nil {

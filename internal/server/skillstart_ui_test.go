@@ -74,7 +74,7 @@ const panel = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; 
   skill.value = '7';
   await skill.fire('change');
   const b = posts[0] && posts[0][1];
-  if (!b || posts[0][0] !== '/api/tasks/5/sessions' || b.skill_id !== 7 || b.prompt !== '' || b.model !== 'fable' || b.done_lane_id !== 4)
+  if (!b || posts[0][0] !== '/api/tasks/5/sessions' || b.skill_id !== 7 || b.prompt !== '' || b.model !== 'fable' || 'done_lane_id' in b)
     fail('skill start posted ' + JSON.stringify(posts));
   if (skill.value !== '' || started.join() !== '99') fail('after skill start ' + skill.value + ' ' + started);
 

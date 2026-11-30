@@ -105,37 +105,46 @@ main { padding: 20px; }
 .meter > span.warn { background: var(--warn); }
 .meter > span.danger { background: var(--danger); }
 
-/* board */
-.board { display: flex; gap: 14px; align-items: flex-start; overflow-x: auto; padding-bottom: 20px; min-height: calc(100vh - 100px); }
-.lane {
-  flex: 0 0 290px;
-  background: var(--surface-2);
-  border-radius: var(--radius);
-  display: flex; flex-direction: column;
-  max-height: calc(100vh - 110px);
+/* the board: the tasks grouped by status */
+.status-list { max-width: 960px; margin: 0 auto; padding-bottom: 20px; }
+.status-group { margin-bottom: 14px; }
+.group-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  border: none; padding: 6px 4px; font-weight: 600; font-size: 15px; background: transparent; color: var(--text);
 }
-.lane-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-weight: 600; }
-.lane-head .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
-.lane-head .count { color: var(--muted); font-weight: 400; }
-.lane-cards { flex: 1; overflow-y: auto; padding: 0 8px 4px; min-height: 40px; }
-.lane.drag-over { outline: 2px dashed var(--accent); outline-offset: -2px; }
-.lane-add { padding: 6px 8px 10px; }
-.lane-add input { background: transparent; border-style: dashed; }
-
-.card {
+.group-head .count { color: var(--muted); font-weight: 400; }
+.group-head .chevron { width: 12px; color: var(--muted); }
+.status-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+.status-dot.status-needs_you { background: var(--warn); }
+.status-dot.status-review { background: var(--accent); }
+.status-dot.status-running { background: var(--ok); }
+.status-dot.status-done { background: var(--border); }
+.group-rows { display: flex; flex-direction: column; gap: 6px; }
+.group-rows .empty { margin: 2px 26px; }
+.task-row {
+  display: flex; gap: 10px; align-items: flex-start;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 9px 10px;
-  margin-bottom: 8px;
   box-shadow: var(--shadow);
-  cursor: grab;
+  cursor: pointer;
 }
-.card:hover { border-color: var(--accent); }
-.card.dragging { opacity: .4; }
+.task-row:hover { border-color: var(--accent); }
+.task-row.status-needs_you { border-left: 3px solid var(--warn); }
+.task-row.status-done .card-title { color: var(--muted); }
+.task-row > .grow { flex: 1 1 auto; min-width: 0; }
+.task-row-actions { flex: none; gap: 4px; }
+.task-row .wf-reason { margin-top: 4px; }
+.task-add input { background: transparent; border-style: dashed; }
+.task-status { margin-bottom: 8px; gap: 6px; }
+.status-badge { font-weight: 600; }
+.status-badge.status-needs_you { color: var(--warn); border-color: var(--warn); }
+.status-badge.status-review { color: var(--accent); border-color: var(--accent); }
+.status-badge.status-running { color: var(--ok); border-color: var(--ok); }
+
 .card-title { font-weight: 500; word-break: break-word; }
 .card-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
-.drop-marker { height: 3px; background: var(--accent); border-radius: 2px; margin: -2px 0 6px; }
 
 .badge {
   display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px;

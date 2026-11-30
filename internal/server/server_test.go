@@ -120,13 +120,35 @@ func TestBoardFlow(t *testing.T) {
 	c.do("POST", "/api/rules", map[string]any{"name": "Bad", "to_lane_id": wip, "prompt": "x", "mode": "yolo"}, 400, nil)
 	c.do("POST", "/api/rules", map[string]any{"name": "Bad", "to_lane_id": wip, "prompt": "x", "kind": "nope"}, 400, nil)
 
+	// Only the backlog has a manual order; a move starts nothing.
+	var other store.Task
+	c.do("POST", "/api/tasks", map[string]any{"title": "Other"}, 201, &other)
 	var moved struct {
 		Started []store.Session `json:"started"`
 	}
-	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/move", map[string]any{"lane_id": wip, "index": 0}, 200, &moved)
-	if len(moved.Started) != 1 || moved.Started[0].Mode != "plan" {
+	c.do("POST", "/api/tasks/"+itoa(other.ID)+"/move", map[string]any{"lane_id": wip, "index": 0}, 200, &moved)
+	if len(moved.Started) != 0 {
 		t.Fatalf("moved = %+v", moved)
 	}
+	c.do("GET", "/api/board", nil, 200, &b)
+	if len(b.Tasks) != 2 || b.Tasks[0].ID != other.ID || b.Tasks[0].LaneID != b.Lanes[0].ID {
+		t.Fatalf("backlog = %+v", b.Tasks)
+	}
+	c.do("DELETE", "/api/tasks/"+itoa(other.ID), nil, 204, nil)
+
+	// Ready starts the task's workflow: a kind without its own talks it through.
+	var ready struct {
+		Task     store.Task `json:"task"`
+		Workflow struct {
+			Run      *store.WorkflowRun `json:"run"`
+			Workflow string             `json:"workflow"`
+		} `json:"workflow"`
+	}
+	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/ready", nil, 200, &ready)
+	if ready.Task.Status != store.TaskRunning || ready.Workflow.Workflow != store.BuiltinWorkflowName || ready.Workflow.Run == nil {
+		t.Fatalf("ready = %+v", ready)
+	}
+	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/ready", nil, 409, nil)
 	c.app.Wait()
 
 	var detail struct {
@@ -137,10 +159,10 @@ func TestBoardFlow(t *testing.T) {
 		} `json:"sessions"`
 	}
 	c.do("GET", "/api/tasks/"+itoa(task.ID), nil, 200, &detail)
-	if detail.Task.LaneID != wip || len(detail.Sessions) != 1 || len(detail.Sessions[0].Messages) != 3 {
+	if detail.Task.Status != store.TaskNeedsYou || len(detail.Sessions) != 1 || len(detail.Sessions[0].Messages) != 3 {
 		t.Fatalf("detail = %+v", detail)
 	}
-	if got := detail.Sessions[0].Messages[1].Content; got != "did: Work on Write spec" {
+	if got := detail.Sessions[0].Messages[1].Content; !strings.HasPrefix(got, "did: Task #1: Write spec") {
 		t.Fatalf("assistant said %q", got)
 	}
 
@@ -200,7 +222,9 @@ func TestLanesFieldsAndSchedules(t *testing.T) {
 
 	var task store.Task
 	c.do("POST", "/api/tasks", map[string]any{"title": "x", "lane_id": lane.ID}, 201, &task)
-	c.do("DELETE", "/api/lanes/"+itoa(lane.ID), nil, 409, nil)
+	if task.LaneID == lane.ID || task.Status != store.TaskBacklog {
+		t.Fatalf("lane_id should be ignored: %+v", task)
+	}
 
 	c.do("POST", "/api/fields", map[string]any{"key": "Bad Key", "type": "url"}, 400, nil)
 	c.do("POST", "/api/fields", map[string]any{"key": "figma", "label": "Figma", "type": "url"}, 204, nil)
@@ -375,7 +399,7 @@ func TestStaticUI(t *testing.T) {
 		"document.addEventListener('keydown', onShortcut)", "{ keys: '⌥T', code: 'KeyT', label: 'New task, building on the open one'",
 		"{ keys: '⌥B', code: 'KeyB', label: 'Go to Board'", "{ keys: '?', label: 'Show these shortcuts', run: shortcutsDialog }",
 		// Shortcut hints are drawn greyed next to the controls they trigger.
-		"function hint(keys)", "drawHeaderHints();", "'Cancel', hint('Esc')", "'Create', hint('⌘↵')", "submitOnCmdEnter([title, desc, kind, project, lane, due], create)", "filter, hint('/')",
+		"function hint(keys)", "drawHeaderHints();", "'Cancel', hint('Esc')", "'Create', hint('⌘↵')", "submitOnCmdEnter([title, desc, kind, project, due], create)", "filter, hint('/')",
 		"addEventListener('click', shortcutsDialog)",
 		// Esc is left to the dialogs (the task dialog included) and closes the notifications,
 		// from a text field too (List, Archive and Memory focus their filter).
@@ -567,14 +591,14 @@ func TestDoneLane(t *testing.T) {
 	c.do("POST", "/api/tasks", map[string]any{"title": "T", "lane_id": lane["In progress"]}, 201, &task)
 	path := "/api/tasks/" + itoa(task.ID)
 
+	// A session's done lane is ignored: the task stays in the backlog.
 	var sess store.Session
-	c.do("POST", path+"/sessions", map[string]any{"prompt": "p", "done_lane_id": lane["Review"]}, 201, &sess)
+	c.do("POST", path+"/sessions", map[string]any{"prompt": "p", "done_lane_id": 999}, 201, &sess)
 	c.app.Wait()
 	got, _ := c.app.Store.Task(context.Background(), task.ID)
-	if got.LaneID != lane["Review"] {
-		t.Fatalf("task in lane %d, want Review", got.LaneID)
+	if got.LaneID != task.LaneID || got.Status != store.TaskBacklog || sess.DoneLaneID != nil {
+		t.Fatalf("task %+v, session %+v", got, sess)
 	}
-	c.do("POST", path+"/sessions", map[string]any{"prompt": "p", "done_lane_id": 999}, 400, nil)
 
 	var upd store.Session
 	c.do("PATCH", "/api/sessions/"+itoa(sess.ID), map[string]any{"done_lane_id": nil}, 200, &upd)
@@ -670,8 +694,9 @@ func TestArchive(t *testing.T) {
 	}
 
 	var task store.Task
-	c.do("POST", "/api/tasks", map[string]any{"title": "T", "lane_id": lane["Done"]}, 201, &task)
+	c.do("POST", "/api/tasks", map[string]any{"title": "T"}, 201, &task)
 	path := "/api/tasks/" + itoa(task.ID)
+	c.do("POST", path+"/status", map[string]any{"status": "done"}, 200, nil)
 	var got store.Task
 	c.do("POST", path+"/archive", nil, 200, &got)
 	if got.ArchivedAt == nil {
@@ -695,7 +720,7 @@ func TestArchive(t *testing.T) {
 	}
 
 	c.do("POST", path+"/unarchive", nil, 200, &got)
-	if got.ArchivedAt != nil || got.LaneID != lane["Done"] {
+	if got.ArchivedAt != nil || got.Status != store.TaskDone {
 		t.Fatalf("unarchive = %+v", got)
 	}
 	c.do("GET", "/api/archive", nil, 200, &arch)
@@ -1052,21 +1077,24 @@ func TestAgentStatusOnBoardAndTask(t *testing.T) {
 		t.Fatalf("no sessions yet: %+v", st)
 	}
 
-	// A turn that moves the task to its done lane is done.
+	// A turn that leaves the task for review is done.
+	c.app.Store.SetTaskStatus(context.Background(), task.ID, store.TaskReview)
 	var sess store.Session
-	c.do("POST", path+"/sessions", map[string]any{"prompt": "p", "done_lane_id": lane["Review"]}, 201, &sess)
+	c.do("POST", path+"/sessions", map[string]any{"prompt": "p"}, 201, &sess)
 	c.app.Wait()
 	if st := status(); st == nil || st.Status != store.AgentDone || st.SessionID != sess.ID {
 		t.Fatalf("after the turn: %+v", st)
 	}
-	// Moving the task by hand: seen.
-	c.do("POST", path+"/move", map[string]any{"lane_id": lane["Done"], "index": 0}, 200, nil)
+	// Approving the task: seen.
+	c.do("POST", path+"/approve", nil, 200, nil)
+	c.do("POST", path+"/approve", nil, 409, nil)
 	if st := status(); st != nil {
-		t.Fatalf("after moving: %+v", st)
+		t.Fatalf("after approving: %+v", st)
 	}
 
-	// Another turn without a done lane only finished; dismissing it: seen.
-	c.do("PATCH", "/api/sessions/"+itoa(sess.ID), map[string]any{"done_lane_id": nil}, 200, nil)
+	// Another turn on a task in the backlog only finished; dismissing it: seen.
+	c.do("POST", path+"/status", map[string]any{"status": "backlog"}, 200, nil)
+	c.do("POST", path+"/status", map[string]any{"status": "review"}, 400, nil)
 	c.do("POST", "/api/sessions/"+itoa(sess.ID)+"/messages", map[string]any{"text": "more"}, 202, nil)
 	c.app.Wait()
 	if st := status(); st == nil || st.Status != store.AgentFinished {
@@ -1171,7 +1199,7 @@ func TestWatchTask(t *testing.T) {
 	if board.Projects[0].Watched != 1 {
 		t.Fatalf("projects = %+v", board.Projects)
 	}
-	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/move", map[string]any{"lane_id": 5, "index": 0}, 200, nil) // Done
+	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/status", map[string]any{"status": "done"}, 200, nil)
 	c.do("GET", "/api/tasks/"+itoa(task.ID), nil, 200, &struct {
 		Task *store.Task `json:"task"`
 	}{&task})
@@ -1306,20 +1334,6 @@ func TestProjectHiddenLanes(t *testing.T) {
 	c.do("GET", "/api/board?project_id="+itoa(other.ID), nil, 200, &b)
 	if !has(b.Lanes, spec.ID) {
 		t.Fatalf("board B lanes %+v", b.Lanes)
-	}
-
-	// A task moved into the hidden lane brings it back while it is there.
-	var task store.Task
-	c.do("POST", "/api/tasks", map[string]any{"title": "t", "project_id": a}, 201, &task)
-	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/move", map[string]any{"lane_id": spec.ID, "index": 0}, 200, nil)
-	c.do("GET", "/api/board?project_id="+itoa(a), nil, 200, &b)
-	if !has(b.Lanes, spec.ID) {
-		t.Fatalf("hidden lane with a task missing: %+v", b.Lanes)
-	}
-	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/archive", nil, 200, nil)
-	c.do("GET", "/api/board?project_id="+itoa(a), nil, 200, &b)
-	if has(b.Lanes, spec.ID) {
-		t.Fatalf("hidden lane shown without tasks: %+v", b.Lanes)
 	}
 
 	c.do("PATCH", "/api/projects/"+itoa(a), map[string]any{"name": "A", "hidden_lanes": []int64{999}}, 400, nil)

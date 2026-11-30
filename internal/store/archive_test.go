@@ -98,30 +98,38 @@ func TestLaneChangedAt(t *testing.T) {
 	}
 }
 
+// Auto-archive takes the tasks done for long enough, counted from when they
+// became done; others stay.
 func TestArchiveStale(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	now := time.Date(2026, 10, 20, 9, 0, 0, 0, time.Local)
 	s.SetClock(func() time.Time { return now })
-	lanes, _ := s.Lanes(ctx)
-	done, other := lanes[4].ID, lanes[0].ID
-	old, _ := s.CreateTask(ctx, Task{Title: "old", LaneID: done})
-	s.CreateTask(ctx, Task{Title: "elsewhere", LaneID: other})
+	old, _ := s.CreateTask(ctx, Task{Title: "old"})
+	s.SetTaskStatus(ctx, old.ID, TaskDone)
+	review, _ := s.CreateTask(ctx, Task{Title: "for review"})
+	s.SetTaskStatus(ctx, review.ID, TaskReview)
+	s.CreateTask(ctx, Task{Title: "backlog"})
 	now = now.Add(2 * time.Hour)
-	s.CreateTask(ctx, Task{Title: "fresh", LaneID: done})
+	fresh, _ := s.CreateTask(ctx, Task{Title: "fresh"})
+	s.SetTaskStatus(ctx, fresh.ID, TaskDone)
 
-	ids, err := s.ArchiveStale(ctx, done, now.Add(-time.Hour))
+	ids, err := s.ArchiveStale(ctx, now.Add(-time.Hour))
 	if err != nil || len(ids) != 1 || ids[0] != old.ID {
 		t.Fatalf("archived %v, %v", ids, err)
 	}
-	if got := laneOrder(t, s, done); len(got) != 1 || got[0] != "fresh" {
-		t.Fatalf("done lane: %v", got)
+	if tasks, _ := s.Tasks(ctx, 0); len(tasks) != 3 {
+		t.Fatalf("on the list: %v", tasks)
 	}
-	if got := laneOrder(t, s, other); len(got) != 1 {
-		t.Fatalf("other lane touched: %v", got)
-	}
-	if ids, _ := s.ArchiveStale(ctx, done, now.Add(-time.Hour)); len(ids) != 0 {
+	if ids, _ := s.ArchiveStale(ctx, now.Add(-time.Hour)); len(ids) != 0 {
 		t.Fatalf("archived again: %v", ids)
+	}
+	// Restored, it keeps its status.
+	if err := s.UnarchiveTask(ctx, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Task(ctx, old.ID); got.Status != TaskDone || got.ArchivedAt != nil {
+		t.Fatalf("restored: %+v", got)
 	}
 }
 

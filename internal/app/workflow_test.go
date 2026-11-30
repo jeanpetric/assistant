@@ -207,20 +207,24 @@ func TestWorkflowCodingExample(t *testing.T) {
 		t.Fatalf("defaults not applied: %+v", wf.Phases)
 	}
 
-	if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.StartWorkflow(ctx, task.ID); !errors.Is(err, ErrWorkflowActive) {
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); !errors.Is(err, ErrWorkflowActive) {
 		t.Fatalf("second start: %v", err)
 	}
 	a.Wait()
 	run := latestRun(t, a, task.ID)
 	gate := runStep(t, run, "Approve spec")
-	if run.Status != store.RunRunning || run.Phase != 1 || gate.Status != store.StepPending {
+	if run.Status != store.RunNeedsYou || run.Phase != 1 || gate.Status != store.StepPending || !strings.Contains(run.Reason, "waits for your approval") {
 		t.Fatalf("at the gate: run %s phase %d, gate %s", run.Status, run.Phase, gate.Status)
 	}
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["In progress"] {
-		t.Fatalf("task not in the start lane: %d", got.LaneID)
+	// The gate waits for the user, quietly: the task's status says so.
+	if got, _ := a.Store.Task(ctx, task.ID); got.Status != store.TaskNeedsYou || got.LaneID != task.LaneID {
+		t.Fatalf("task %s in lane %d", got.Status, got.LaneID)
+	}
+	if qs := workflowQuestions(t, a, task.ID); len(qs) != 0 {
+		t.Fatalf("questions = %+v", qs)
 	}
 	if err := a.ApproveGate(ctx, gate.ID); err != nil {
 		t.Fatal(err)
@@ -242,8 +246,17 @@ func TestWorkflowCodingExample(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(task.Workdir, "checked")); strings.TrimSpace(string(b)) != "checked https://github.com/o/r/pull/7" {
 		t.Fatalf("command wrote %q", b)
 	}
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["Review"] {
-		t.Fatalf("task not in the done lane: %d", got.LaneID)
+	if got, _ := a.Store.Task(ctx, task.ID); got.Status != store.TaskReview {
+		t.Fatalf("task %s once the workflow is done, want review", got.Status)
+	}
+	if err := a.Approve(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := a.Store.Task(ctx, task.ID); got.Status != store.TaskDone {
+		t.Fatalf("approved task %s", got.Status)
+	}
+	if err := a.Approve(ctx, task.ID); !errors.Is(err, ErrNotInReview) {
+		t.Fatalf("approved twice: %v", err)
 	}
 	if log := strings.Join(w.entries(), "|"); log != "step Spec guard|step Implement|step Front testing|step Simplify" {
 		t.Fatalf("turns = %s", log)
@@ -268,7 +281,7 @@ func TestWorkflowTurnWithoutReport(t *testing.T) {
 	w.queue("Guard", "")
 	saveWF(t, a, store.Workflow{Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{skillStep("Guard", mkSkill(t, a, "Guard"), nil)}}}})
 	task := codingTask(t, a, 1, nil)
-	if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
@@ -316,7 +329,7 @@ func TestWorkflowFixRounds(t *testing.T) {
 		skillStep("B", mkSkill(t, a, "B"), mkSkill(t, a, "Fix B")),
 	}}}})
 	task := codingTask(t, a, 1, nil)
-	if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
@@ -364,7 +377,7 @@ func TestWorkflowRoundLimitAndNoFixer(t *testing.T) {
 	st.MaxRounds = 1
 	saveWF(t, a, store.Workflow{Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{st}}}})
 	task := codingTask(t, a, 1, nil)
-	if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
@@ -393,7 +406,7 @@ func TestWorkflowRoundLimitAndNoFixer(t *testing.T) {
 	w.queue("D", "fail")
 	saveWF(t, a, store.Workflow{Kind: "research", Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{skillStep("D", mkSkill(t, a, "D"), nil)}}}})
 	other, _ := a.Store.CreateTask(ctx, store.Task{Title: "R", Kind: "research"})
-	if _, err := a.StartWorkflow(ctx, other.ID); err != nil {
+	if _, err := a.StartWorkflow(ctx, other.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
@@ -413,7 +426,7 @@ func TestWorkflowParallelSteps(t *testing.T) {
 		skillStep("P", mkSkill(t, a, "P"), nil), skillStep("Q", mkSkill(t, a, "Q"), nil),
 	}}}})
 	task := codingTask(t, a, 1, nil)
-	if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -446,7 +459,7 @@ func TestWorkflowCommand(t *testing.T) {
 		saveWF(t, a, store.Workflow{Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{
 			{Name: "Cmd", Type: store.StepCommand, Command: command, TimeoutSeconds: timeout, FailCodes: failCodes, FixerSkillID: fixer, MaxRounds: 1}}}}})
 		task := codingTask(t, a, lanes["Todo"], fields)
-		if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
+		if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
 			t.Fatal(err)
 		}
 		a.Wait()
@@ -504,7 +517,7 @@ func TestWorkflowGateReject(t *testing.T) {
 	saveWF(t, a, store.Workflow{DoneLaneID: ptr(lanes["Done"]), Phases: []store.WorkflowPhase{
 		{Steps: []store.WorkflowStep{{Name: "OK?", Type: store.StepGate}}}}})
 	task := codingTask(t, a, lanes["Todo"], nil)
-	run, err := a.StartWorkflow(ctx, task.ID)
+	run, err := a.StartWorkflow(ctx, task.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,7 +543,7 @@ func TestWorkflowGateReject(t *testing.T) {
 		t.Fatalf("approve after reject: %v", err)
 	}
 	// A new start begins afresh.
-	if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -546,7 +559,7 @@ func TestWorkflowStopAndSkip(t *testing.T) {
 		{Steps: []store.WorkflowStep{{Name: "Gate", Type: store.StepGate}}},
 	}})
 	task := codingTask(t, a, 1, nil)
-	if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.StopWorkflow(ctx, task.ID); err != nil {
@@ -566,7 +579,7 @@ func TestWorkflowStopAndSkip(t *testing.T) {
 	}
 
 	// Skip the running session and the running command: the next phase starts.
-	run, err := a.StartWorkflow(ctx, task.ID)
+	run, err := a.StartWorkflow(ctx, task.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +608,7 @@ func TestWorkflowSnapshot(t *testing.T) {
 	ctx := context.Background()
 	wf := saveWF(t, a, store.Workflow{Name: "Old", Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{Name: "G1", Type: store.StepGate}}}}})
 	task := codingTask(t, a, 1, nil)
-	run, err := a.StartWorkflow(ctx, task.ID)
+	run, err := a.StartWorkflow(ctx, task.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,11 +672,11 @@ func TestWorkflowRecover(t *testing.T) {
 		t.Fatalf("died: %s %+v", run.Status, run.Steps)
 	}
 	run, _ = a.Store.WorkflowRun(ctx, between.ID)
-	if run.Phase != 2 || run.Status != store.RunRunning || w.count("step S2") != 1 {
+	if run.Phase != 2 || run.Status != store.RunNeedsYou || w.count("step S2") != 1 {
 		t.Fatalf("between: phase %d %s, turns %v", run.Phase, run.Status, w.entries())
 	}
 	run, _ = a.Store.WorkflowRun(ctx, gate.ID)
-	if run.Status != store.RunRunning || runStep(t, run, "G").Status != store.StepPending {
+	if run.Status != store.RunNeedsYou || runStep(t, run, "G").Status != store.StepPending {
 		t.Fatalf("gate: %s %+v", run.Status, run.Steps)
 	}
 }
@@ -684,7 +697,7 @@ func TestWorkflowExclusive(t *testing.T) {
 	}
 	saveWF(t, a, store.Workflow{Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{Name: "G", Type: store.StepGate}}}}})
 	task := codingTask(t, a, lanes["Todo"], nil)
-	if _, err := a.StartWorkflow(ctx, task.ID); err != nil {
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "by hand", DoneLaneID: ptr(lanes["Done"])}); err != nil {
@@ -740,8 +753,11 @@ func TestSaveWorkflowValidation(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	task := codingTask(t, a, 1, nil)
-	if _, err := a.StartWorkflow(ctx, task.ID); !errors.Is(err, ErrNoWorkflow) {
-		t.Fatalf("start without a workflow: %v", err)
+	// A kind without its own workflow has the built-in Conversation.
+	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Talk", Kind: "research"})
+	run, err := a.StartWorkflow(ctx, task.ID, "")
+	if err != nil || run.Workflow.Name != store.BuiltinWorkflowName || len(run.Steps) != 1 {
+		t.Fatalf("start without a workflow: %+v, %v", run, err)
 	}
+	a.Wait()
 }

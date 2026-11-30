@@ -20,7 +20,7 @@ func TestSessionPromptsPanel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, end := bytes.Index(js, []byte("function sessionPromptsPanel(")), bytes.Index(js, []byte("// The lane a task made for a new agent session"))
+	start, end := bytes.Index(js, []byte("function sessionPromptsPanel(")), bytes.Index(js, []byte("// Auto-archive: how long a task stays done"))
 	if start < 0 || end < start {
 		t.Fatal("app.js lacks sessionPromptsPanel")
 	}

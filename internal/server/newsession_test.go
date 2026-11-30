@@ -16,7 +16,7 @@ func TestSessionDialogStaysInBackground(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(js, []byte("const next = afterSessionStart(location.hash, s.id);")) {
+	if !bytes.Contains(js, []byte("const next = s.id ? afterSessionStart(location.hash, s.id) : null;")) {
 		t.Fatal("sessionDialog does not use afterSessionStart")
 	}
 	if bytes.Contains(js, []byte("dlg.close();\n    location.hash = `#/session/${s.id}`;")) {
@@ -74,7 +74,7 @@ func TestNewTaskDialogsBuildOnOpenTask(t *testing.T) {
 		"run: async () => sessionDialog({ buildsOn: await shownTask() })",
 		"const id = taskDialog.id;",
 		"const buildsOn = buildsOnPicker(from ? [from] : [], projectId);",
-		"mode: mode.value, context_from: buildsOn.ids(), watched: watch }",
+		"mode: mode.value, context_from: buildsOn.ids(), watched: watch, ready: true }",
 		"context_from: buildsOn.ids(), memories: memories.ids(),",
 	} {
 		if !bytes.Contains(js, []byte(want)) {

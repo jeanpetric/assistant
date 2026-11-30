@@ -30,7 +30,7 @@ func TestSlackEditor(t *testing.T) {
 	}
 	code := append(cut("function slackBadge(", "function kindBadge("), cut("function slackEditor(", "// The tasks this one builds on, editable")...)
 	for _, want := range []string{
-		"slackBadge(t), fieldLinks(t)),\n    runningMeta(",
+		"slackBadge(t), fieldLinks(t)),\n      wf && wf.status === 'needs_you'",
 		"    buildsOn.el,\n    slack.el,\n",
 		"every(5000, () => slack.reload());",
 	} {

@@ -41,6 +41,10 @@ var (
 	ErrNotStepSession = errors.New("this session runs no step of a workflow under way")
 	ErrBadVerdict     = errors.New("verdict must be pass, fail or needs_you")
 	ErrBadWorkflow    = errors.New("invalid workflow")
+	// ErrNotInReview: only a task for review can be approved.
+	ErrNotInReview = errors.New("only a task for review can be approved")
+	// ErrBadStatus: a status set by hand is done or backlog.
+	ErrBadStatus = errors.New("status must be done or backlog")
 )
 
 func stateErr(msg string) error { return fmt.Errorf("%w: %s", ErrWorkflowState, msg) }
@@ -96,7 +100,8 @@ func (a *App) isStopping() bool {
 // SaveWorkflow checks a kind's workflow and saves it: at least one phase,
 // each with at least one step; a skill step names a skill, a command step a
 // command, a fixer an existing skill; rounds at least 1. Steps without an id
-// get one; a gate has neither fixer nor rounds.
+// get one; a gate and a conversation (whose skill is optional) have neither
+// fixer nor rounds.
 func (a *App) SaveWorkflow(ctx context.Context, w store.Workflow) (store.Workflow, error) {
 	if ok, err := a.Store.HasKind(ctx, w.Kind); err != nil {
 		return w, err
@@ -109,7 +114,7 @@ func (a *App) SaveWorkflow(ctx context.Context, w store.Workflow) (store.Workflo
 	if len(w.Phases) == 0 {
 		return w, badWorkflow("a workflow needs at least one phase")
 	}
-	for _, lane := range []*int64{w.StartLaneID, w.DoneLaneID} {
+	for _, lane := range []*int64{w.StartLaneID, w.DoneLaneID} { // kept, unused
 		if lane == nil {
 			continue
 		}
@@ -202,8 +207,21 @@ func (a *App) SaveWorkflow(ctx context.Context, w store.Workflow) (store.Workflo
 					st.Name = "Approve"
 				}
 				continue
+			case store.StepConversation:
+				if err := skillExists(st.SkillID, what); err != nil {
+					return w, err
+				}
+				st.Command, st.TimeoutSeconds, st.FailCodes, st.FixerSkillID, st.MaxRounds = "", 0, nil, nil, 0
+				if st.Name == "" {
+					st.Name = store.BuiltinWorkflowName
+					if st.SkillID != nil {
+						sk, _ := a.Store.Skill(ctx, *st.SkillID)
+						st.Name = sk.Name
+					}
+				}
+				continue
 			default:
-				return w, badWorkflow("%s: type must be skill, command or gate", what)
+				return w, badWorkflow("%s: type must be skill, command, gate or conversation", what)
 			}
 			if err := skillExists(st.FixerSkillID, what+" fixer"); err != nil {
 				return w, err
@@ -221,19 +239,26 @@ func (a *App) SaveWorkflow(ctx context.Context, w store.Workflow) (store.Workflo
 
 // ---- controls ----
 
-// StartWorkflow starts the workflow of the task's kind on it, from a copy of
-// it: later changes to the workflow leave this run alone. The task moves to
-// the workflow's start lane, without transition rules, and the first phase's
-// steps start.
-func (a *App) StartWorkflow(ctx context.Context, taskID int64) (store.WorkflowRun, error) {
+// StartWorkflow starts the workflow of the task's kind on it (the built-in
+// Conversation if the kind has none), from a copy of it: later changes to
+// the workflow leave this run alone. The task is running, and the first
+// phase's steps start; prompt, if set, is the first message of a
+// conversation among them (else it starts from the task). This is what Ready
+// does; a start that fails leaves the task as it was.
+func (a *App) StartWorkflow(ctx context.Context, taskID int64, prompt string) (store.WorkflowRun, error) {
+	return a.startWorkflow(ctx, taskID, StartOpts{Prompt: prompt})
+}
+
+// startWorkflow is StartWorkflow; the first conversation's session starts
+// with first's prompt and settings (agent, model, mode, workdir, title,
+// report_to).
+func (a *App) startWorkflow(ctx context.Context, taskID int64, first StartOpts) (store.WorkflowRun, error) {
 	task, err := a.Store.Task(ctx, taskID)
 	if err != nil {
 		return store.WorkflowRun{}, err
 	}
-	w, err := a.Store.WorkflowByKind(ctx, task.Kind)
-	if errors.Is(err, store.ErrNotFound) {
-		return store.WorkflowRun{}, ErrNoWorkflow
-	} else if err != nil {
+	w, err := a.Store.WorkflowFor(ctx, task.Kind)
+	if err != nil {
 		return store.WorkflowRun{}, err
 	}
 	if a.isStopping() {
@@ -256,8 +281,19 @@ func (a *App) StartWorkflow(ctx context.Context, taskID int64) (store.WorkflowRu
 	l.Lock()
 	defer l.Unlock()
 	a.answerWorkflow(ctx, taskID)
-	if lane := w.StartLaneID; lane != nil && task.LaneID != *lane {
-		a.moveForWorkflow(ctx, run, *lane)
+	first.Prompt = strings.TrimSpace(first.Prompt)
+	{
+		a.mu.Lock()
+		if a.wfOpening == nil {
+			a.wfOpening = map[int64]StartOpts{}
+		}
+		a.wfOpening[run.ID] = first
+		a.mu.Unlock()
+		defer func() {
+			a.mu.Lock()
+			delete(a.wfOpening, run.ID)
+			a.mu.Unlock()
+		}()
 	}
 	a.startPhase(ctx, run.ID, 0)
 	return a.Store.WorkflowRun(ctx, run.ID)
@@ -279,8 +315,14 @@ func (a *App) activeOwnedRun(ctx context.Context, taskID int64) (store.WorkflowR
 
 // StopWorkflow stops the task's workflow: its steps' and fixers' sessions are
 // cancelled and its commands killed; the steps that ran are pending again.
-// A stopped run does not go on; a new start begins afresh.
+// A stopped run does not go on; a new start begins afresh. The task is back
+// in the backlog, and its thread says so.
 func (a *App) StopWorkflow(ctx context.Context, taskID int64) error {
+	return a.stopWorkflow(ctx, taskID, "you stopped it")
+}
+
+// stopWorkflow is StopWorkflow; why goes on the thread.
+func (a *App) stopWorkflow(ctx context.Context, taskID int64, why string) error {
 	run, err := a.activeOwnedRun(ctx, taskID)
 	if err != nil {
 		return err
@@ -294,13 +336,17 @@ func (a *App) StopWorkflow(ctx context.Context, taskID int64) error {
 	a.halt(ctx, run)
 	run.Status, run.Reason = store.RunStopped, "stopped by the user"
 	a.answerWorkflow(ctx, taskID)
-	return a.Store.UpdateWorkflowRun(ctx, run)
+	if err := a.Store.UpdateWorkflowRun(ctx, run); err != nil {
+		return err
+	}
+	a.postWorkflow(ctx, taskID, fmt.Sprintf("Workflow %q stopped: %s. The task is back in the backlog.", run.Workflow.Name, why), false)
+	return nil
 }
 
 // StopWorkflowFor stops the task's workflow, if it runs one here; for a task
 // archived or deleted.
 func (a *App) StopWorkflowFor(ctx context.Context, taskID int64) {
-	if err := a.StopWorkflow(ctx, taskID); err != nil && !errors.Is(err, ErrNoActiveRun) {
+	if err := a.stopWorkflow(ctx, taskID, "the task was archived or deleted"); err != nil && !errors.Is(err, ErrNoActiveRun) {
 		log.Printf("task %d: stop workflow: %v", taskID, err)
 	}
 }
@@ -308,7 +354,7 @@ func (a *App) StopWorkflowFor(ctx context.Context, taskID int64) {
 // halt cancels what the run's steps run now and makes those steps pending.
 func (a *App) halt(ctx context.Context, run store.WorkflowRun) {
 	for _, st := range run.Steps {
-		if st.Status != store.StepRunning && st.Status != store.StepFixing {
+		if st.Status != store.StepRunning && st.Status != store.StepFixing && st.Status != store.StepWaiting {
 			continue
 		}
 		a.cancelStep(ctx, st)
@@ -358,7 +404,16 @@ func (a *App) ResumeWorkflow(ctx context.Context, taskID int64) error {
 	a.answerWorkflow(ctx, taskID)
 	var again []store.WorkflowRunStep
 	for _, st := range run.PhaseSteps(run.Phase) {
-		if def, _ := run.Workflow.Step(st.Phase, st.StepID); st.Passed() || def.Type == store.StepGate {
+		def, _ := run.Workflow.Step(st.Phase, st.StepID)
+		if st.Passed() || def.Type == store.StepGate {
+			continue
+		}
+		// A conversation goes on in its session: it is the user's turn.
+		if def.Type == store.StepConversation && st.SessionID != nil {
+			if st.Status != store.StepRunning {
+				st.Status = store.StepWaiting
+				a.saveStep(ctx, st)
+			}
 			continue
 		}
 		a.cancelStep(ctx, st)
@@ -366,6 +421,102 @@ func (a *App) ResumeWorkflow(ctx context.Context, taskID int64) error {
 	}
 	a.runSteps(ctx, run, again)
 	return nil
+}
+
+// FinishConversation ends a conversation step of the current phase: it
+// passes, and the workflow goes on. A turn its session runs goes on too.
+func (a *App) FinishConversation(ctx context.Context, stepID int64) error {
+	st, run, unlock, err := a.stepRun(ctx, stepID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if def, _ := run.Workflow.Step(st.Phase, st.StepID); def.Type != store.StepConversation {
+		return stateErr("the step is not a conversation")
+	}
+	if st.Passed() {
+		return stateErr("the step has passed already")
+	}
+	st.Status, st.Verdict = store.StepPass, ""
+	st.FinishedAt = a.nowPtr()
+	a.saveStep(ctx, st)
+	a.evaluate(ctx, run.ID)
+	return nil
+}
+
+// conversationGoesOn: the user's message starts a turn of a conversation
+// step's session; the step runs again and the run with it.
+func (a *App) conversationGoesOn(ctx context.Context, sessionID int64) {
+	sess, err := a.Store.Session(ctx, sessionID)
+	if err != nil || sess.TaskID == 0 {
+		return
+	}
+	run, err := a.Store.ActiveWorkflowRun(ctx, sess.TaskID)
+	if err != nil || !run.Owned {
+		return
+	}
+	l := a.runLock(run.ID)
+	l.Lock()
+	defer l.Unlock()
+	if run, err = a.Store.WorkflowRun(ctx, run.ID); err != nil || !run.Active() {
+		return
+	}
+	st, ok := stepOfSession(run, sessionID)
+	if def, _ := run.Workflow.Step(st.Phase, st.StepID); !ok || def.Type != store.StepConversation || st.Status == store.StepRunning {
+		return
+	}
+	st.Status, st.Summary = store.StepRunning, ""
+	st.FinishedAt = nil
+	a.saveStep(ctx, st)
+	a.wake(ctx, &run)
+}
+
+// Ready starts the task's workflow (see StartWorkflow); the user has seen
+// how its agents' turns ended.
+func (a *App) Ready(ctx context.Context, taskID int64, prompt string) (store.WorkflowRun, error) {
+	if err := a.Store.SeeTaskSessions(ctx, taskID); err != nil {
+		return store.WorkflowRun{}, err
+	}
+	return a.StartWorkflow(ctx, taskID, prompt)
+}
+
+// Approve closes a task that is for review: it is done.
+func (a *App) Approve(ctx context.Context, taskID int64) error {
+	task, err := a.Store.Task(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if task.StoredStatus != store.TaskReview {
+		return ErrNotInReview
+	}
+	if err := a.Store.SeeTaskSessions(ctx, taskID); err != nil {
+		return err
+	}
+	_, err = a.Store.SetTaskStatus(ctx, taskID, store.TaskDone)
+	return err
+}
+
+// SetStatus sets the task's status by hand: done, or back to the backlog.
+// A workflow under way stops first, as Stop does.
+func (a *App) SetStatus(ctx context.Context, taskID int64, status string) error {
+	if status != store.TaskDone && status != store.TaskBacklog {
+		return ErrBadStatus
+	}
+	if _, err := a.Store.Task(ctx, taskID); err != nil {
+		return err
+	}
+	why := "you marked the task done"
+	if status == store.TaskBacklog {
+		why = "you put the task back in the backlog"
+	}
+	if err := a.stopWorkflow(ctx, taskID, why); err != nil && !errors.Is(err, ErrNoActiveRun) {
+		return err
+	}
+	if err := a.Store.SeeTaskSessions(ctx, taskID); err != nil {
+		return err
+	}
+	_, err := a.Store.SetTaskStatus(ctx, taskID, status)
+	return err
 }
 
 // stepRun is a step of a run under way here, with its run, locked: unlock
@@ -509,10 +660,11 @@ func (a *App) ReportStep(ctx context.Context, sessionID int64, verdict, summary,
 }
 
 // stepOfSession is the current phase's step the session runs, or ran and
-// waits for the user.
+// waits for the user (a conversation waits for the user's message).
 func stepOfSession(run store.WorkflowRun, sessionID int64) (store.WorkflowRunStep, bool) {
 	for _, st := range run.PhaseSteps(run.Phase) {
-		if st.SessionID != nil && *st.SessionID == sessionID && (st.Status == store.StepRunning || st.Status == store.StepNeedsYou) {
+		if st.SessionID != nil && *st.SessionID == sessionID &&
+			(st.Status == store.StepRunning || st.Status == store.StepNeedsYou || st.Status == store.StepWaiting) {
 			return st, true
 		}
 	}
@@ -540,13 +692,16 @@ func (a *App) RecoverWorkflows(ctx context.Context) error {
 			var died []string
 			for _, st := range run.PhaseSteps(run.Phase) {
 				def, _ := run.Workflow.Step(st.Phase, st.StepID)
-				switch st.Status {
-				case store.StepRunning:
+				switch {
+				case st.Status == store.StepRunning && def.Type == store.StepConversation:
+					st.Status, st.Summary = store.StepWaiting, "the app restarted during the agent's turn"
+					a.saveStep(ctx, st)
+				case st.Status == store.StepRunning:
 					st.Status, st.Summary = store.StepNeedsYou, "the app restarted while the step ran"
 					st.FinishedAt = a.nowPtr()
 					a.saveStep(ctx, st)
 					died = append(died, fmt.Sprintf("%q", def.Name))
-				case store.StepFixing:
+				case st.Status == store.StepFixing:
 					died = append(died, fmt.Sprintf("the fixer of %q", def.Name))
 				}
 			}
@@ -557,6 +712,11 @@ func (a *App) RecoverWorkflows(ctx context.Context) error {
 				a.evaluate(ctx, run.ID)
 			}
 		}()
+	}
+	if n, err := a.Store.SettleRunningTasks(ctx); err != nil {
+		return err
+	} else if n > 0 {
+		log.Printf("%d running tasks with nothing running on them are up for review", n)
 	}
 	return nil
 }
@@ -630,8 +790,49 @@ func (a *App) launchStep(ctx context.Context, run store.WorkflowRun, task store.
 		return err
 	case store.StepCommand:
 		return a.runCommand(ctx, run, task, def, *st)
+	case store.StepConversation:
+		return a.startConversation(ctx, run, task, def, st)
 	}
 	return fmt.Errorf("unknown step type %q", def.Type)
+}
+
+// ConversationNote tells a conversation's agent what it is and how it ends.
+const ConversationNote = "This session is the conversation %q of the workflow %q on this task: you work on it with the user, turn by turn. " +
+	"Once the user says the work is done, report it with the report_step tool: session_id this session's id (the one you give post_task_message), " +
+	"verdict pass and a short summary. Don't start sessions, don't move the task and don't report pass before the user says so."
+
+// startConversation starts a conversation step's session: with the step's
+// skill if it has one, else from the first message Ready was given or, by
+// default, the task with its context.
+func (a *App) startConversation(ctx context.Context, run store.WorkflowRun, task store.Task, def store.WorkflowStep, st *store.WorkflowRunStep) error {
+	a.mu.Lock()
+	first := a.wfOpening[run.ID]
+	delete(a.wfOpening, run.ID) // the first conversation alone takes it
+	a.mu.Unlock()
+	opening := first.Prompt
+	note := fmt.Sprintf(ConversationNote, def.Name, run.Workflow.Name)
+	o := StartOpts{TaskID: task.ID, Title: orElse(first.Title, task.Title), Trigger: WorkflowTrigger,
+		Agent: first.Agent, Model: first.Model, Mode: first.Mode, Workdir: first.Workdir, ReportTo: first.ReportTo}
+	switch {
+	case def.SkillID != nil:
+		if _, err := a.Store.Skill(ctx, *def.SkillID); errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("the skill of %q no longer exists", def.Name)
+		}
+		o.SkillID, o.Title, o.Prompt = def.SkillID, "", strings.TrimSpace(opening+"\n\n"+note)
+	case opening != "":
+		o.Prompt = opening + "\n\n---\n\n" + note
+		if shared := a.sharedBrief(ctx, task); shared != "" {
+			o.Prompt = shared + "\n\n---\n\n" + o.Prompt
+		}
+	default:
+		o.Prompt = a.TaskBrief(ctx, task) + "\n\n---\n\n" + note
+	}
+	sess, err := a.StartSession(ctx, o)
+	if sess.ID != 0 {
+		st.SessionID = &sess.ID
+		a.saveStep(ctx, *st)
+	}
+	return err
 }
 
 // StepNote tells a step's session it is one, how to report and what not to do.
@@ -681,7 +882,8 @@ func orElse(a, b string) string {
 }
 
 // evaluate looks at the current phase once a step settled: while a step or
-// fixer runs it waits, a fix under way goes on, a gate waits for the user;
+// fixer runs it waits, a fix under way goes on, a gate or a conversation
+// waits for the user (who is told, not asked on the thread);
 // all passed goes to the next phase; a step needing the user, or a failed one
 // without a fixer or rounds left, makes the run need the user (no fixer runs
 // then); otherwise the failed steps' fixers run, one after the other, and
@@ -692,21 +894,23 @@ func (a *App) evaluate(ctx context.Context, runID int64) {
 		return
 	}
 	steps := run.PhaseSteps(run.Phase)
-	gateWaits := false
+	var waits []string
 	for _, st := range steps {
 		def, _ := run.Workflow.Step(st.Phase, st.StepID)
 		switch {
 		case st.Status == store.StepRunning, st.Status == store.StepFixing:
 			return
 		case st.Status == store.StepPending && def.Type == store.StepGate:
-			gateWaits = true
+			waits = append(waits, fmt.Sprintf("%q waits for your approval", def.Name))
+		case st.Status == store.StepWaiting:
+			waits = append(waits, ConversationTurn)
 		case st.Status == store.StepPending:
 			a.continueFixes(ctx, run) // fixed, waiting to run again
 			return
 		}
 	}
-	if gateWaits {
-		a.wake(ctx, &run) // nothing but the gate waits for the user
+	if len(waits) > 0 {
+		a.yourTurn(ctx, run, strings.Join(waits, "; "))
 		return
 	}
 	var needs, blocked, fixable []string
@@ -802,8 +1006,8 @@ func (a *App) continueFixes(ctx context.Context, run store.WorkflowRun) {
 	a.runSteps(ctx, run, again)
 }
 
-// nextPhase starts the next phase or, after the last, ends the run done and
-// moves the task to the workflow's done lane.
+// nextPhase starts the next phase or, after the last, ends the run done: the
+// task is for review.
 func (a *App) nextPhase(ctx context.Context, run store.WorkflowRun) {
 	if run.Phase+1 < len(run.Workflow.Phases) {
 		a.startPhase(ctx, run.ID, run.Phase+1)
@@ -815,30 +1019,29 @@ func (a *App) nextPhase(ctx context.Context, run store.WorkflowRun) {
 		return
 	}
 	a.answerWorkflow(ctx, run.TaskID)
-	msg := fmt.Sprintf("Workflow %q is done.", run.Workflow.Name)
-	if lane := run.Workflow.DoneLaneID; lane != nil {
-		if l, ok := a.moveForWorkflow(ctx, run, *lane); ok {
-			msg = fmt.Sprintf("Workflow %q is done — moved to %s.", run.Workflow.Name, l.Name)
-		}
-	}
+	msg := fmt.Sprintf("Workflow %q is done: the task waits for your Approve.", run.Workflow.Name)
 	a.postWorkflow(ctx, run.TaskID, msg, false)
 	taskID := run.TaskID
 	a.Store.Notify(ctx, &taskID, msg)
 }
 
-// moveForWorkflow moves the task without firing transition rules: the
-// workflow alone decides what runs on it.
-func (a *App) moveForWorkflow(ctx context.Context, run store.WorkflowRun, laneID int64) (store.Lane, bool) {
-	taskID := run.TaskID
-	l, err := a.Store.Lane(ctx, laneID)
-	if err == nil {
-		_, err = a.Store.MoveTask(ctx, taskID, laneID, -1)
+// ConversationTurn is why a run waits while its conversation does.
+const ConversationTurn = "your turn in the conversation"
+
+// yourTurn makes the run wait for the user without asking on the thread: a
+// gate or a conversation waits, which the task's status shows. A new reason
+// notifies the user.
+func (a *App) yourTurn(ctx context.Context, run store.WorkflowRun, reason string) {
+	notify := run.Status != store.RunNeedsYou || run.Reason != reason
+	run.Status, run.Reason = store.RunNeedsYou, reason
+	if err := a.Store.UpdateWorkflowRun(ctx, run); err != nil {
+		log.Printf("workflow run %d: %v", run.ID, err)
+		return
 	}
-	if err != nil {
-		a.Store.Notify(ctx, &taskID, fmt.Sprintf("Workflow %q could not move the task: %v", run.Workflow.Name, err))
-		return l, false
+	if notify {
+		taskID := run.TaskID
+		a.Store.Notify(ctx, &taskID, fmt.Sprintf("Workflow %q: %s", run.Workflow.Name, reason))
 	}
-	return l, true
 }
 
 // needsYou makes the run wait for the user, asking on the task's thread and
@@ -936,11 +1139,22 @@ func (a *App) workflowTurnEnded(ctx context.Context, sessionID int64) {
 
 // stepTurnEnded applies the verdict the step's session reported in the turn;
 // a turn without one, or one that did not end well, needs the user. A step
-// that needs the user already keeps waiting for a turn with a verdict.
+// that needs the user already keeps waiting for a turn with a verdict. A
+// conversation without a verdict waits for the user's next message.
 func (a *App) stepTurnEnded(ctx context.Context, run store.WorkflowRun, st store.WorkflowRunStep, sess store.Session, status string) {
+	def, _ := run.Workflow.Step(st.Phase, st.StepID)
 	switch {
 	case status == store.StatusIdle && st.Verdict != "":
 		st.Status = st.Verdict
+	case def.Type == store.StepConversation:
+		// The end of a turn is the user's turn, however it ended.
+		st.Status, st.Summary = store.StepWaiting, ""
+		if status != store.StatusIdle {
+			st.Summary = "the agent's turn ended " + status
+			if sess.Error != "" {
+				st.Summary += ": " + sess.Error
+			}
+		}
 	case st.Status == store.StepNeedsYou:
 		return
 	case status != store.StatusIdle:

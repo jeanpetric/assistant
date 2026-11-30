@@ -8,12 +8,12 @@ import (
 	"testing"
 )
 
-// The board card shows a workflow under way (phase n/m and how it goes);
-// Settings lists the kinds with their workflows; the task's pipeline shows
-// the phases and steps with their controls: Start without a run, Approve,
-// Reject and Skip on a waiting gate of the current phase, Continue on a run
-// that needs the user, and a command's output folded. Runs under node with a
-// fake DOM.
+// Settings lists the kinds with their workflows (the built-in Conversation
+// for a kind without one, to customize); the task's pipeline shows the phases
+// and steps with their controls: nothing without a run (Ready starts it),
+// Approve, Reject and Skip on a waiting gate of the current phase, Finish
+// conversation on a conversation, Continue on a run that needs the user, and
+// a command's output folded. Runs under node with a fake DOM.
 func TestWorkflowUI(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -28,8 +28,8 @@ func TestWorkflowUI(t *testing.T) {
 		t.Fatal("app.js lacks the workflows section")
 	}
 	for _, want := range []string{
-		"workflowBadge((state.board.workflows || {})[t.id])",
-		"workflowsPanel(workflows, kinds, skills, b, rerender), rulesPanel",
+		"phaseBadge(wf)",
+		"workflowsPanel(workflows, kinds, skills, b, rerender),\n    skillsPanel(",
 		"api('GET', '/api/workflows')",
 		"const main = h('div', {}, workflow.el,",
 		"workflow.reload();",
@@ -76,31 +76,35 @@ const prompt = () => 'not yet';
 const calls = [];
 let next = null;
 const api = async (method, path, body) => { calls.push([method, path, body]); return next; };
-const ui = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; ({ badge: workflowBadge, panel: workflowsPanel, pipeline: workflowPanel })');
+const ui = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; ({ panel: workflowsPanel, pipeline: workflowPanel })');
 
 (async () => {
-  if (ui.badge(undefined) !== null) fail('a badge without a workflow');
-  const b = ui.badge({ status: 'needs_you', phase: 1, phases: 5, name: 'Coding', reason: 'x' });
-  if (b.text !== '⛓ phase 2/5 · ✋ needs you' || !b.attrs.class.includes('needs-input')) fail('badge ' + b.text);
-  if (ui.badge({ status: 'running', phase: 0, phases: 2 }).text !== '⛓ phase 1/2 · running') fail('running badge');
-
   const skills = [{ id: 1, name: 'Spec guard' }, { id: 2, name: 'Spec refine' }];
   const wf = { kind: 'coding', name: 'Coding', start_lane_id: 3, done_lane_id: 4, phases: [
     { name: 'Spec', steps: [{ id: 's1', name: 'Guard', type: 'skill', skill_id: 1, fixer_skill_id: 2, max_rounds: 3 }] },
     { name: 'Gate', steps: [{ id: 's2', name: 'OK?', type: 'gate' }] }] };
-  const panel = ui.panel([wf], [{ name: 'task' }, { name: 'coding' }], skills, { all_lanes: [] }, () => {});
+  const builtin = { kind: 'task', name: 'Conversation', builtin: true, phases: [{ name: 'Conversation', steps: [{ id: 'conversation', type: 'conversation' }] }] };
+  const panel = ui.panel([builtin, wf], [{ name: 'task' }, { name: 'coding' }], skills, {}, () => {});
   const rows = findAll(panel, e => e.tag === 'tr');
-  if (!rows[0].text.includes('No workflow') || !button(rows[0], '+ Add workflow')) fail('task row ' + rows[0].text);
-  if (!rows[1].text.includes('start → In progress, done → Review') || !rows[1].text.includes('Guard (skill Spec guard · fixer Spec refine, 3 rounds)')) fail('coding row ' + rows[1].text);
+  if (!rows[0].text.includes('Conversation (built-in)') || !button(rows[0], 'Customize') || button(rows[0], 'Delete')) fail('task row ' + rows[0].text);
+  if (rows[1].text.includes('start →') || !rows[1].text.includes('Guard (skill Spec guard · fixer Spec refine, 3 rounds)')) fail('coding row ' + rows[1].text);
   await button(rows[1], 'Delete').fire('click');
   if (JSON.stringify(calls.at(-1)) !== '["DELETE","/api/workflows/coding",null]') fail('delete ' + JSON.stringify(calls));
 
-  // No run yet: Start.
+  // No run yet: nothing (Ready, on the task, starts it).
   let p = ui.pipeline(7, { run: null, available: true }, { openSession: () => {} });
-  next = { run: null, available: true };
-  await button(p.el, 'Start workflow').fire('click');
-  if (JSON.stringify(calls.at(-2)) !== JSON.stringify(['POST', '/api/tasks/7/workflow/start', undefined])) fail('start ' + JSON.stringify(calls));
-  if (ui.pipeline(7, { run: null, available: false }, { openSession: () => {} }).el.classList.has('hidden') !== true) fail('shown without a workflow');
+  if (!p.el.classList.has('hidden') || p.active()) fail('shown without a run');
+
+  // A conversation waits for the user: Finish conversation, no Skip.
+  const talk = { status: 'needs_you', phase: 0, round: 0, reason: 'your turn in the conversation', workflow: { name: 'Conversation', phases: [
+    { name: 'Conversation', steps: [{ id: 'conversation', name: 'Conversation', type: 'conversation' }] }] },
+    steps: [{ id: 20, phase: 0, step_id: 'conversation', status: 'waiting', session_id: 41 }] };
+  let changed = 0;
+  p = ui.pipeline(7, { run: talk, available: true }, { openSession: () => {}, changed: () => { changed++; } });
+  if (!p.active() || !p.el.text.includes('💬 your turn') || button(p.el, 'Skip')) fail('conversation ' + p.el.text);
+  next = { run: talk, available: true };
+  await button(p.el, 'Finish conversation').fire('click');
+  if (JSON.stringify(calls.at(-2)) !== JSON.stringify(['POST', '/api/workflow-steps/20/finish', {}]) || changed !== 1) fail('finish ' + JSON.stringify(calls.at(-2)) + ' ' + changed);
 
   // At a waiting gate, the command step's output is folded.
   const run = { status: 'needs_you', phase: 1, round: 0, reason: 'Factory failed', workflow: { name: 'Coding', phases: [

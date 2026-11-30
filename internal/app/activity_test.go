@@ -18,7 +18,6 @@ func TestQuestionAndAnswer(t *testing.T) {
 	ctx := context.Background()
 	lanes := lanesByName(t, a)
 	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Spec", LaneID: lanes["Todo"]})
-	done := lanes["Done"]
 	var asked store.TaskMessage
 	r.fail = func(req agent.Request) error {
 		if req.Prompt == "refine" {
@@ -38,7 +37,7 @@ func TestQuestionAndAnswer(t *testing.T) {
 		}
 		return "ok"
 	}
-	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Title: "Spec refine", Prompt: "refine", DoneLaneID: &done})
+	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Title: "Spec refine", Prompt: "refine"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,10 +71,6 @@ func TestQuestionAndAnswer(t *testing.T) {
 	q, _ := a.Store.TaskMessage(ctx, asked.ID)
 	if sess.NeedsInput != "" || q.AnsweredAt == nil {
 		t.Fatalf("needs_input = %q, question = %+v", sess.NeedsInput, q)
-	}
-	// The turn after the answer finishes the session's work.
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != done {
-		t.Fatalf("task in lane %d after the answer", got.LaneID)
 	}
 	if xs, _ := a.Store.TaskMessages(ctx, task.ID); len(xs) != 3 || xs[0].SessionTitle != "Spec refine" || xs[2].Body != "show it" {
 		t.Fatalf("thread = %+v", xs)

@@ -240,7 +240,7 @@ func (s *Store) SeeTaskSessions(ctx context.Context, taskID int64) error {
 const (
 	AgentRunning   = "running"   // an agent works on it
 	AgentNeedsYou  = "needs_you" // an agent waits for the user
-	AgentDone      = "done"      // the last turn ended well and the task is in its done lane
+	AgentDone      = "done"      // the last turn ended well and the task is for review or done
 	AgentFinished  = "finished"  // the last turn ended; look at what it did
 	AgentFailed    = "failed"    // the last turn failed or was interrupted
 	AgentCancelled = "cancelled" // the last turn was stopped
@@ -255,8 +255,8 @@ type AgentStatus struct {
 
 // agentSession is what of a session goes into its task's agent status.
 type agentSession struct {
-	ID, TaskID, LaneID int64
-	DoneLaneID         *int64
+	ID, TaskID         int64
+	TaskStatus         string
 	Status, NeedsInput string
 	Error              string
 	Seen               bool
@@ -266,7 +266,7 @@ type agentSession struct {
 // over needs you over how its latest session's last turn ended, which shows
 // until it is seen.
 func (s *Store) AgentStatuses(ctx context.Context) (map[int64]AgentStatus, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT s.id, s.task_id, t.lane_id, s.done_lane_id, s.status, s.needs_input, s.error, s.seen
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id, s.task_id, t.status, s.status, s.needs_input, s.error, s.seen
 		FROM sessions s JOIN tasks t ON t.id = s.task_id
 		ORDER BY s.updated_at DESC, s.id DESC`)
 	if err != nil {
@@ -276,11 +276,9 @@ func (s *Store) AgentStatuses(ctx context.Context) (map[int64]AgentStatus, error
 	byTask := map[int64][]agentSession{}
 	for rows.Next() {
 		var x agentSession
-		var doneLane sql.NullInt64
-		if err := rows.Scan(&x.ID, &x.TaskID, &x.LaneID, &doneLane, &x.Status, &x.NeedsInput, &x.Error, &x.Seen); err != nil {
+		if err := rows.Scan(&x.ID, &x.TaskID, &x.TaskStatus, &x.Status, &x.NeedsInput, &x.Error, &x.Seen); err != nil {
 			return nil, err
 		}
-		x.DoneLaneID = fromNullID(doneLane)
 		byTask[x.TaskID] = append(byTask[x.TaskID], x)
 	}
 	if err := rows.Err(); err != nil {
@@ -315,7 +313,7 @@ func agentStatus(xs []agentSession) (AgentStatus, bool) {
 	switch x.Status {
 	case StatusIdle:
 		st.Status = AgentFinished
-		if x.DoneLaneID != nil && *x.DoneLaneID == x.LaneID {
+		if x.TaskStatus == TaskReview || x.TaskStatus == TaskDone {
 			st.Status = AgentDone
 		}
 	case StatusCancelled:

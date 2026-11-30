@@ -217,14 +217,14 @@ func (s *Store) ReorderProjects(ctx context.Context, ids []int64) error {
 	})
 }
 
-// MoveTaskToProject puts the task at the end of its lane in another project.
+// MoveTaskToProject puts the task at the end of another project's backlog.
 // Archived tasks stay archived and take their place when restored.
 func (s *Store) MoveTaskToProject(ctx context.Context, id, projectID int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		var from, lane int64
+		var from int64
 		var archived bool
-		err := tx.QueryRowContext(ctx, `SELECT project_id, lane_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
-			Scan(&from, &lane, &archived)
+		err := tx.QueryRowContext(ctx, `SELECT project_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
+			Scan(&from, &archived)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -239,13 +239,13 @@ func (s *Store) MoveTaskToProject(ctx context.Context, id, projectID int64) erro
 			return ErrNotFound
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET project_id = ?, position = `+nextPosition+`, updated_at = ? WHERE id = ?`,
-			projectID, projectID, lane, s.ts(), id); err != nil {
+			projectID, projectID, s.ts(), id); err != nil {
 			return err
 		}
 		if archived {
 			return nil
 		}
-		ids, err := laneTaskIDs(ctx, tx, from, lane, id)
+		ids, err := backlogIDs(ctx, tx, from, id)
 		if err != nil {
 			return err
 		}

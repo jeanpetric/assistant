@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeanpetric/assistant/internal/app"
 	"github.com/jeanpetric/assistant/internal/store"
 )
 
@@ -35,7 +36,9 @@ func TestWorkflowsAPI(t *testing.T) {
 	}
 	var list []store.Workflow
 	c.do("GET", "/api/workflows", nil, 200, &list)
-	if len(list) != 1 || list[0].Name != "Coding" {
+	// Every kind is listed: coding with its own, the others with the built-in Conversation.
+	if len(list) != 5 || list[0].Kind != "task" || !list[0].Builtin || list[0].Phases[0].Steps[0].Type != store.StepConversation ||
+		list[1].Name != "Coding" || list[1].Builtin {
 		t.Fatalf("list = %+v", list)
 	}
 
@@ -43,7 +46,11 @@ func TestWorkflowsAPI(t *testing.T) {
 	c.do("POST", "/api/tasks", map[string]any{"title": "x", "kind": "coding"}, 201, &task)
 	var plain store.Task
 	c.do("POST", "/api/tasks", map[string]any{"title": "y"}, 201, &plain)
-	c.do("POST", "/api/tasks/"+itoa(plain.ID)+"/workflow/start", nil, 409, nil)
+	c.do("POST", "/api/tasks/"+itoa(plain.ID)+"/workflow/start", nil, 200, nil)
+	c.app.Wait()
+	if got, _ := c.app.Store.LatestWorkflowRun(t.Context(), plain.ID); got.Workflow.Name != store.BuiltinWorkflowName {
+		t.Fatalf("plain task's run = %+v", got.Workflow)
+	}
 	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/workflow/stop", nil, 409, nil)
 
 	type state struct {
@@ -92,11 +99,11 @@ func TestWorkflowsAPI(t *testing.T) {
 	// The gate: unknown action, approve.
 	c.do("GET", "/api/tasks/"+itoa(task.ID)+"/workflow", nil, 200, &st)
 	g := st.Run.Steps[1]
-	if st.Run.Phase != 1 || st.Run.Status != store.RunRunning || g.Status != store.StepPending {
+	if st.Run.Phase != 1 || st.Run.Status != store.RunNeedsYou || g.Status != store.StepPending {
 		t.Fatalf("at the gate = %+v", st.Run)
 	}
 	c.do("POST", "/api/workflow-steps/"+itoa(g.ID)+"/nope", nil, 404, nil)
-	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/workflow/resume", nil, 409, nil)
+	c.do("POST", "/api/workflow-steps/"+itoa(g.ID)+"/finish", nil, 409, nil) // not a conversation
 	var done store.WorkflowRun
 	c.do("POST", "/api/workflow-steps/"+itoa(g.ID)+"/approve", map[string]any{}, 200, &done)
 	if done.Status != store.RunDone {
@@ -132,7 +139,7 @@ func TestWorkflowMCPTools(t *testing.T) {
 	if out, isErr := c.tool("list_workflows", nil); isErr || !strings.Contains(out, `"Coding"`) {
 		t.Fatalf("list_workflows = %s", out)
 	}
-	if out, isErr := c.tool("start_workflow", map[string]any{"task_id": task.ID}); isErr || !strings.Contains(out, `"status":"running"`) {
+	if out, isErr := c.tool("start_workflow", map[string]any{"task_id": task.ID}); isErr || !strings.Contains(out, `"status":"needs_you"`) {
 		t.Fatalf("start_workflow = %s", out)
 	}
 	if out, isErr := c.tool("get_workflow", map[string]any{"task_id": task.ID}); isErr || !strings.Contains(out, `"available":true`) {
@@ -150,4 +157,56 @@ func TestWorkflowMCPTools(t *testing.T) {
 	if out, isErr := c.tool("stop_workflow", map[string]any{"task_id": task.ID}); !isErr || !strings.HasPrefix(out, "409") {
 		t.Fatalf("stop again = %s", out)
 	}
+}
+
+// A plain task made ready on create talks it through: the user finishes the
+// conversation, then approves the task. ⌥P (a session in a new task, ready)
+// is the conversation of a ready task; MCP's create_task can make it ready.
+func TestConversationAPI(t *testing.T) {
+	c := newClient(t)
+	var task struct {
+		store.Task
+		ReadyError string `json:"ready_error"`
+	}
+	c.do("POST", "/api/tasks", map[string]any{"title": "Talk", "ready": true}, 201, &task)
+	if task.Status != store.TaskRunning || task.ReadyError != "" {
+		t.Fatalf("created = %+v", task)
+	}
+	c.app.Wait()
+	var st struct {
+		Run *store.WorkflowRun `json:"run"`
+	}
+	c.do("GET", "/api/tasks/"+itoa(task.ID)+"/workflow", nil, 200, &st)
+	if st.Run.Status != store.RunNeedsYou || st.Run.Steps[0].Status != store.StepWaiting {
+		t.Fatalf("after the turn = %+v", st.Run)
+	}
+	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/approve", nil, 409, nil)
+	var run store.WorkflowRun
+	c.do("POST", "/api/workflow-steps/"+itoa(st.Run.Steps[0].ID)+"/finish", nil, 200, &run)
+	if run.Status != store.RunDone {
+		t.Fatalf("finished = %+v", run)
+	}
+	var out struct {
+		Task store.Task `json:"task"`
+	}
+	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/approve", nil, 200, &out)
+	if out.Task.Status != store.TaskDone {
+		t.Fatalf("approved = %+v", out.Task)
+	}
+
+	var sess store.Session
+	c.do("POST", "/api/sessions", map[string]any{"prompt": "a quick question", "ready": true}, 201, &sess)
+	c.app.Wait()
+	if sess.Trigger != app.WorkflowTrigger {
+		t.Fatalf("⌥P session = %+v", sess)
+	}
+	if got, _ := c.app.Store.Task(t.Context(), sess.TaskID); got.Status != store.TaskNeedsYou {
+		t.Fatalf("⌥P task = %+v", got)
+	}
+
+	text, isErr := c.tool("create_task", map[string]any{"title": "From an agent", "ready": true})
+	if isErr || !strings.Contains(text, `"status":"running"`) {
+		t.Fatalf("create_task ready = %s", text)
+	}
+	c.app.Wait()
 }

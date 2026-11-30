@@ -110,7 +110,7 @@ func TestMCPTaskTools(t *testing.T) {
 	text, isErr = c.tool("create_task", map[string]any{"title": "From an agent", "description": "d",
 		"lane_id": second, "fields": map[string]string{"pull_request": "https://example.com/pr/1"}})
 	var task store.Task
-	if isErr || json.Unmarshal([]byte(text), &task) != nil || task.LaneID != second || task.Fields["pull_request"] == "" {
+	if isErr || json.Unmarshal([]byte(text), &task) != nil || task.LaneID == second || task.Status != store.TaskBacklog || task.Fields["pull_request"] == "" {
 		t.Fatalf("create_task: %s", text)
 	}
 	if text, isErr = c.tool("create_task", map[string]any{"title": " "}); !isErr || !strings.Contains(text, "title is required") {
@@ -128,10 +128,11 @@ func TestMCPTaskTools(t *testing.T) {
 		t.Fatalf("missing task: %s", text)
 	}
 
-	if text, isErr = c.tool("move_task", map[string]any{"task_id": task.ID, "lane_id": board.Lanes[0].ID}); isErr || !strings.Contains(text, "started") {
+	c.tool("create_task", map[string]any{"title": "First"})
+	if text, isErr = c.tool("move_task", map[string]any{"task_id": task.ID, "index": 1}); isErr || !strings.Contains(text, "started") {
 		t.Fatalf("move_task: %s", text)
 	}
-	if got, _ := c.app.Store.Task(t.Context(), task.ID); got.LaneID != board.Lanes[0].ID {
+	if got, _ := c.app.Store.Task(t.Context(), task.ID); got.Position != 1 {
 		t.Fatalf("not moved: %+v", got)
 	}
 

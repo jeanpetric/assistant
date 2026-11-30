@@ -40,7 +40,7 @@ func TestTaskViewSwitchesProject(t *testing.T) {
 	}
 }
 
-// Every way to a task opens its dialog over the page on screen: cards, list and archive rows, sessions,
+// Every way to a task opens its dialog over the page on screen: board rows, list and archive rows, sessions,
 // notifications, ⌥J and task links; a task's address (#/task/7/s/3) opens the board with it in the dialog.
 func TestTasksOpenInDialog(t *testing.T) {
 	js, err := webFS.ReadFile("web/app.js")
@@ -51,7 +51,7 @@ func TestTasksOpenInDialog(t *testing.T) {
 		"task: () => renderTaskLink(Number(parts[1]), Number(parts[3]) || 0),",
 		"history.replaceState(null, '', '#/board');",
 		"await openTaskDialog(id, focusSession);",
-		"const el = h('article', { class: 'card', draggable: 'true', onclick: () => openTaskDialog(t.id) },",
+		"const el = h('article', { class: 'task-row status-' + t.status, onclick: () => openTaskDialog(t.id) },",
 		"if (s.task_id) openTaskDialog(s.task_id, s.id);",
 		"if (n.task_id) openTaskDialog(n.task_id, n.session_id || 0);",
 		"onPick: t => openTaskDialog(t.id),",
@@ -71,24 +71,32 @@ func TestTasksOpenInDialog(t *testing.T) {
 	}
 }
 
-// Done in the task dialog's top bar (⌥D) moves the task to the lane named Done; it hides once the task
-// is there or archived. A move, by hand or by an agent turn, redraws the lane select and the button.
+// Done in the task dialog's top bar (⌥D) marks the task done by hand (asking first if a workflow
+// would stop); it hides once the task is done or archived. A status set meanwhile, by the workflow or an
+// agent's turn, redraws the status, its buttons (Ready, Approve, Back to backlog) and Done.
 func TestDoneButtonInTopBar(t *testing.T) {
 	js, err := webFS.ReadFile("web/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"const doneLane = state.board.all_lanes.find(l => l.name.toLowerCase() === 'done');",
-		"onclick: async () => { await moveTo(doneLane.id); toast('Moved to ' + doneLane.name); },\n  }, '✓ Done', hint('⌥D'));",
-		"done.classList.toggle('hidden', !doneLane || t.lane_id === doneLane.id || !!t.archived_at);",
-		"h('label', {}, 'Lane'),\n    lane,",
-		"if (document.activeElement !== lane) lane.value = t.lane_id;",
-		"{ keys: '⌥D', code: 'KeyD', label: 'Move the open task to Done', run: moveShownToDone },",
+		"await api('POST', `/api/tasks/${id}/status`, { status });",
+		"if (inWorkflow() && !confirm('Stop its workflow and mark the task done?')) return;\n      await setStatus('done');",
+		"}, '✓ Done', hint('⌥D'));",
+		"done.classList.toggle('hidden', t.stored_status === 'done' || !!t.archived_at);",
+		"Object.assign(t, { status: d.task.status, stored_status: d.task.stored_status, watched: d.task.watched });",
+		"drawTaskStatus();\n  });",
+		"backlog ? h('button', { class: 'small', title: 'Start its workflow', onclick: async () => { await readyTask(id);",
+		"t.stored_status === 'review' ? h('button', { class: 'small', title: 'The work is done: close the task', onclick: async () => { await approveTask(id);",
+		"}, 'Back to backlog') : null].filter(Boolean));",
+		"{ keys: '⌥D', code: 'KeyD', label: 'Mark the open task done', run: moveShownToDone },",
 		"const btn = document.querySelector('.done-toggle');",
 	} {
 		if !bytes.Contains(js, []byte(want)) {
 			t.Fatalf("app.js lacks %q", want)
 		}
+	}
+	if bytes.Contains(js, []byte("/move`, { lane_id")) {
+		t.Fatal("app.js still moves tasks between lanes")
 	}
 }

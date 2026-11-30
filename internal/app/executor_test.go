@@ -97,6 +97,7 @@ func TestHubSchedulerRunsNothing(t *testing.T) {
 	past := now.Add(-time.Minute)
 	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Due", DueAt: &past})
 	stale, _ := a.Store.CreateTask(ctx, store.Task{Title: "Old", LaneID: lanes["Done"]})
+	a.Store.SetTaskStatus(ctx, stale.ID, store.TaskDone)
 	a.Store.SetClock(time.Now)
 	a.Store.SaveSettings(ctx, store.Settings{ArchiveLaneID: ptr(lanes["Done"]), ArchiveAfterMinutes: 60})
 	x, _ := a.SaveSchedule(ctx, store.Schedule{TaskID: task.ID, Cron: "* * * * *", Action: store.ActionAgent, Prompt: "go", Enabled: true})

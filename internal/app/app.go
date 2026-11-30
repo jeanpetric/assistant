@@ -96,6 +96,7 @@ type App struct {
 	commands  map[int64]runningCommand
 	cmdGen    int64
 	wfStartMu sync.Mutex
+	wfOpening map[int64]StartOpts // by run: how its first conversation starts (see StartWorkflow)
 
 	// GH runs the GitHub CLI with these arguments, returning its stdout;
 	// nil runs gh on the PATH (see App.gh).
@@ -190,8 +191,7 @@ type StartOpts struct {
 	Model     string
 	Workdir   string
 	Trigger   string // manual | rule:<name> | schedule:<id>
-	// DoneLaneID moves the task to this lane when a turn finishes successfully
-	// (see moveWhenDone). Nil leaves the task where it is.
+	// DoneLaneID is no longer used: a turn's end sets the task's status.
 	DoneLaneID *int64
 	ParentID   *int64 // the session this one continues (see Handoff)
 	// ReportTo is told how each of this session's turns ends (see report).
@@ -203,6 +203,9 @@ type StartOpts struct {
 	// SkillID makes the first turn apply this skill to the task (see
 	// skillPrompt); Prompt, optional then, goes with it as more context.
 	SkillID *int64
+	// Ready makes StartSessionInNewTask's task ready: the session is its
+	// workflow's conversation.
+	Ready bool
 }
 
 // StartSession creates a session, for the task if one is given, and runs its
@@ -280,9 +283,7 @@ func (a *App) StartSession(ctx context.Context, o StartOpts) (store.Session, err
 	if o.Title == "" {
 		o.Title = firstLine(o.Prompt, 80)
 	}
-	if o.TaskID == 0 {
-		o.DoneLaneID = nil
-	}
+	o.DoneLaneID = nil
 	sess, err := a.Store.CreateSession(ctx, store.Session{
 		TaskID: o.TaskID, ProjectID: o.ProjectID, Title: o.Title, Mode: o.Mode, Agent: o.Agent, Model: o.Model, Workdir: o.Workdir, Trigger: o.Trigger,
 		DoneLaneID: o.DoneLaneID, ParentID: o.ParentID, ReportTo: o.ReportTo,
@@ -294,7 +295,7 @@ func (a *App) StartSession(ctx context.Context, o StartOpts) (store.Session, err
 		return sess, a.launch(sess, o.Prompt, "", nil)
 	}
 	// The turn ends as any first turn does, after the skill's artifact is kept.
-	sk, startLane := *skill, task.LaneID
+	sk := *skill
 	return sess, a.launch(sess, o.Prompt, "", func(ctx context.Context, status string) {
 		if status == store.StatusIdle {
 			a.keepArtifact(ctx, sess, sk)
@@ -303,43 +304,46 @@ func (a *App) StartSession(ctx context.Context, o StartOpts) (store.Session, err
 			return
 		}
 		if status == store.StatusIdle {
-			a.afterTurn(ctx, sess.ID, startLane)
+			a.afterTurn(ctx, sess.ID)
 		}
 	})
 }
 
-// StartSessionInNewTask creates a task for the prompt in o.ProjectID, in the
-// lane set for new sessions (the first lane if none), and starts the session on it, so no session is left without a task. The
+// StartSessionInNewTask creates a task for the prompt in o.ProjectID and
+// starts the session on it, so no session is left without a task. The
 // task's title is the prompt's first line; its description is the whole
-// prompt unless that is the title already. No rule fires for a task created
-// in a lane, so unless o sets one, the session takes the done lane of a rule
-// into that lane: as if the task had been moved there.
+// prompt unless that is the title already. With o.Ready the task is ready:
+// its workflow starts, the session (with o's settings) is its first
+// conversation, the prompt its first message; a workflow whose first phase
+// has no conversation starts without a session: only the task's id is
+// returned then. A
+// task whose session or workflow cannot start is deleted.
 func (a *App) StartSessionInNewTask(ctx context.Context, o StartOpts) (store.Session, error) {
 	if strings.TrimSpace(o.Prompt) == "" {
 		return store.Session{}, errors.New("prompt is required")
 	}
 	t := store.Task{Title: firstLine(o.Prompt, 80), ProjectID: o.ProjectID, ContextFrom: o.ContextFrom, Watched: o.Watched}
-	set, err := a.Store.Settings(ctx)
-	if err != nil {
-		return store.Session{}, err
-	}
-	if set.SessionLaneID != nil {
-		t.LaneID = *set.SessionLaneID
-	}
 	if desc := strings.TrimSpace(o.Prompt); desc != t.Title {
 		t.Description = desc
 	}
 	t.Fields = a.WithLinkFields(ctx, t.Description, t.Fields)
-	t, err = a.Store.CreateTask(ctx, t)
+	t, err := a.Store.CreateTask(ctx, t)
 	if err != nil {
 		return store.Session{}, err
 	}
 	o.TaskID = t.ID
-	if o.DoneLaneID == nil {
-		if o.DoneLaneID, err = a.Store.DoneLaneInto(ctx, t.Kind, t.ProjectID, t.LaneID); err != nil {
+	if o.Ready {
+		run, err := a.startWorkflow(ctx, t.ID, o)
+		if err != nil {
 			_ = a.Store.DeleteTask(ctx, t.ID)
 			return store.Session{}, err
 		}
+		for _, st := range run.Steps {
+			if st.SessionID != nil {
+				return a.Store.Session(ctx, *st.SessionID)
+			}
+		}
+		return store.Session{TaskID: t.ID}, nil
 	}
 	if shared := a.sharedBrief(ctx, t); shared != "" {
 		o.Prompt = shared + "\n\n---\n\n" + o.Prompt
@@ -599,12 +603,12 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 	a.wg.Add(1)
 	a.mu.Unlock()
 
-	// The lane the task is in now; moveWhenDone only acts if it is still there.
-	var startLane int64
 	if sess.TaskID != 0 {
-		if t, err := a.Store.Task(ctx, sess.TaskID); err == nil {
-			startLane = t.LaneID
-		}
+		a.turnStarts(ctx, sess.TaskID)
+	}
+	// The user's message in a conversation step's session: the step goes on.
+	if resumeID != "" && sess.Trigger == WorkflowTrigger {
+		a.conversationGoesOn(ctx, sess.ID)
 	}
 	// Record status and prompt before returning so the transcript is ordered.
 	if err := a.Store.SetSessionStatus(ctx, sess.ID, store.StatusRunning, ""); err != nil {
@@ -699,7 +703,7 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		case done != nil:
 			done(bg, status)
 		case status == store.StatusIdle:
-			a.afterTurn(bg, sess.ID, startLane)
+			a.afterTurn(bg, sess.ID)
 		}
 		// done may have started another turn (the next skill); the queue then
 		// waits for that one.
@@ -708,6 +712,9 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		}
 		if sess.Trigger == WorkflowTrigger {
 			a.workflowTurnEnded(bg, sess.ID)
+		}
+		if sess.TaskID != 0 && status != store.StatusInterrupted {
+			a.turnEnded(bg, sess.TaskID)
 		}
 		a.report(bg, sess.ID, turn)
 	}()
@@ -759,7 +766,7 @@ func (a *App) Limits(sessionID int64) agent.RateLimits {
 // A session waiting for the answer to its question on the task's thread runs
 // no skills and does not move the task: its turn after the answer does.
 // A review's session only makes the review and answers its questions.
-func (a *App) afterTurn(ctx context.Context, sessionID, startLane int64) {
+func (a *App) afterTurn(ctx context.Context, sessionID int64) {
 	sess, err := a.Store.Session(ctx, sessionID)
 	if err != nil || sess.Trigger == ReviewTrigger {
 		return
@@ -784,8 +791,6 @@ func (a *App) afterTurn(ctx context.Context, sessionID, startLane int64) {
 		}
 	}
 	a.runSkills(ctx, sess, skills, func(ctx context.Context) {
-		a.moveWhenDone(ctx, sessionID, startLane)
-		a.moveToTurnLane(ctx, sess)
 		a.summarizeForUsers(ctx, sess)
 		a.memorizeAfterTurn(ctx, sess)
 	})
@@ -990,6 +995,40 @@ func (a *App) notifySession(ctx context.Context, sess store.Session, msg string)
 		taskID = &sess.TaskID
 	}
 	a.Store.NotifySession(ctx, taskID, &sess.ID, msg)
+}
+
+// turnStarts: a turn on a task in no workflow that is for review or done
+// (or waits for the user) makes it running again: rule (b). A task in the
+// backlog stays there; it shows as running while the turn runs.
+func (a *App) turnStarts(ctx context.Context, taskID int64) {
+	task, err := a.Store.Task(ctx, taskID)
+	if err != nil || task.StoredStatus == store.TaskBacklog || task.StoredStatus == store.TaskRunning {
+		return
+	}
+	if in, err := a.Store.InWorkflow(ctx, taskID); err != nil || in {
+		return
+	}
+	if _, err := a.Store.SetTaskStatus(ctx, taskID, store.TaskRunning); err != nil {
+		log.Printf("task %d: %v", taskID, err)
+	}
+}
+
+// turnEnded: once no session runs on a task in no workflow, a task that was
+// running is for review.
+func (a *App) turnEnded(ctx context.Context, taskID int64) {
+	task, err := a.Store.Task(ctx, taskID)
+	if err != nil || task.StoredStatus != store.TaskRunning {
+		return
+	}
+	if in, err := a.Store.InWorkflow(ctx, taskID); err != nil || in {
+		return
+	}
+	if running, err := a.Store.Sessions(ctx, taskID, store.StatusRunning); err != nil || len(running) > 0 {
+		return
+	}
+	if _, err := a.Store.SetTaskStatus(ctx, taskID, store.TaskReview); err != nil {
+		log.Printf("task %d: %v", taskID, err)
+	}
 }
 
 // moveWhenDone moves the session's task to its done lane after a successful
@@ -1227,15 +1266,15 @@ func (a *App) RunDueReminders(ctx context.Context) error {
 	return nil
 }
 
-// RunAutoArchive archives the tasks that have sat in the archive lane longer
-// than the configured time. It does nothing while auto-archive is off.
+// RunAutoArchive archives the tasks that have been done longer than the
+// configured time. It does nothing while auto-archive is off.
 func (a *App) RunAutoArchive(ctx context.Context) error {
 	set, err := a.Store.Settings(ctx)
-	if err != nil || set.ArchiveLaneID == nil || set.ArchiveAfterMinutes <= 0 {
+	if err != nil || set.ArchiveAfterMinutes <= 0 {
 		return err
 	}
 	cutoff := a.Now().Add(-time.Duration(set.ArchiveAfterMinutes) * time.Minute)
-	_, err = a.Store.ArchiveStale(ctx, *set.ArchiveLaneID, cutoff)
+	_, err = a.Store.ArchiveStale(ctx, cutoff)
 	return err
 }
 

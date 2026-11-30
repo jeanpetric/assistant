@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -184,17 +186,83 @@ func TestSetTaskStatus(t *testing.T) {
 		t.Fatalf("%d open notifications", open)
 	}
 
-	// The task is in the first lane: it moves through the others, then back.
-	lanes, _ := s.Lanes(ctx)
-	for _, l := range append(lanes[1:], lanes[0]) {
-		if _, err := s.MoveTask(ctx, id, l.ID, 0); err != nil {
+	// Back in the backlog, it goes to the end.
+	other, _ := s.CreateTask(ctx, Task{Title: "other"})
+	if _, err := s.SetTaskStatus(ctx, id, TaskBacklog); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Tasks(ctx, 0); len(got) != 2 || got[0].ID != other.ID || got[1].ID != id {
+		t.Fatalf("backlog = %+v", got)
+	}
+}
+
+// The list goes by status: needs you, review, running (a backlog task a
+// session runs on with them, though it stays in the backlog), the backlog
+// in its manual order, done. Only the backlog can be reordered.
+func TestTasksByStatus(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	mk := func(title, status string) int64 {
+		task, err := s.CreateTask(ctx, Task{Title: title})
+		if err != nil {
 			t.Fatal(err)
 		}
-		task, _ = s.Task(ctx, id)
-		want := map[string]string{"Backlog": TaskBacklog, "Todo": TaskBacklog, "In progress": TaskRunning, "Review": TaskReview, "Done": TaskDone}[l.Name]
-		if task.Status != want {
-			t.Errorf("in %s: status %q, want %q", l.Name, task.Status, want)
+		if status != TaskBacklog {
+			s.SetTaskStatus(ctx, task.ID, status)
 		}
+		return task.ID
+	}
+	b1, done, b2, review, running, needs, b3 := mk("b1", TaskBacklog), mk("done", TaskDone), mk("b2", TaskBacklog), mk("review", TaskReview),
+		mk("running", TaskRunning), mk("needs", TaskNeedsYou), mk("b3", TaskBacklog)
+	if _, err := s.CreateSession(ctx, Session{TaskID: b3, Mode: "default"}); err != nil { // running
+		t.Fatal(err)
+	}
+	order := func() []int64 {
+		tasks, _ := s.Tasks(ctx, 0)
+		var ids []int64
+		for _, x := range tasks {
+			ids = append(ids, x.ID)
+		}
+		return ids
+	}
+	if got, want := order(), []int64{needs, review, running, b3, b1, b2, done}; !slices.Equal(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	if task, _ := s.Task(ctx, b3); task.Status != TaskRunning || task.StoredStatus != TaskBacklog {
+		t.Fatalf("b3 = %s (stored %s)", task.Status, task.StoredStatus)
+	}
+	if err := s.MoveInBacklog(ctx, b2, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := order(), []int64{needs, review, running, b3, b2, b1, done}; !slices.Equal(got, want) {
+		t.Fatalf("after the move: %v, want %v", got, want)
+	}
+	if err := s.MoveInBacklog(ctx, review, 0); !errors.Is(err, ErrNotInBacklog) {
+		t.Fatalf("moved a task for review: %v", err)
+	}
+	if err := s.MoveInBacklog(ctx, 999, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown task: %v", err)
+	}
+}
+
+// SettleRunningTasks puts tasks running with nothing on them up for review.
+func TestSettleRunningTasks(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	idle, _ := s.CreateTask(ctx, Task{Title: "idle"})
+	busy, _ := s.CreateTask(ctx, Task{Title: "busy"})
+	for _, x := range []Task{idle, busy} {
+		s.SetTaskStatus(ctx, x.ID, TaskRunning)
+	}
+	s.CreateSession(ctx, Session{TaskID: busy.ID, Mode: "default"})
+	if n, err := s.SettleRunningTasks(ctx); err != nil || n != 1 {
+		t.Fatalf("settled %d, %v", n, err)
+	}
+	if got, _ := s.Task(ctx, idle.ID); got.Status != TaskReview {
+		t.Fatalf("idle = %s", got.Status)
+	}
+	if got, _ := s.Task(ctx, busy.ID); got.Status != TaskRunning {
+		t.Fatalf("busy = %s", got.Status)
 	}
 }
 

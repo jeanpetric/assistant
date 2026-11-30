@@ -84,6 +84,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/tasks/{id}/workflow/start", s.workflowControl(startWorkflow))
 	m.HandleFunc("POST /api/tasks/{id}/workflow/stop", s.workflowControl(stopWorkflow))
 	m.HandleFunc("POST /api/tasks/{id}/workflow/resume", s.workflowControl(resumeWorkflow))
+	m.HandleFunc("POST /api/tasks/{id}/ready", s.readyTask)
+	m.HandleFunc("POST /api/tasks/{id}/approve", s.approveTask)
+	m.HandleFunc("POST /api/tasks/{id}/status", s.setTaskStatus)
 	m.HandleFunc("DELETE /api/tasks/{id}/slack", s.disconnectSlack)
 
 	m.HandleFunc("GET /api/sessions", s.listSessions)
@@ -195,12 +198,14 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, app.ErrSlackOff), errors.Is(err, store.ErrChannelTaken),
 		errors.Is(err, store.ErrKindExists), errors.Is(err, store.ErrKindBuiltIn), errors.Is(err, store.ErrKindInUse),
 		errors.Is(err, app.ErrReviewNotReady), errors.Is(err, app.ErrNoWorkflow), errors.Is(err, app.ErrWorkflowActive),
-		errors.Is(err, app.ErrNoActiveRun), errors.Is(err, app.ErrWorkflowState), errors.Is(err, app.ErrNotStepSession):
+		errors.Is(err, app.ErrNoActiveRun), errors.Is(err, app.ErrWorkflowState), errors.Is(err, app.ErrNotStepSession),
+		errors.Is(err, app.ErrNotInReview), errors.Is(err, store.ErrNotInBacklog):
 		status = http.StatusConflict
 	case errors.As(err, new(badRequest)), errors.Is(err, app.ErrBadAction), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
 		errors.Is(err, app.ErrNotOnTask), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
-		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict):
+		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),
+		errors.Is(err, app.ErrBadStatus):
 		status = http.StatusBadRequest
 	case errors.Is(err, app.ErrGitHub):
 		status = http.StatusBadGateway

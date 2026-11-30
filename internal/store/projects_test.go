@@ -144,8 +144,8 @@ func TestProjectsScopeTheBoard(t *testing.T) {
 	}
 	s.CreateTask(ctx, Task{Title: "y", LaneID: l1, ProjectID: home})
 	s.UnarchiveTask(ctx, a.ID)
-	if got, _ := s.Task(ctx, a.ID); got.Position != 1 || got.ArchivedAt != nil {
-		t.Fatalf("restored a = %+v", got)
+	if got, _ := s.Tasks(ctx, home); got[len(got)-1].ID != a.ID || got[len(got)-1].ArchivedAt != nil {
+		t.Fatalf("restored a is not last in the backlog: %v", titles(got))
 	}
 }
 

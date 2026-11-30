@@ -27,10 +27,12 @@ type Task struct {
 	ProjectID   int64  `json:"project_id"`
 	LaneID      int64  `json:"lane_id"`
 	// Status is where the task is: backlog, running, needs_you, review or
-	// done (see the Task* constants).
-	Status   string `json:"status"`
-	Position int    `json:"position"`
-	Workdir  string `json:"workdir"`
+	// done (see the Task* constants). A task in the backlog shows as running
+	// while a session runs on it; StoredStatus is its status all the same.
+	Status       string `json:"status"`
+	StoredStatus string `json:"stored_status"`
+	Position     int    `json:"position"`
+	Workdir      string `json:"workdir"`
 	// The workdir shared by every computer; Workdir is this one's (see local_paths.go).
 	WorkdirDefault string            `json:"workdir_default"`
 	Fields         map[string]string `json:"fields"`
@@ -196,7 +198,9 @@ func (s *Store) DeleteFieldDef(ctx context.Context, key string) error {
 
 // ---- tasks ----
 
-var taskCols = `id, title, description, kind, project_id, lane_id, status, position, ` + localWorkdir("task", "tasks") + `, due_at, reminded_at, archived_at, lane_changed_at, created_at, updated_at, watched,
+var taskCols = `id, title, description, kind, project_id, lane_id,
+	CASE WHEN status = 'backlog' AND EXISTS (SELECT 1 FROM sessions s WHERE s.task_id = tasks.id AND s.status = 'running') THEN 'running' ELSE status END,
+	status, position, ` + localWorkdir("task", "tasks") + `, due_at, reminded_at, archived_at, lane_changed_at, created_at, updated_at, watched,
 	(SELECT json_object('channel_id', channel_id, 'channel_name', channel_name, 'session_id', session_id) FROM slack_channels sc WHERE sc.task_id = tasks.id)`
 
 func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
@@ -204,7 +208,7 @@ func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 	var laneChanged, created, updated int64
 	var due, reminded, archived sql.NullInt64
 	var slack sql.NullString
-	err := sc.Scan(&t.ID, &t.Title, &t.Description, &t.Kind, &t.ProjectID, &t.LaneID, &t.Status, &t.Position, &t.Workdir, &t.WorkdirDefault, &due, &reminded, &archived,
+	err := sc.Scan(&t.ID, &t.Title, &t.Description, &t.Kind, &t.ProjectID, &t.LaneID, &t.Status, &t.StoredStatus, &t.Position, &t.Workdir, &t.WorkdirDefault, &due, &reminded, &archived,
 		&laneChanged, &created, &updated, &t.Watched, &slack)
 	if err == nil && slack.Valid {
 		t.Slack = &TaskSlack{}
@@ -222,19 +226,25 @@ func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 // soonest first, then the rest in their manual order.
 const laneSort = `due_at IS NULL, due_at, position, id`
 
+// statusSort is the order of tasks in a list: by status as TaskStatuses has
+// them (a backlog task a session runs on with the running ones), the backlog
+// in laneSort, every other status the latest to get there first.
+const statusSort = `CASE WHEN status = 'backlog' AND EXISTS (SELECT 1 FROM sessions s WHERE s.task_id = tasks.id AND s.status = 'running') THEN 2
+	ELSE CASE status WHEN 'needs_you' THEN 0 WHEN 'review' THEN 1 WHEN 'running' THEN 2 WHEN 'backlog' THEN 3 ELSE 4 END END,
+	CASE WHEN status = 'backlog' THEN 0 ELSE -lane_changed_at END, ` + laneSort
+
 // Tasks returns the tasks on the board, i.e. not archived, of one project
-// (projectID 0: of all projects), each lane's in laneSort.
+// (projectID 0: of all projects), in statusSort.
 func (s *Store) Tasks(ctx context.Context, projectID int64) ([]Task, error) {
 	return s.queryTasks(ctx, `SELECT `+taskCols+` FROM tasks WHERE archived_at IS NULL AND (? = 0 OR project_id = ?)
-		ORDER BY lane_id, `+laneSort, projectID, projectID)
+		ORDER BY `+statusSort, projectID, projectID)
 }
 
 // WatchedTasks returns the watched tasks on the board of every project, by
-// project, then lane, then laneSort within the lane.
+// project, then in statusSort.
 func (s *Store) WatchedTasks(ctx context.Context) ([]Task, error) {
 	return s.queryTasks(ctx, `SELECT `+taskCols+` FROM tasks WHERE watched AND archived_at IS NULL
-		ORDER BY (SELECT position FROM projects WHERE projects.id = project_id), project_id,
-		(SELECT position FROM lanes WHERE lanes.id = lane_id), lane_id, `+laneSort)
+		ORDER BY (SELECT position FROM projects WHERE projects.id = project_id), project_id, `+statusSort)
 }
 
 // ArchivedTasks returns archived tasks of one project (projectID 0: of all),
@@ -401,8 +411,9 @@ func (s *Store) Task(ctx context.Context, id int64) (Task, error) {
 	return t, mrows.Err()
 }
 
-// CreateTask appends the task to the end of its lane. LaneID 0 means the first
-// lane, ProjectID 0 the first project; nil Memories inherits them (see Task).
+// CreateTask appends the task to the end of its project's backlog. LaneID 0
+// means the first lane (lanes are kept, unused), ProjectID 0 the first
+// project; nil Memories inherits them (see Task).
 func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 	if t.Kind == "" {
 		t.Kind = "task"
@@ -423,8 +434,8 @@ func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 		var err error
 		id, err = s.insertTx(ctx, tx, "tasks", `
 			INSERT INTO tasks (id, title, description, kind, project_id, lane_id, status, position, workdir, due_at, lane_changed_at, created_at, updated_at, watched, node_id)
-			VALUES (?, ?, ?, ?, ?, ?, `+laneStatus+`, `+nextPosition+`, ?, ?, ?, ?, ?, ?, (SELECT node_id FROM sync_node WHERE id = 1))`,
-			t.Title, t.Description, t.Kind, t.ProjectID, t.LaneID, t.LaneID, t.ProjectID, t.LaneID, t.Workdir, toNullMillis(t.DueAt), now, now, now, boolInt(t.Watched))
+			VALUES (?, ?, ?, ?, ?, ?, 'backlog', `+nextPosition+`, ?, ?, ?, ?, ?, ?, (SELECT node_id FROM sync_node WHERE id = 1))`,
+			t.Title, t.Description, t.Kind, t.ProjectID, t.LaneID, t.ProjectID, t.Workdir, toNullMillis(t.DueAt), now, now, now, boolInt(t.Watched))
 		if err != nil {
 			return err
 		}
@@ -569,9 +580,63 @@ func (s *Store) DeleteTask(ctx context.Context, id int64) error {
 	return affected(s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id))
 }
 
-// nextPosition is the end of a lane's board tasks within a project; its
-// parameters are the project and lane ids.
-const nextPosition = `(SELECT COALESCE(MAX(position), -1) + 1 FROM tasks WHERE project_id = ? AND lane_id = ? AND archived_at IS NULL)`
+// nextPosition is the end of a project's backlog; its parameter is the
+// project's id.
+const nextPosition = `(SELECT COALESCE(MAX(position), -1) + 1 FROM tasks WHERE project_id = ? AND status = 'backlog' AND archived_at IS NULL)`
+
+// ErrNotInBacklog: only the backlog has a manual order.
+var ErrNotInBacklog = errors.New("only a task in the backlog can be moved")
+
+// MoveInBacklog places the task at index among its project's backlog
+// (clamped, counted in laneSort) and renumbers the backlog. Tasks with a due
+// time still show in due order, so the index matters for the order of the rest.
+func (s *Store) MoveInBacklog(ctx context.Context, id int64, index int) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var project int64
+		var status string
+		var archived bool
+		if err := tx.QueryRowContext(ctx, `SELECT project_id, status, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
+			Scan(&project, &status, &archived); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if status != TaskBacklog || archived {
+			return ErrNotInBacklog
+		}
+		ids, err := backlogIDs(ctx, tx, project, id)
+		if err != nil {
+			return err
+		}
+		if index < 0 || index > len(ids) {
+			index = len(ids)
+		}
+		ids = append(ids[:index], append([]int64{id}, ids[index:]...)...)
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated_at = ? WHERE id = ?`, s.ts(), id); err != nil {
+			return err
+		}
+		return renumber(ctx, tx, ids)
+	})
+}
+
+// backlogIDs returns a project's backlog in laneSort, without exclude.
+func backlogIDs(ctx context.Context, tx *sql.Tx, projectID, exclude int64) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE project_id = ? AND status = 'backlog' AND id != ? AND archived_at IS NULL
+		ORDER BY `+laneSort, projectID, exclude)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
 
 // MoveTask places the task at index among its project's tasks in laneID (clamped,
 // counted in laneSort) and renumbers both lanes. Tasks with a due time still
@@ -614,16 +679,6 @@ func (s *Store) MoveTask(ctx context.Context, id, laneID int64, index int) (from
 			WHERE id = ?`, laneID, now, laneChanged, now, laneChanged, laneChanged, laneID, id); err != nil {
 			return err
 		}
-		// The status follows the lane while the board has lanes.
-		if fromLane != laneID {
-			var status string
-			if err := tx.QueryRowContext(ctx, `SELECT `+laneStatus, laneID).Scan(&status); err != nil {
-				return err
-			}
-			if _, err := setTaskStatus(ctx, tx, id, status, now); err != nil {
-				return err
-			}
-		}
 		if laneChanged {
 			if _, err := tx.ExecContext(ctx, `UPDATE notifications SET archived_at = ?, read_at = COALESCE(read_at, ?)
 				WHERE task_id = ? AND archived_at IS NULL AND ? IN (`+doneLanes+`)`, now, now, id, laneID); err != nil {
@@ -644,13 +699,6 @@ func (s *Store) MoveTask(ctx context.Context, id, laneID int64, index int) (from
 	})
 	return fromLane, err
 }
-
-// laneStatus is the status of a task in the lane (its parameter), by the
-// lane's name, as the migration that added statuses gave it: the archive lane
-// and Done are done, In progress running, Review review, any other backlog.
-const laneStatus = `(SELECT CASE WHEN l.id = (SELECT archive_lane_id FROM settings WHERE id = 1) THEN 'done'
-	ELSE CASE lower(trim(l.name)) WHEN 'in progress' THEN 'running' WHEN 'review' THEN 'review' WHEN 'done' THEN 'done' ELSE 'backlog' END
-	END FROM lanes l WHERE l.id = ?)`
 
 // doneLanes are the lanes where tasks are done: the one named Done and the
 // one Settings archives from.
@@ -698,11 +746,13 @@ func (s *Store) SetTaskStatus(ctx context.Context, id int64, status string) (cha
 }
 
 // setTaskStatus sets the task's status; a change restarts the time it counts
-// for auto-archive (lane_changed_at), and becoming done ends watching the
-// task and archives its notifications.
+// for auto-archive (lane_changed_at), back in the backlog it goes to the
+// end, and becoming done ends watching the task and archives its
+// notifications.
 func setTaskStatus(ctx context.Context, tx *sql.Tx, id int64, status string, now int64) (bool, error) {
 	var old string
-	err := tx.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id = ?`, id).Scan(&old)
+	var project int64
+	err := tx.QueryRowContext(ctx, `SELECT status, project_id FROM tasks WHERE id = ?`, id).Scan(&old, &project)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrNotFound
 	}
@@ -710,8 +760,9 @@ func setTaskStatus(ctx context.Context, tx *sql.Tx, id int64, status string, now
 		return false, err
 	}
 	done := status == TaskDone
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, lane_changed_at = ?, updated_at = ?,
-		watched = CASE WHEN ? THEN 0 ELSE watched END WHERE id = ?`, status, now, now, done, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET position = CASE WHEN ? = 'backlog' THEN `+nextPosition+` ELSE position END,
+		status = ?, lane_changed_at = ?, updated_at = ?, watched = CASE WHEN ? THEN 0 ELSE watched END WHERE id = ?`,
+		status, project, status, now, now, done, id); err != nil {
 		return false, err
 	}
 	if done {
@@ -770,4 +821,39 @@ func renumber(ctx context.Context, tx *sql.Tx, ids []int64) error {
 		}
 	}
 	return nil
+}
+
+// SettleRunningTasks puts the tasks that are running with nothing running on
+// them (no workflow under way, no session running) up for review, as after a
+// turn; for a restart that cut turns short. It returns how many it moved.
+func (s *Store) SettleRunningTasks(ctx context.Context) (int, error) {
+	var ids []int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE status = 'running'
+			AND NOT EXISTS (SELECT 1 FROM workflow_runs r WHERE r.task_id = tasks.id AND r.status IN ('running', 'needs_you'))
+			AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.task_id = tasks.id AND s.status = 'running')`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		now := s.ts()
+		for _, id := range ids {
+			if _, err := setTaskStatus(ctx, tx, id, TaskReview, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return len(ids), err
 }

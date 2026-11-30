@@ -10,15 +10,15 @@ import (
 
 // Settings are the app settings edited in the UI.
 type Settings struct {
-	// Tasks that stay in this lane for ArchiveAfterMinutes get archived.
-	// Nil (or a non-positive duration) turns auto-archive off.
+	// Tasks done for ArchiveAfterMinutes get archived; a non-positive
+	// duration turns auto-archive off. ArchiveLaneID is no longer used.
 	ArchiveLaneID       *int64 `json:"archive_lane_id"`
 	ArchiveAfterMinutes int    `json:"archive_after_minutes"`
 	// Working directories agents can be started in, offered as a dropdown:
 	// this computer's (local_settings, not synced).
 	Workdirs []string `json:"workdirs"`
-	// SessionLaneID is the lane a task made for a new agent session starts
-	// in; nil means the first lane.
+	// SessionLaneID is no longer used: a task made for a new agent session
+	// starts its workflow.
 	SessionLaneID *int64 `json:"session_lane_id"`
 }
 
@@ -67,10 +67,10 @@ func (s *Store) ArchiveTask(ctx context.Context, id int64) error {
 }
 
 func archive(ctx context.Context, tx *sql.Tx, id, now int64) error {
-	var project, lane int64
+	var project int64
 	var archived bool
-	err := tx.QueryRowContext(ctx, `SELECT project_id, lane_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
-		Scan(&project, &lane, &archived)
+	err := tx.QueryRowContext(ctx, `SELECT project_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
+		Scan(&project, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -80,7 +80,7 @@ func archive(ctx context.Context, tx *sql.Tx, id, now int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET archived_at = ? WHERE id = ?`, now, id); err != nil {
 		return err
 	}
-	ids, err := laneTaskIDs(ctx, tx, project, lane, id)
+	ids, err := backlogIDs(ctx, tx, project, id)
 	if err != nil {
 		return err
 	}
@@ -91,10 +91,10 @@ func archive(ctx context.Context, tx *sql.Tx, id, now int64) error {
 // lane starts over, so auto-archive doesn't take it straight back.
 func (s *Store) UnarchiveTask(ctx context.Context, id int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		var project, lane int64
+		var project int64
 		var archived bool
-		err := tx.QueryRowContext(ctx, `SELECT project_id, lane_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
-			Scan(&project, &lane, &archived)
+		err := tx.QueryRowContext(ctx, `SELECT project_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
+			Scan(&project, &archived)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -103,18 +103,18 @@ func (s *Store) UnarchiveTask(ctx context.Context, id int64) error {
 		}
 		now := s.ts()
 		_, err = tx.ExecContext(ctx, `UPDATE tasks SET archived_at = NULL, position = `+nextPosition+`,
-			lane_changed_at = ?, updated_at = ? WHERE id = ?`, project, lane, now, now, id)
+			lane_changed_at = ?, updated_at = ? WHERE id = ?`, project, now, now, id)
 		return err
 	})
 }
 
-// ArchiveStale archives the tasks that entered laneID at or before cutoff.
-// It returns their ids.
-func (s *Store) ArchiveStale(ctx context.Context, laneID int64, cutoff time.Time) ([]int64, error) {
+// ArchiveStale archives the tasks done at or before cutoff (their status
+// last changed then). It returns their ids.
+func (s *Store) ArchiveStale(ctx context.Context, cutoff time.Time) ([]int64, error) {
 	var ids []int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE lane_id = ? AND archived_at IS NULL AND lane_changed_at <= ?
-			ORDER BY position, id`, laneID, cutoff.UnixMilli())
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE status = 'done' AND archived_at IS NULL AND lane_changed_at <= ?
+			ORDER BY position, id`, cutoff.UnixMilli())
 		if err != nil {
 			return err
 		}
