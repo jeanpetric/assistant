@@ -39,6 +39,9 @@ var syncTables = map[string][]string{
 	"session_prompts":      {"id"},
 	"reviews":              {"id"},
 	"review_questions":     {"id"},
+	"workflows":            {"id"},
+	"workflow_runs":        {"id"},
+	"workflow_steps":       {"id"},
 }
 
 // localTables stay on their node. Every table is in exactly one of

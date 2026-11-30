@@ -17,6 +17,7 @@ var idTables = map[string]bool{
 	"schedules": true, "notifications": true, "projects": true, "skills": true, "skill_automations": true,
 	"artifacts": true, "memories": true, "memory_revisions": true, "queued_messages": true,
 	"task_messages": true, "session_prompts": true, "reviews": true, "review_questions": true,
+	"workflows": true, "workflow_runs": true, "workflow_steps": true,
 }
 
 // NodeID is the node this database is in sync: 1 unless it joined another.

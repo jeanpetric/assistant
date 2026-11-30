@@ -528,3 +528,20 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .concept-tip .tip-def { color: var(--text); }
 .concept-tip .tip-subs { margin: 4px 0 0; padding-left: 18px; }
 .concept-tip .tip-code, .concept-tip .tip-where { margin-top: 6px; }
+
+/* Workflows: Settings' editor and a task's pipeline. */
+.badge.workflow { color: var(--accent); border-color: var(--accent); }
+.wf-phases { margin: 4px 0 0; padding-left: 18px; }
+.wf-phase { border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+.wf-step { border-left: 2px solid var(--border); padding: 4px 0 4px 10px; margin: 6px 0 6px 12px; }
+.workflow-pipeline h3 { margin: 0; }
+.wf-run-phase { margin-top: 8px; }
+.wf-run-phase.next { opacity: 0.6; }
+.wf-run-phase-name { font-weight: 600; font-size: 13px; }
+.wf-run-step { margin: 4px 0 4px 12px; font-size: 13px; }
+.wf-reason.needs { color: var(--warn); font-weight: 600; }
+.wf-output pre { max-height: 300px; overflow: auto; font-size: 12px; }
+.badge.step-pass, .badge.step-approved { color: var(--ok); border-color: var(--ok); }
+.badge.step-fail, .badge.step-rejected { color: var(--danger); border-color: var(--danger); }
+.badge.step-needs_you, .badge.step-fixing { color: var(--warn); border-color: var(--warn); }
+.badge.step-running { color: var(--accent); border-color: var(--accent); }

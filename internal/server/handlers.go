@@ -117,9 +117,14 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	workflows, err := s.workflowCards(ctx, tasks)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, 200, map[string]any{"projects": projects, "project_id": projectID, "lanes": shown, "all_lanes": lanes, "tasks": tasks, "fields": fields, "kinds": kinds,
 		"running": runningByTask, "running_limits": limitsByTask, "running_context": contextByTask, "needs_input": needsInput,
-		"agent_status": agentStatus})
+		"agent_status": agentStatus, "workflows": workflows})
 }
 
 // shownLanes leaves out the hidden lanes, except those the project's tasks
@@ -646,9 +651,14 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if st, ok := statuses[id]; ok {
 		agentStatus = &st
 	}
+	wf, err := s.workflowState(ctx, t)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	s.app.WithSlack(&t)
 	writeJSON(w, 200, map[string]any{"task": t, "sessions": out, "schedules": schedules, "builds_on": builds, "used_by": usedBy,
-		"artifacts": artifacts, "reviews": reviews, "activity": activity, "memories": memories, "agent_status": agentStatus})
+		"artifacts": artifacts, "reviews": reviews, "activity": activity, "memories": memories, "agent_status": agentStatus, "workflow": wf})
 }
 
 // connectSlack connects the task to a Slack channel (its id or archive URL):
@@ -894,6 +904,7 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.app.StopWorkflowFor(r.Context(), id)
 	running, _ := s.app.Store.Sessions(r.Context(), id, store.StatusRunning)
 	for _, x := range running {
 		s.app.Cancel(r.Context(), x.ID) // another node's session is left to it
@@ -1000,7 +1011,10 @@ func (s *Server) archivedTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) archiveTask(w http.ResponseWriter, r *http.Request) {
-	s.setArchived(w, r, s.app.Store.ArchiveTask)
+	s.setArchived(w, r, func(ctx context.Context, id int64) error {
+		s.app.StopWorkflowFor(ctx, id)
+		return s.app.Store.ArchiveTask(ctx, id)
+	})
 }
 
 func (s *Server) unarchiveTask(w http.ResponseWriter, r *http.Request) {

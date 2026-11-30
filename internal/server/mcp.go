@@ -613,6 +613,48 @@ func (s *Server) mcpTools() []mcpTool {
 			}),
 			call: byID("POST", "/api/reviews/%d/submit", "review_id", true),
 		},
+		{
+			Name: "list_workflows",
+			Description: "The workflows, at most one per task kind: phases in order, each with steps that run side by side " +
+				"(type skill with skill_id, command with a shell command template, or gate for the user's approval; fixer_skill_id fixes a failed step, " +
+				"up to max_rounds per phase), and the lanes a task goes to when one starts and when it is done.",
+			InputSchema: schema(nil, map[string]any{}),
+			call:        fixed("GET", "/api/workflows", false),
+		},
+		{
+			Name: "get_workflow",
+			Description: "A task's workflow: run, its latest run (status running, needs_you with reason, done, stopped or rejected; phase, round, " +
+				"its copy of the workflow and per step status, session_id, fixer_session_id, summary, findings, a command's output and exit_code), " +
+				"null if it never ran one; available, whether the task's kind has a workflow to start.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
+			call:        byID("GET", "/api/tasks/%d/workflow", "task_id", false),
+		},
+		{
+			Name: "start_workflow",
+			Description: "Start the workflow of the task's kind on it: the task moves to the workflow's start lane and the first phase's steps start. " +
+				"While it runs, no transition rule or skill automation acts on the task. Only when the user asked for it.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
+			call:        byID("POST", "/api/tasks/%d/workflow/start", "task_id", false),
+		},
+		{
+			Name:        "stop_workflow",
+			Description: "Stop the task's workflow: its running step and fixer sessions are cancelled and its commands killed. Only when the user asked for it.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
+			call:        byID("POST", "/api/tasks/%d/workflow/stop", "task_id", false),
+		},
+		{
+			Name: "report_step",
+			Description: "Report the outcome of the workflow step your session runs: verdict pass, fail or needs_you, a short summary and, on fail, " +
+				"findings: what is wrong, for the session that fixes it. It counts when your turn ends; the latest report of a turn wins. " +
+				"Only a session that runs a step can report.",
+			InputSchema: schema([]string{"session_id", "verdict", "summary"}, map[string]any{
+				"session_id": prop("integer", "Your session's id"),
+				"verdict":    prop("string", "pass, fail or needs_you"),
+				"summary":    prop("string", "Why, in a sentence or two"),
+				"findings":   prop("string", "On fail: what is wrong and where, for the fixer"),
+			}),
+			call: byID("POST", "/api/sessions/%d/report-step", "session_id", true),
+		},
 	}
 }
 
@@ -783,6 +825,7 @@ func taskWithoutTranscripts(raw []byte) ([]byte, error) {
 		Activity  json.RawMessage              `json:"activity"`
 		Memories  json.RawMessage              `json:"memories"`
 		Status    json.RawMessage              `json:"agent_status"`
+		Workflow  json.RawMessage              `json:"workflow"`
 	}
 	if err := json.Unmarshal(raw, &t); err != nil {
 		return nil, err

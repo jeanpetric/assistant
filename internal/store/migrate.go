@@ -735,6 +735,56 @@ CREATE TABLE review_questions (
 );
 CREATE INDEX review_questions_review ON review_questions(review_id, id);
 `,
+	// Workflows: per task kind at most one, its phases and steps a JSON
+	// definition; a run is a task's copy of it (definition) going through it,
+	// with a row per step. Only adds tables; runs go with their task.
+	`
+CREATE TABLE workflows (
+	id INTEGER PRIMARY KEY,
+	kind TEXT NOT NULL UNIQUE,
+	name TEXT NOT NULL DEFAULT '',
+	definition TEXT NOT NULL DEFAULT '{}',
+	start_lane_id INTEGER REFERENCES lanes(id) ON DELETE SET NULL,
+	done_lane_id INTEGER REFERENCES lanes(id) ON DELETE SET NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE workflow_runs (
+	id INTEGER PRIMARY KEY,
+	task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	workflow_id INTEGER REFERENCES workflows(id) ON DELETE SET NULL,
+	definition TEXT NOT NULL,
+	status TEXT NOT NULL,
+	phase INTEGER NOT NULL DEFAULT 0,
+	round INTEGER NOT NULL DEFAULT 0,
+	reason TEXT NOT NULL DEFAULT '',
+	node_id INTEGER NOT NULL,
+	node_name TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	finished_at INTEGER
+);
+CREATE INDEX workflow_runs_task ON workflow_runs(task_id, id);
+CREATE TABLE workflow_steps (
+	id INTEGER PRIMARY KEY,
+	run_id INTEGER NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+	phase INTEGER NOT NULL,
+	step_id TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'pending',
+	session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+	fixer_session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+	verdict TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL DEFAULT '',
+	findings TEXT NOT NULL DEFAULT '',
+	output TEXT NOT NULL DEFAULT '',
+	exit_code INTEGER,
+	started_at INTEGER,
+	finished_at INTEGER
+);
+CREATE INDEX workflow_steps_run ON workflow_steps(run_id, phase, id);
+CREATE INDEX workflow_steps_session ON workflow_steps(session_id);
+CREATE INDEX workflow_steps_fixer ON workflow_steps(fixer_session_id);
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -58,6 +58,10 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/kinds", s.kinds)
 	m.HandleFunc("POST /api/kinds", s.addKind)
 	m.HandleFunc("DELETE /api/kinds/{name}", s.deleteKind)
+	m.HandleFunc("GET /api/workflows", s.listWorkflows)
+	m.HandleFunc("PUT /api/workflows/{kind}", s.saveWorkflow)
+	m.HandleFunc("DELETE /api/workflows/{kind}", s.deleteWorkflow)
+	m.HandleFunc("POST /api/workflow-steps/{id}/{action}", s.stepControl)
 
 	m.HandleFunc("GET /api/tasks", s.searchTasks)
 	m.HandleFunc("POST /api/tasks", s.createTask)
@@ -76,6 +80,10 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/tasks/{id}/messages", s.listTaskMessages)
 	m.HandleFunc("POST /api/tasks/{id}/messages", s.postTaskMessage)
 	m.HandleFunc("POST /api/tasks/{id}/slack", s.connectSlack)
+	m.HandleFunc("GET /api/tasks/{id}/workflow", s.getTaskWorkflow)
+	m.HandleFunc("POST /api/tasks/{id}/workflow/start", s.workflowControl(startWorkflow))
+	m.HandleFunc("POST /api/tasks/{id}/workflow/stop", s.workflowControl(stopWorkflow))
+	m.HandleFunc("POST /api/tasks/{id}/workflow/resume", s.workflowControl(resumeWorkflow))
 	m.HandleFunc("DELETE /api/tasks/{id}/slack", s.disconnectSlack)
 
 	m.HandleFunc("GET /api/sessions", s.listSessions)
@@ -88,6 +96,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/sessions/{id}/resume", s.resumeSession)
 	m.HandleFunc("POST /api/sessions/{id}/handoff", s.handoffSession)
 	m.HandleFunc("POST /api/sessions/{id}/skill", s.runSkill)
+	m.HandleFunc("POST /api/sessions/{id}/report-step", s.reportStep)
 	m.HandleFunc("POST /api/sessions/{id}/summary", s.summarizeSession)
 	m.HandleFunc("POST /api/sessions/{id}/memory", s.memorizeSession)
 	m.HandleFunc("DELETE /api/queued-messages/{id}", s.deleteQueuedMessage)
@@ -185,12 +194,13 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, store.ErrMemoryChanged), errors.Is(err, app.ErrForeignSession),
 		errors.Is(err, app.ErrSlackOff), errors.Is(err, store.ErrChannelTaken),
 		errors.Is(err, store.ErrKindExists), errors.Is(err, store.ErrKindBuiltIn), errors.Is(err, store.ErrKindInUse),
-		errors.Is(err, app.ErrReviewNotReady):
+		errors.Is(err, app.ErrReviewNotReady), errors.Is(err, app.ErrNoWorkflow), errors.Is(err, app.ErrWorkflowActive),
+		errors.Is(err, app.ErrNoActiveRun), errors.Is(err, app.ErrWorkflowState), errors.Is(err, app.ErrNotStepSession):
 		status = http.StatusConflict
 	case errors.As(err, new(badRequest)), errors.Is(err, app.ErrBadAction), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
 		errors.Is(err, app.ErrNotOnTask), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
-		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview):
+		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict):
 		status = http.StatusBadRequest
 	case errors.Is(err, app.ErrGitHub):
 		status = http.StatusBadGateway

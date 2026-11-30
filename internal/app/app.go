@@ -90,6 +90,13 @@ type App struct {
 	SyncServer string
 	SyncClient func(context.Context) (ClientStatus, error)
 
+	// Workflows (see workflow.go): a lock per run, the command steps' processes
+	// by step id, and one start at a time.
+	wfLocks   map[int64]*sync.Mutex
+	commands  map[int64]runningCommand
+	cmdGen    int64
+	wfStartMu sync.Mutex
+
 	// GH runs the GitHub CLI with these arguments, returning its stdout;
 	// nil runs gh on the PATH (see App.gh).
 	GH func(ctx context.Context, args ...string) ([]byte, error)
@@ -163,6 +170,9 @@ func (a *App) Shutdown() {
 	}
 	for _, cancel := range a.filling {
 		cancel()
+	}
+	for _, c := range a.commands {
+		c.cancel()
 	}
 	a.mu.Unlock()
 	a.wg.Wait()
@@ -696,6 +706,9 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		if ended {
 			a.sendQueued(bg, sess.ID)
 		}
+		if sess.Trigger == WorkflowTrigger {
+			a.workflowTurnEnded(bg, sess.ID)
+		}
 		a.report(bg, sess.ID, turn)
 	}()
 	return nil
@@ -752,6 +765,12 @@ func (a *App) afterTurn(ctx context.Context, sessionID, startLane int64) {
 		return
 	}
 	if sess.NeedsInput != "" && a.waitsForAnswer(ctx, sess.ID) {
+		a.summarizeForUsers(ctx, sess)
+		a.memorizeAfterTurn(ctx, sess)
+		return
+	}
+	// A workflow alone decides what runs on its task and where the task goes.
+	if a.workflowOwns(ctx, sess) {
 		a.summarizeForUsers(ctx, sess)
 		a.memorizeAfterTurn(ctx, sess)
 		return
@@ -1019,12 +1038,17 @@ func (a *App) moveToTurnLane(ctx context.Context, sess store.Session) {
 	a.Store.Notify(ctx, &taskID, fmt.Sprintf("Agent finished %q — moved to %s", sess.Title, l.Name))
 }
 
-// MoveTask moves a task on the board and fires matching transition rules.
+// MoveTask moves a task on the board and fires matching transition rules,
+// unless the task is in a workflow.
 // It returns the sessions rules started, or continue with a skill. A rule
 // with neither marks the task to move on once an agent turn on it finishes.
 func (a *App) MoveTask(ctx context.Context, taskID, laneID int64, index int) ([]store.Session, error) {
 	from, err := a.Store.MoveTask(ctx, taskID, laneID, index)
 	if err != nil || from == laneID {
+		return nil, err
+	}
+	// No rules fire on a task in a workflow.
+	if in, err := a.Store.InWorkflow(ctx, taskID); err != nil || in {
 		return nil, err
 	}
 	task, err := a.Store.Task(ctx, taskID)

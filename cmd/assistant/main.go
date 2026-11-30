@@ -130,6 +130,11 @@ func main() {
 	case cfg.SyncServer != "":
 		a.SyncRole, a.SyncServer = app.RoleClient, cfg.SyncServer
 	}
+	if a.SyncRole != app.RoleHub { // a hub is only the shared database
+		if err := a.RecoverWorkflows(ctx); err != nil {
+			log.Printf("workflows: %v", err)
+		}
+	}
 	go a.RunScheduler(ctx, 5*time.Second)
 	if sc, err := slackClient(cfg.SlackTokenFile); err != nil {
 		log.Fatal(err)

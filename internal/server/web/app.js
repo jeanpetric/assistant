@@ -422,7 +422,7 @@ function card(t) {
   // A click opens the task in a dialog over the board.
   const el = h('article', { class: 'card', draggable: 'true', onclick: () => openTaskDialog(t.id) },
     h('div', { class: 'card-title' }, t.title),
-    h('div', { class: 'card-meta' }, watchedBadge(t), kindBadge(t.kind), dueBadge(t), buildsOnBadge(t), needsInputBadge(state.board.needs_input[t.id]), runningBadge(state.board.running[t.id]), outcomeBadge(t.id, state.board.agent_status[t.id]), slackBadge(t), fieldLinks(t)),
+    h('div', { class: 'card-meta' }, watchedBadge(t), kindBadge(t.kind), dueBadge(t), buildsOnBadge(t), needsInputBadge(state.board.needs_input[t.id]), runningBadge(state.board.running[t.id]), outcomeBadge(t.id, state.board.agent_status[t.id]), workflowBadge((state.board.workflows || {})[t.id]), slackBadge(t), fieldLinks(t)),
     runningMeta(state.board.running_context[t.id], state.board.running_limits[t.id]));
   el.dataset.id = t.id;
   el.addEventListener('dragstart', e => {
@@ -805,12 +805,15 @@ async function taskView(id, { every, leave, reload }) {
   drawTabs();
   // An open question shows first; otherwise the tab last looked at.
   showTab(activity.openCount() || recall('task.tab') === 'activity' ? 'activity' : 'sessions');
-  const main = h('div', {}, h('div', { class: 'task-tabs' }, tabSessions, tabActivity), sessionsTab, activity.el);
+  // The workflow's pipeline heads the sessions and the thread.
+  const workflow = workflowPanel(id, data.workflow, { openSession: sid => focus(sid) });
+  const main = h('div', {}, workflow.el, h('div', { class: 'task-tabs' }, tabSessions, tabActivity), sessionsTab, activity.el);
   let sessionsState = JSON.stringify(data.sessions.map(s => [s.id, s.status, s.needs_input, s.seen]));
   every(5000, () => slack.reload());
   every(2000, async () => {
     components.forEach(c => c.drawLimits());
     activity.reload();
+    workflow.reload();
     const list = await api('GET', `/api/sessions?task_id=${id}`);
     const now = JSON.stringify(list.map(s => [s.id, s.status, s.needs_input, s.seen]).reverse());
     if (now !== sessionsState) { sessionsState = now; reloadStatus(); }
@@ -1821,8 +1824,8 @@ async function revisionDialog(revisionId, latest, done) {
 
 async function renderSettings() {
   const b = await loadBoard();
-  const [rules, settings, skills, kinds, prompts] = await Promise.all([api('GET', '/api/rules'), api('GET', '/api/settings'), api('GET', '/api/skills'),
-    api('GET', '/api/kinds'), api('GET', '/api/session-prompts')]);
+  const [rules, settings, skills, kinds, prompts, workflows] = await Promise.all([api('GET', '/api/rules'), api('GET', '/api/settings'), api('GET', '/api/skills'),
+    api('GET', '/api/kinds'), api('GET', '/api/session-prompts'), api('GET', '/api/workflows')]);
   state.skills = skills;
   const rerender = () => renderSettings();
 
@@ -1931,7 +1934,7 @@ async function renderSettings() {
           h('button', { class: 'danger small', onclick: async () => { await api('DELETE', `/api/rules/${r.id}`); rerender(); } }, 'Delete'))))))
       : h('p', { class: 'muted' }, 'No rules yet.'));
 
-  view.replaceChildren(h('div', { style: 'max-width:900px' }, projects, lanes, workdirsPanel(settings.workdirs, rerender), rulesPanel,
+  view.replaceChildren(h('div', { style: 'max-width:900px' }, projects, lanes, workdirsPanel(settings.workdirs, rerender), workflowsPanel(workflows, kinds, skills, b, rerender), rulesPanel,
     skillsPanel(skills, b, rerender), sessionPromptsPanel(prompts, b.projects, rerender), sessionLanePanel(b.all_lanes, settings), archivePanel(b.all_lanes, settings), fields,
     kindsPanel(kinds, rerender)));
 }
@@ -1962,6 +1965,188 @@ function kindsPanel(kinds, rerender) {
       h('td', { class: 'muted small' }, uses(k)),
       h('td', {}, k.built_in ? h('span', { class: 'muted small' }, 'built in') : h('button', { class: 'danger small', onclick: () => del(k) }, 'Delete')))))),
     h('div', { class: 'row', style: 'margin-top:10px' }, h('div', { class: 'grow' }, name), h('button', { onclick: add }, 'Add')));
+}
+
+// ---------- workflows ----------
+
+// A task's workflow under way on its card: the phase it is in and how it goes.
+function workflowBadge(wf) {
+  if (!wf) return null;
+  const needs = wf.status === 'needs_you';
+  return h('span', {
+    class: 'badge workflow' + (needs ? ' needs-input' : ''),
+    title: `Workflow ${wf.name}: phase ${wf.phase + 1} of ${wf.phases}` + (wf.reason ? ' — ' + wf.reason : ''),
+  }, `⛓ phase ${wf.phase + 1}/${wf.phases} · ${needs ? '✋ needs you' : wf.status}`);
+}
+
+const stepTypes = [['skill', 'Skill'], ['command', 'Command'], ['gate', 'Gate (you approve)']];
+
+// One step of a workflow in words, for Settings.
+function stepLabel(st, skills) {
+  const skill = id => (skills.find(s => s.id === id) || {}).name || '?';
+  const what = st.type === 'skill' ? 'skill ' + skill(st.skill_id) : st.type === 'command' ? st.command : 'your approval';
+  const fix = st.fixer_skill_id ? ` · fixer ${skill(st.fixer_skill_id)}, ${st.max_rounds} rounds` : '';
+  return `${st.name} (${what}${fix})`;
+}
+
+// workflowsPanel lists the task kinds, each with its workflow (at most one) to add, edit or delete.
+function workflowsPanel(workflows, kinds, skills, b, rerender) {
+  const byKind = Object.fromEntries(workflows.map(w => [w.kind, w]));
+  const lane = id => id == null ? 'stays' : laneName(id);
+  return h('div', { class: 'panel workflows-panel' }, h('h2', {}, 'Workflows'),
+    h('p', { class: 'muted small' }, 'A kind\'s workflow takes its tasks through phases, started by hand from the task (Start workflow). ' +
+      'The steps of a phase run side by side; the next phase starts once all of them pass. A failed step\'s fixer runs, then the phase again, ' +
+      'up to its rounds; what is left waits for you. While a task is in its workflow, no transition rule or skill automation acts on it. ' +
+      'A task in progress keeps the workflow as it was when it started.'),
+    h('table', {}, h('tbody', {}, kinds.map(k => {
+      const w = byKind[k.name];
+      return h('tr', {},
+        h('td', {}, kindBadge(k.name) || h('span', { class: 'badge' }, k.name)),
+        h('td', { class: 'small' }, w ? [h('div', {}, w.name, h('span', { class: 'muted' }, ` · start → ${lane(w.start_lane_id)}, done → ${lane(w.done_lane_id)}`)),
+          h('ol', { class: 'wf-phases' }, w.phases.map(p => h('li', {}, h('b', {}, p.name), ': ', p.steps.map(st => stepLabel(st, skills)).join(' ‖ '))))]
+          : h('span', { class: 'muted' }, 'No workflow')),
+        h('td', {}, w ? [h('button', { class: 'ghost small', onclick: () => workflowDialog(w, k.name, skills, b, rerender) }, 'Edit'), ' ',
+          h('button', {
+            class: 'danger small', onclick: async () => {
+              if (!confirm(`Delete the workflow of ${k.name}? Tasks in it go on with their copy.`)) return;
+              await api('DELETE', `/api/workflows/${encodeURIComponent(k.name)}`);
+              rerender();
+            },
+          }, 'Delete')]
+          : h('button', { class: 'ghost small', onclick: () => workflowDialog(null, k.name, skills, b, rerender) }, '+ Add workflow')));
+    }))));
+}
+
+// workflowDialog edits a kind's workflow: its lanes, its phases and their steps, in order (↑ ↓).
+function workflowDialog(wf, kind, skills, b, done) {
+  const byName = n => (b.all_lanes.find(l => l.name.toLowerCase() === n) || {}).id ?? null;
+  // A new workflow starts in In progress and ends in Review.
+  const w = wf ? JSON.parse(JSON.stringify(wf))
+    : { name: kind, start_lane_id: byName('in progress'), done_lane_id: byName('review'), phases: [{ name: 'Phase 1', steps: [] }] };
+  const dlg = document.getElementById('dialog');
+  const name = h('input', { value: w.name });
+  const laneOpts = [['', 'Stay where it is'], ...b.all_lanes.map(l => [l.id, l.name])];
+  const startLane = select(laneOpts, w.start_lane_id ?? '');
+  const doneLane = select(laneOpts, w.done_lane_id ?? '');
+  const skillOpts = none => [['', none], ...skills.map(s => [s.id, s.name])];
+  const phasesEl = h('div', { class: 'wf-editor' });
+  const swap = (list, i, d) => { [list[i], list[i + d]] = [list[i + d], list[i]]; draw(); };
+  const num = v => v === '' ? null : Number(v);
+  const stepEl = (p, st, i) => {
+    const field = (el, key, conv = x => x) => { el.addEventListener('change', () => { st[key] = conv(el.value); }); return el; };
+    const type = select(stepTypes, st.type, { onchange: e => { st.type = e.target.value; draw(); } });
+    const body = st.type === 'skill' ? [h('label', {}, 'Skill'), field(select(skillOpts('Pick a skill'), st.skill_id ?? ''), 'skill_id', num)]
+      : st.type === 'command' ? [h('label', {}, 'Command (sh -c in the task\'s directory; exit 0 passes). Template vars, shell-quoted: {{.Task.ID}}, {{.Fields.pull_request}}'),
+        field(h('input', { class: 'mono', value: st.command || '', placeholder: 'factory check --pr {{.Fields.pull_request}} --task {{.Task.ID}} --gate --format agent' }), 'command'),
+        h('label', {}, 'Timeout, seconds'), field(h('input', { type: 'number', min: 1, value: st.timeout_seconds || 600 }), 'timeout_seconds', Number)]
+      : [h('p', { class: 'muted small' }, 'Waits until you approve or reject it on the task.')];
+    const fixer = st.type === 'gate' ? null : h('div', { class: 'row' },
+      h('div', { class: 'grow' }, h('label', {}, 'Fixer — runs on a fail with the findings'), field(select(skillOpts('No fixer: a fail needs you'), st.fixer_skill_id ?? ''), 'fixer_skill_id', num)),
+      h('div', {}, h('label', {}, 'Rounds'), field(h('input', { type: 'number', min: 1, value: st.max_rounds || 3, style: 'width:70px' }), 'max_rounds', Number)));
+    return h('div', { class: 'wf-step' },
+      h('div', { class: 'row' }, h('div', { class: 'grow' }, field(h('input', { value: st.name, placeholder: 'Step name' }), 'name')), type,
+        h('button', { class: 'ghost small', disabled: i === 0, onclick: () => swap(p.steps, i, -1) }, '↑'),
+        h('button', { class: 'ghost small', disabled: i === p.steps.length - 1, onclick: () => swap(p.steps, i, 1) }, '↓'),
+        h('button', { class: 'ghost small', title: 'Remove the step', onclick: () => { p.steps.splice(i, 1); draw(); } }, '✕')),
+      body, fixer);
+  };
+  const draw = () => phasesEl.replaceChildren(...w.phases.map((p, i) => h('div', { class: 'wf-phase' },
+    h('div', { class: 'row' }, h('b', {}, `${i + 1}.`),
+      h('div', { class: 'grow' }, h('input', { value: p.name, placeholder: 'Phase name', onchange: e => { p.name = e.target.value; } })),
+      h('button', { class: 'ghost small', disabled: i === 0, onclick: () => swap(w.phases, i, -1) }, '↑'),
+      h('button', { class: 'ghost small', disabled: i === w.phases.length - 1, onclick: () => swap(w.phases, i, 1) }, '↓'),
+      h('button', { class: 'ghost small', title: 'Remove the phase', onclick: () => { w.phases.splice(i, 1); draw(); } }, '✕')),
+    p.steps.map((st, j) => stepEl(p, st, j)),
+    h('button', { class: 'ghost small', onclick: () => { p.steps.push({ name: '', type: 'skill', max_rounds: 3 }); draw(); } }, '+ Add step (runs beside the others)'))),
+  h('button', { class: 'ghost small', onclick: () => { w.phases.push({ name: `Phase ${w.phases.length + 1}`, steps: [] }); draw(); } }, '+ Add phase'));
+  draw();
+  dlg.replaceChildren(h('h2', {}, `Workflow for ${kind} tasks`),
+    h('label', {}, 'Name'), name,
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', {}, 'When it starts, move the task to'), startLane),
+      h('div', { class: 'grow' }, h('label', {}, 'When it is done, move the task to'), doneLane)),
+    h('label', {}, 'Phases, in order'), phasesEl,
+    h('div', { class: 'dialog-actions' }, cancelButton(dlg),
+      h('button', {
+        onclick: async () => {
+          w.name = name.value;
+          w.start_lane_id = num(startLane.value);
+          w.done_lane_id = num(doneLane.value);
+          await api('PUT', `/api/workflows/${encodeURIComponent(kind)}`, w);
+          dlg.close();
+          done();
+        },
+      }, 'Save')));
+  dlg.showModal();
+}
+
+const stepStatusText = {
+  pending: 'pending', running: 'running', pass: '✓ pass', fail: '✕ fail', needs_you: '✋ needs you', fixing: '🔧 fixing',
+  skipped: '↷ skipped', approved: '✓ approved', rejected: '✕ rejected',
+};
+
+// workflowPanel is the task's workflow as a pipeline: its phases and their steps with their status, round,
+// sessions and a command's output, and the controls: Start, Stop, Continue, Skip, Approve and Reject.
+function workflowPanel(taskId, initial, { openSession }) {
+  const el = h('div', { class: 'panel workflow-pipeline' });
+  let shown = '';
+  const act = async (method, path, body) => { await api(method, path, body); await reload(); };
+  const draw = wf => {
+    const run = wf.run;
+    if (!run && !wf.available) { el.replaceChildren(); el.classList.add('hidden'); return; }
+    el.classList.remove('hidden');
+    const active = run && (run.status === 'running' || run.status === 'needs_you');
+    const controls = h('div', { class: 'row' },
+      !active && wf.available ? h('button', { class: 'small', onclick: () => act('POST', `/api/tasks/${taskId}/workflow/start`) }, run ? 'Start again' : 'Start workflow') : null,
+      active && run.status === 'needs_you' ? h('button', { class: 'small', title: 'Run the steps of this phase that have not passed again, rounds from 0', onclick: () => act('POST', `/api/tasks/${taskId}/workflow/resume`) }, 'Continue') : null,
+      active ? h('button', { class: 'ghost small', onclick: () => { if (confirm('Stop the workflow? Its running sessions and commands are stopped.')) act('POST', `/api/tasks/${taskId}/workflow/stop`); } }, 'Stop') : null);
+    if (!run) {
+      el.replaceChildren(h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Workflow'), controls));
+      return;
+    }
+    const sessionLink = (id, label) => id ? h('a', { href: '#', onclick: e => { e.preventDefault(); openSession(id); } }, label) : null;
+    const phases = run.workflow.phases.map((p, i) => {
+      const steps = run.steps.filter(st => st.phase === i);
+      const where = i < run.phase ? 'past' : i === run.phase ? 'current' : 'next';
+      return h('div', { class: 'wf-run-phase ' + where },
+        h('div', { class: 'wf-run-phase-name' }, `${i + 1}. ${p.name}`, i === run.phase && run.round ? h('span', { class: 'muted small' }, ` · fix round ${run.round}`) : null),
+        steps.map(st => {
+          const def = p.steps.find(d => d.id === st.step_id) || { name: st.step_id, type: '' };
+          const passed = ['pass', 'skipped', 'approved'].includes(st.status);
+          const current = active && i === run.phase;
+          const gateWaits = current && def.type === 'gate' && st.status === 'pending';
+          return h('div', { class: 'wf-run-step status-' + st.status },
+            h('div', { class: 'row' },
+              h('span', { class: 'badge step-' + st.status }, stepStatusText[st.status] || st.status),
+              h('span', { class: 'grow' }, def.name, h('span', { class: 'muted small' }, ' · ' + def.type),
+                def.fixer_skill_id && i === run.phase ? h('span', { class: 'muted small' }, ` · rounds ${run.round}/${def.max_rounds}`) : null),
+              sessionLink(st.session_id, 'session'), sessionLink(st.fixer_session_id, 'fixer'),
+              gateWaits ? h('button', { class: 'small', onclick: () => act('POST', `/api/workflow-steps/${st.id}/approve`, {}) }, 'Approve') : null,
+              gateWaits ? h('button', {
+                class: 'ghost small', onclick: () => {
+                  const comment = prompt('Reject — why? (goes to the thread)');
+                  if (comment !== null) act('POST', `/api/workflow-steps/${st.id}/reject`, { comment });
+                },
+              }, 'Reject') : null,
+              current && !passed ? h('button', { class: 'ghost small', title: 'Count it as passed', onclick: () => act('POST', `/api/workflow-steps/${st.id}/skip`, {}) }, 'Skip') : null),
+            st.summary ? h('div', { class: 'muted small' }, st.summary) : null,
+            st.output ? h('details', { class: 'wf-output' }, h('summary', {}, `Output${st.exit_code != null ? ' (exit ' + st.exit_code + ')' : ''}`),
+              h('pre', { class: 'mono' }, st.output)) : null);
+        }));
+    });
+    const status = run.status === 'needs_you' ? '✋ needs you' : run.status;
+    el.replaceChildren(
+      h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Workflow ${run.workflow.name}`, h('span', { class: 'muted small' }, ` · phase ${Math.min(run.phase + 1, run.workflow.phases.length)}/${run.workflow.phases.length} · ${status}`)), controls),
+      run.reason ? h('p', { class: run.status === 'needs_you' ? 'wf-reason needs' : 'wf-reason muted small' }, run.reason) : null,
+      phases);
+  };
+  const reload = async () => {
+    const wf = await api('GET', `/api/tasks/${taskId}/workflow`);
+    const now = JSON.stringify(wf);
+    if (now !== shown) { shown = now; draw(wf); }
+  };
+  shown = JSON.stringify(initial);
+  draw(initial);
+  return { el, reload };
 }
 
 // ---------- skills ----------

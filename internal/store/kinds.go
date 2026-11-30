@@ -113,6 +113,10 @@ func (s *Store) DeleteKind(ctx context.Context, name string) error {
 		if err := affected(tx.ExecContext(ctx, `DELETE FROM task_kinds WHERE name = ?`, name)); err != nil {
 			return err
 		}
+		// Its workflow goes too; runs under way keep their copy of it.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM workflows WHERE kind = ?`, name); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE tasks SET kind = 'task', updated_at = ? WHERE kind = ?`, s.ts(), name)
 		return err
 	})
