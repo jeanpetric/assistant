@@ -1893,7 +1893,7 @@ async function renderSettings() {
 }
 
 // kindsPanel lists the task kinds, to add one or delete one: task and
-// reminder can't be, nor one a transition rule or skill automation is for.
+// reminder can't be, nor one a (switched-off) transition rule or skill automation from before workflows is for.
 function kindsPanel(kinds, rerender) {
   const name = h('input', { placeholder: 'kind, e.g. bug' });
   const add = async () => {
@@ -1911,8 +1911,8 @@ function kindsPanel(kinds, rerender) {
   const uses = k => [k.tasks && `${k.tasks} task${k.tasks === 1 ? '' : 's'}`, k.rules && `${k.rules} rule${k.rules === 1 ? '' : 's'}`,
     k.automations && `${k.automations} skill automation${k.automations === 1 ? '' : 's'}`].filter(Boolean).join(', ');
   return h('div', { class: 'panel' }, h('h2', {}, 'Task kinds'),
-    h('p', { class: 'muted small' }, 'What a task is. Transition rules and skill automations can be for one kind. ' +
-      'Deleting a kind makes its tasks kind task; one a rule or skill automation is for can\'t be deleted, nor task and reminder.'),
+    h('p', { class: 'muted small' }, 'What a task is; each kind has a workflow (see Workflows). ' +
+      'Deleting a kind makes its tasks kind task; task and reminder can\'t be deleted, nor a kind a switched-off rule or skill automation from before workflows is for.'),
     h('table', {}, h('tbody', {}, kinds.map(k => h('tr', {},
       h('td', {}, kindBadge(k.name) || h('span', { class: 'badge' }, k.name)),
       h('td', { class: 'muted small' }, uses(k)),
@@ -2115,7 +2115,7 @@ function skillsPanel(skills, b, rerender) {
 }
 
 function skillDialog(skill, b, done) {
-  skill = skill || { name: '', description: '', body: '', artifact: true, model: '', automations: [] };
+  skill = skill || { name: '', description: '', body: '', artifact: true, model: '' };
   const dlg = document.getElementById('dialog');
   const name = h('input', { value: skill.name, placeholder: 'e.g. Research summary' });
   const description = h('input', { value: skill.description, placeholder: 'What it is for' });
@@ -2135,7 +2135,6 @@ function skillDialog(skill, b, done) {
       cancelButton(dlg),
       h('button', {
         onclick: async () => {
-          // Its automations, from before workflows, stay as they are.
           const out = { name: name.value, description: description.value, body: body.value, artifact: artifact.checked, model: model.value };
           await api(skill.id ? 'PATCH' : 'POST', skill.id ? `/api/skills/${skill.id}` : '/api/skills', out);
           dlg.close();
@@ -2915,7 +2914,7 @@ function workdirsPanel(dirs, rerender) {
     save(next);
   };
   return h('div', { class: 'panel' }, h('h2', {}, 'Working directories'),
-    h('p', { class: 'muted small' }, `Where agents can run, offered as a dropdown on tasks, task sessions, projects and rules. Unset means the app default (${state.meta.workdir}).`),
+    h('p', { class: 'muted small' }, `Where agents can run, offered as a dropdown on tasks, task sessions and projects. Unset means the app default (${state.meta.workdir}).`),
     dirs.map((d, i) => h('div', { class: 'row', style: 'margin-bottom:6px' },
       h('code', { class: 'grow' }, d),
       h('button', { class: 'ghost', disabled: i === 0, onclick: () => move(i, -1) }, '↑'),
@@ -2981,7 +2980,7 @@ function archivePanel(settings) {
   const save = async () => {
     const n = Math.round(Number(amount.value));
     if (on.checked && !(n > 0)) { toast('Enter a positive number'); return; }
-    // The rest of the settings (this computer's workdirs, the lanes kept unused) stay as they are.
+    // The rest of the settings (this computer's workdirs) stay as they are.
     await api('PUT', '/api/settings', { ...await api('GET', '/api/settings'), archive_after_minutes: on.checked ? n * Number(unitSel.value) : 0 });
     toast('Saved');
   };

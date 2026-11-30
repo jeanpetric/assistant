@@ -17,8 +17,8 @@ func TestArchiveAndRestore(t *testing.T) {
 	now := time.Date(2026, 10, 20, 9, 0, 0, 0, time.Local)
 	s.SetClock(func() time.Time { return now })
 	lanes, _ := s.Lanes(ctx)
-	l0, l1 := lanes[0].ID, lanes[1].ID
-	a, _ := s.CreateTask(ctx, Task{Title: "a", LaneID: l0})
+	l0 := lanes[0].ID
+	s.CreateTask(ctx, Task{Title: "a", LaneID: l0})
 	b, _ := s.CreateTask(ctx, Task{Title: "b", LaneID: l0})
 	s.CreateTask(ctx, Task{Title: "c", LaneID: l0})
 
@@ -60,41 +60,33 @@ func TestArchiveAndRestore(t *testing.T) {
 	if got.ArchivedAt != nil || !got.LaneChangedAt.Equal(later) {
 		t.Fatalf("restored = %+v", got)
 	}
-
-	// Moving an archived task restores it in the target lane.
-	s.ArchiveTask(ctx, a.ID)
-	if _, err := s.MoveTask(ctx, a.ID, l1, 0); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.Task(ctx, a.ID); got.ArchivedAt != nil || got.LaneID != l1 {
-		t.Fatalf("moved archived = %+v", got)
-	}
 }
 
+// lane_changed_at, which auto-archive counts from, is when the task's status
+// last changed: not reordering or editing it.
 func TestLaneChangedAt(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	now := time.Date(2026, 10, 20, 9, 0, 0, 0, time.Local)
 	s.SetClock(func() time.Time { return now })
-	lanes, _ := s.Lanes(ctx)
-	task, _ := s.CreateTask(ctx, Task{Title: "a", LaneID: lanes[0].ID})
+	task, _ := s.CreateTask(ctx, Task{Title: "a"})
 	if !task.LaneChangedAt.Equal(now) {
 		t.Fatalf("created lane_changed_at = %v", task.LaneChangedAt)
 	}
-	s.CreateTask(ctx, Task{Title: "b", LaneID: lanes[0].ID})
+	s.CreateTask(ctx, Task{Title: "b"})
 
 	step := func() { now = now.Add(time.Minute) }
 	step()
-	s.MoveTask(ctx, task.ID, lanes[0].ID, 1) // reorder within the lane
+	s.MoveInBacklog(ctx, task.ID, 1)
 	task.Title = "edited"
 	s.UpdateTask(ctx, task)
 	if got, _ := s.Task(ctx, task.ID); !got.LaneChangedAt.Equal(now.Add(-time.Minute)) {
 		t.Fatalf("reorder/edit changed lane_changed_at: %v", got.LaneChangedAt)
 	}
 	step()
-	s.MoveTask(ctx, task.ID, lanes[1].ID, 0)
+	s.SetTaskStatus(ctx, task.ID, TaskReview)
 	if got, _ := s.Task(ctx, task.ID); !got.LaneChangedAt.Equal(now) {
-		t.Fatalf("lane move: %v", got.LaneChangedAt)
+		t.Fatalf("status change: %v", got.LaneChangedAt)
 	}
 }
 
@@ -133,6 +125,8 @@ func TestArchiveStale(t *testing.T) {
 	}
 }
 
+// Settings save the auto-archive time; the archive and session lanes from
+// before statuses stay as they were.
 func TestSettings(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
@@ -141,19 +135,11 @@ func TestSettings(t *testing.T) {
 	if err != nil || x.ArchiveLaneID == nil || *x.ArchiveLaneID != lanes[4].ID || x.ArchiveAfterMinutes != 7*24*60 {
 		t.Fatalf("defaults = %+v, %v", x, err)
 	}
-	l, _ := s.CreateLane(ctx, "Shipped", "")
-	if err := s.SaveSettings(ctx, Settings{ArchiveLaneID: &l.ID, ArchiveAfterMinutes: 90}); err != nil {
+	if err := s.SaveSettings(ctx, Settings{ArchiveAfterMinutes: 90}); err != nil {
 		t.Fatal(err)
 	}
-	if x, _ := s.Settings(ctx); *x.ArchiveLaneID != l.ID || x.ArchiveAfterMinutes != 90 {
+	if x, _ := s.Settings(ctx); x.ArchiveLaneID == nil || *x.ArchiveLaneID != lanes[4].ID || x.ArchiveAfterMinutes != 90 {
 		t.Fatalf("saved = %+v", x)
-	}
-	// Deleting the lane turns auto-archive off instead of failing.
-	if err := s.DeleteLane(ctx, l.ID); err != nil {
-		t.Fatal(err)
-	}
-	if x, _ := s.Settings(ctx); x.ArchiveLaneID != nil || x.ArchiveAfterMinutes != 90 {
-		t.Fatalf("after lane delete = %+v", x)
 	}
 }
 

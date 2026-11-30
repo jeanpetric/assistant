@@ -525,78 +525,6 @@ func TestSessionInNewTaskReady(t *testing.T) {
 	}
 }
 
-func TestMoveTaskFiresRules(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	todo, wip, done := lanes["Todo"], lanes["In progress"], lanes["Done"]
-
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Fix bug", LaneID: todo,
-		Fields: map[string]string{"pull_request": "https://github.com/x/y/pull/1"}})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Start coding", FromLaneID: &todo, ToLaneID: wip, Enabled: true,
-		Prompt: "/p-dev:code {{.Task.Title}} {{.Fields.pull_request}}", Mode: "acceptEdits", Workdir: "/rule/dir"})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Any to done", ToLaneID: done, Enabled: true, Prompt: "wrap up"})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Disabled", ToLaneID: wip, Enabled: false, Prompt: "never"})
-
-	started, err := a.MoveTask(ctx, task.ID, wip, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	if len(started) != 1 || started[0].Trigger != "rule:Start coding" || started[0].Workdir != "/rule/dir" || started[0].Mode != "acceptEdits" {
-		t.Fatalf("started = %+v", started)
-	}
-	if p := r.requests()[0].Prompt; p != "/p-dev:code Fix bug https://github.com/x/y/pull/1" {
-		t.Fatalf("prompt = %q", p)
-	}
-
-	// Reordering within the lane doesn't fire anything.
-	if started, _ := a.MoveTask(ctx, task.ID, wip, 0); len(started) != 0 {
-		t.Fatalf("same-lane move fired %d rules", len(started))
-	}
-	// Moving back to Todo has no rule; moving wip -> done matches the any-lane rule.
-	if started, _ := a.MoveTask(ctx, task.ID, todo, 0); len(started) != 0 {
-		t.Fatal("unexpected rule for wip -> todo")
-	}
-	if started, _ := a.MoveTask(ctx, task.ID, done, 0); len(started) != 1 {
-		t.Fatal("expected any-lane rule to fire")
-	}
-	a.Wait()
-}
-
-func TestMoveTaskFiresRulesForItsKind(t *testing.T) {
-	a, _ := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	todo, wip := lanes["Todo"], lanes["In progress"]
-	a.Store.SaveRule(ctx, store.Rule{Name: "Code it", Kind: "coding", FromLaneID: &todo, ToLaneID: wip, Enabled: true, Prompt: "/p-dev:code"})
-
-	research, _ := a.Store.CreateTask(ctx, store.Task{Title: "Look into it", Kind: "research", LaneID: todo})
-	if started, _ := a.MoveTask(ctx, research.ID, wip, 0); len(started) != 0 {
-		t.Fatalf("coding rule fired for a research task: %+v", started)
-	}
-	coding, _ := a.Store.CreateTask(ctx, store.Task{Title: "Build it", Kind: "coding", LaneID: todo})
-	if started, _ := a.MoveTask(ctx, coding.ID, wip, 0); len(started) != 1 || started[0].Trigger != "rule:Code it" {
-		t.Fatalf("started = %+v", started)
-	}
-	a.Wait()
-}
-
-func TestBadRuleTemplateNotifies(t *testing.T) {
-	a, _ := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lanes["Todo"]})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Broken", ToLaneID: lanes["Review"], Enabled: true, Prompt: "{{.Nope"})
-	if _, err := a.MoveTask(ctx, task.ID, lanes["Review"], 0); err != nil {
-		t.Fatal(err)
-	}
-	n, _ := a.Store.Notifications(ctx, true)
-	if len(n) != 1 || !strings.Contains(n[0].Message, "Broken") {
-		t.Fatalf("notifications = %+v", n)
-	}
-}
-
 func TestSchedules(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
@@ -978,138 +906,55 @@ func TestTaskBriefSharesEarlierResults(t *testing.T) {
 		t.Fatalf("fresh summaries are not written again: %d requests", n)
 	}
 
-	// Rules get the shared results through {{.Context}}.
-	wip := lanes["In progress"]
-	a.Store.SaveRule(ctx, store.Rule{Name: "Plan", ToLaneID: wip, Enabled: true, Prompt: "{{.Context}}\n\nPlan it."})
-	if _, err := a.MoveTask(ctx, follow.ID, wip, 0); err != nil {
+	// A conversation starts from the shared results too.
+	if _, err := a.Ready(ctx, follow.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
-	if p := r.requests()[2].Prompt; !strings.Contains(p, "SUMMARY: compared Redis") || !strings.HasSuffix(p, "Plan it.") {
-		t.Fatalf("rule prompt = %q", p)
+	if p := r.requests()[2].Prompt; !strings.Contains(p, "SUMMARY: compared Redis") || !strings.Contains(p, "report_step") {
+		t.Fatalf("conversation prompt = %q", p)
 	}
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
-func TestSkillAutomationRunsAfterTurn(t *testing.T) {
+// Skill automations and transition rules from before workflows never run:
+// a turn is followed by nothing but its summary and memories. A skill runs by
+// hand, its model for its turn only, its reply kept as an artifact.
+func TestNoAutomationOrRuleRuns(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
 	lanes := lanesByName(t, a)
 	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Find a queue", Kind: "research", LaneID: lanes["In progress"]})
-	other, _ := a.Store.CreateTask(ctx, store.Task{Title: "Code it", Kind: "coding", LaneID: lanes["In progress"]})
 	sum, err := a.Store.SaveSkill(ctx, store.Skill{Name: "Summary", Body: "Summarise {{.Task.Title}}.", Artifact: true, Model: "fable",
 		Automations: []store.SkillAutomation{{Kind: "research", Enabled: true}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.Store.SaveSkill(ctx, store.Skill{Name: "Notes", Body: "Note it.", Automations: []store.SkillAutomation{{Enabled: true}}})
+	a.Store.SaveRule(ctx, store.Rule{Name: "Start", ToLaneID: lanes["Review"], Enabled: true, Prompt: "rule"})
 
 	sess, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "research", Model: "sonnet"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
-	reqs := r.requests()
-	if len(reqs) != 3 {
-		t.Fatalf("want the turn and two skill turns, got %+v", reqs)
-	}
-	// A skill's model runs its turn only; one without keeps the session's.
-	if reqs[0].Model != "sonnet" || reqs[1].Model != "fable" || reqs[2].Model != "sonnet" {
-		t.Fatalf("models = %q, %q, %q", reqs[0].Model, reqs[1].Model, reqs[2].Model)
-	}
-	// Skills run in automation order, each continuing the session.
-	if !strings.HasPrefix(reqs[1].Prompt, `Apply the skill "Summary"`) || !strings.Contains(reqs[1].Prompt, ArtifactNote) ||
-		!strings.HasSuffix(reqs[1].Prompt, "Summarise Find a queue.") || reqs[1].ResumeID != "claude-1" {
-		t.Fatalf("summary prompt = %+v", reqs[1])
-	}
-	if !strings.HasPrefix(reqs[2].Prompt, `Apply the skill "Notes"`) || strings.Contains(reqs[2].Prompt, ArtifactNote) {
-		t.Fatalf("notes prompt = %q", reqs[2].Prompt)
-	}
-	arts, _ := a.Store.Artifacts(ctx, task.ID)
-	if len(arts) != 1 || arts[0].Skill != "Summary" || arts[0].Content != "ok" || *arts[0].SessionID != sess.ID {
-		t.Fatalf("artifacts = %+v", arts)
-	}
-	if got, _ := a.Store.Session(ctx, sess.ID); got.Status != store.StatusIdle || got.Model != "sonnet" {
-		t.Fatalf("session = %+v", got)
+	if reqs := r.requests(); len(reqs) != 1 {
+		t.Fatalf("an automation ran: %+v", reqs)
 	}
 
-	// A coding task only matches the any-kind skill; skill turns don't trigger skills.
-	if _, err := a.StartSession(ctx, StartOpts{TaskID: other.ID, Prompt: "code"}); err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	if reqs = r.requests()[3:]; len(reqs) != 2 || !strings.HasPrefix(reqs[1].Prompt, `Apply the skill "Notes"`) {
-		t.Fatalf("coding requests = %+v", reqs)
-	}
-
-	// Standalone sessions run no automations.
-	if _, err := a.StartSession(ctx, StartOpts{Prompt: "chat"}); err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	if n := len(r.requests()); n != 6 {
-		t.Fatalf("standalone ran skills: %d requests", n)
-	}
-
-	// Run by hand.
 	if err := a.RunSkill(ctx, sess.ID, sum.ID); err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
-	if arts, _ = a.Store.Artifacts(ctx, task.ID); len(arts) != 2 {
+	reqs := r.requests()
+	if len(reqs) != 2 || reqs[1].Model != "fable" || !strings.HasPrefix(reqs[1].Prompt, `Apply the skill "Summary"`) || reqs[1].ResumeID != "claude-1" {
+		t.Fatalf("skill by hand: %+v", reqs)
+	}
+	if arts, _ := a.Store.Artifacts(ctx, task.ID); len(arts) != 1 || arts[0].Skill != "Summary" || *arts[0].SessionID != sess.ID {
 		t.Fatalf("artifacts = %+v", arts)
 	}
-	if reqs = r.requests(); len(reqs) != 7 || reqs[6].Model != "fable" {
-		t.Fatalf("a skill run by hand triggered automations, or lost its model: %+v", reqs)
-	}
-}
-
-func TestFailedSkillStopsTheChain(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	review := lanes["Review"]
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lanes["Todo"]})
-	a.Store.SaveSkill(ctx, store.Skill{Name: "A", Body: "a", Automations: []store.SkillAutomation{{Enabled: true}}})
-	a.Store.SaveSkill(ctx, store.Skill{Name: "B", Body: "{{.Task.Nope}}", Automations: []store.SkillAutomation{{Enabled: true}}})
-
-	// B's template is broken: it never runs and the task stays put.
-	sess, _ := a.Store.CreateSession(ctx, store.Session{TaskID: task.ID, Title: "s", Mode: "plan", DoneLaneID: &review})
-	if err := a.launch(sess, "work", "", nil); err != nil {
-		t.Fatal(err)
-	}
-	a.Wait() // the work turn and skill A both succeed; B's template fails
-	if n := len(r.requests()); n != 2 {
-		t.Fatalf("requests = %d", n)
-	}
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["Todo"] {
-		t.Fatalf("task moved despite a failed skill: %+v", got)
-	}
-	notes, _ := a.Store.Notifications(ctx, true)
-	if len(notes) != 1 || !strings.Contains(notes[0].Message, `Skill "B" could not run`) {
-		t.Fatalf("notifications = %+v", notes)
-	}
-
-	// A skill turn that fails ends the chain the same way.
-	r.mu.Lock()
-	r.failOn = `Apply the skill "A"`
-	r.mu.Unlock()
-	a.Store.MarkNotificationRead(ctx, notes[0].ID)
-	sess, _ = a.Store.CreateSession(ctx, store.Session{TaskID: task.ID, Title: "s2", Mode: "plan", DoneLaneID: &review})
-	if err := a.launch(sess, "work", "", nil); err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	if n := len(r.requests()); n != 4 {
-		t.Fatalf("requests = %d", n)
-	}
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["Todo"] {
-		t.Fatalf("task moved despite a failed skill: %+v", got)
-	}
-	notes, _ = a.Store.Notifications(ctx, true)
-	if len(notes) != 1 || !strings.Contains(notes[0].Message, `Skill "A" ended error`) {
-		t.Fatalf("notifications = %+v", notes)
+	if got, _ := a.Store.Session(ctx, sess.ID); got.Model != "sonnet" {
+		t.Fatalf("session = %+v", got)
 	}
 }
 
@@ -1283,23 +1128,6 @@ func TestTranscriptCutsLongSessions(t *testing.T) {
 	}
 }
 
-func TestSummaryWaitsForSkills(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Research"})
-	a.Store.CreateTask(ctx, store.Task{Title: "Build", ContextFrom: []int64{task.ID}})
-	a.Store.SaveSkill(ctx, store.Skill{Name: "Notes", Body: "Note it.", Automations: []store.SkillAutomation{{Enabled: true}}})
-	sess, _ := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "dig"})
-	a.Wait()
-	reqs := r.requests()
-	if len(reqs) != 3 || !strings.HasPrefix(reqs[1].Prompt, `Apply the skill "Notes"`) || !reqs[2].Fork {
-		t.Fatalf("want the turn, the skill, then the summary: %+v", reqs)
-	}
-	if got, _ := a.Store.Session(ctx, sess.ID); got.Summary == "" || got.SummaryStale {
-		t.Fatalf("the summary should cover the skill turn too: %+v", got)
-	}
-}
-
 func TestNeedsInput(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
@@ -1396,100 +1224,6 @@ func TestEndsWithQuestion(t *testing.T) {
 		if got := endsWithQuestion(reply); got != want {
 			t.Errorf("endsWithQuestion(%q) = %v", reply, got)
 		}
-	}
-}
-
-func TestRulesPerProject(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	wip, review := lanes["In progress"], lanes["Review"]
-	backyard, _ := a.Store.CreateProject(ctx, store.Project{Name: "Backyard"})
-	mine, _ := a.Store.CreateTask(ctx, store.Task{Title: "Assistant task", LaneID: wip, ProjectID: 1})
-	theirs, _ := a.Store.CreateTask(ctx, store.Task{Title: "Backyard task", LaneID: wip, ProjectID: backyard.ID})
-	assistant := int64(1)
-	a.Store.SaveRule(ctx, store.Rule{Name: "Assistant review", ProjectID: &assistant, FromLaneID: &wip, ToLaneID: review, Enabled: true, Prompt: "assistant"})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Backyard review", ProjectID: &backyard.ID, FromLaneID: &wip, ToLaneID: review, Enabled: true, Prompt: "backyard"})
-
-	if started, err := a.MoveTask(ctx, mine.ID, review, 0); err != nil || len(started) != 1 || started[0].Title != "Assistant review" {
-		t.Fatalf("assistant: %+v, %v", started, err)
-	}
-	if started, err := a.MoveTask(ctx, theirs.ID, review, 0); err != nil || len(started) != 1 || started[0].Title != "Backyard review" {
-		t.Fatalf("backyard: %+v, %v", started, err)
-	}
-	a.Wait()
-	if reqs := r.requests(); len(reqs) != 2 || reqs[0].Prompt != "assistant" || reqs[1].Prompt != "backyard" {
-		t.Fatalf("requests = %+v", reqs)
-	}
-}
-
-// With no session on the task, a skill rule starts one with the rule's
-// settings; the skill is its first turn, and the rule's done lane follows it.
-func TestRuleSkillWithoutSessionStartsOne(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	todo, review, done := lanes["Todo"], lanes["Review"], lanes["Done"]
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Fresh", LaneID: todo})
-	sk, _ := a.Store.SaveSkill(ctx, store.Skill{Name: "Guard", Body: "Guard {{.Task.Title}}.", Artifact: true, Model: "opus"})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Guard it", ToLaneID: review, SkillID: &sk.ID, DoneLaneID: &done, Mode: "plan",
-		Workdir: "/rule/dir", Enabled: true})
-
-	started, err := a.MoveTask(ctx, task.ID, review, 0)
-	if err != nil || len(started) != 1 {
-		t.Fatalf("started = %+v, %v", started, err)
-	}
-	if s := started[0]; s.Title != "Guard it" || s.Trigger != "rule:Guard it" || s.Mode != "plan" || s.Workdir != "/rule/dir" || s.Model != "opus" {
-		t.Fatalf("session = %+v", s)
-	}
-	a.Wait()
-	reqs := r.requests()
-	if len(reqs) != 1 || reqs[0].ResumeID != "" || !strings.HasPrefix(reqs[0].Prompt, fmt.Sprintf(NewSkillIntro, "Guard")) ||
-		!strings.Contains(reqs[0].Prompt, "Fresh") || !strings.HasSuffix(reqs[0].Prompt, "Guard Fresh.") {
-		t.Fatalf("requests = %+v", reqs)
-	}
-	if arts, _ := a.Store.Artifacts(ctx, task.ID); len(arts) != 1 || arts[0].Skill != "Guard" || *arts[0].SessionID != started[0].ID {
-		t.Fatalf("artifacts = %+v", arts)
-	}
-}
-
-// While the task's latest session works, a skill rule runs its skill in a new
-// session rather than failing or waiting.
-func TestRuleSkillWhileLatestRunsStartsNewSession(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	wip, review, done := lanes["In progress"], lanes["Review"], lanes["Done"]
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Busy", LaneID: wip})
-	sk, _ := a.Store.SaveSkill(ctx, store.Skill{Name: "Guard", Body: "Guard it."})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Guard it", ToLaneID: review, SkillID: &sk.ID, DoneLaneID: &done, Enabled: true})
-	first, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "code"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	r.block = make(chan struct{})
-	if _, err := a.SendMessage(ctx, first.ID, "more"); err != nil {
-		t.Fatal(err)
-	}
-
-	started, err := a.MoveTask(ctx, task.ID, review, 0)
-	if err != nil || len(started) != 1 || started[0].ID == first.ID {
-		t.Fatalf("started = %+v, %v", started, err)
-	}
-	close(r.block)
-	a.Wait()
-	var skillReq agent.Request
-	for _, q := range r.requests() {
-		if strings.HasPrefix(q.Prompt, fmt.Sprintf(NewSkillIntro, "Guard")) {
-			skillReq = q
-		}
-	}
-	if skillReq.ResumeID != "" || !strings.HasSuffix(skillReq.Prompt, "Guard it.") {
-		t.Fatalf("skill request = %+v", skillReq)
-	}
-	if n, _ := a.Store.Notifications(ctx, true); slices.ContainsFunc(n, func(x store.Notification) bool { return strings.HasPrefix(x.Message, "Rule") }) {
-		t.Fatalf("notifications = %+v", n)
 	}
 }
 
@@ -1745,19 +1479,9 @@ func TestSessionsRunInLocalWorkdirs(t *testing.T) {
 	if got, _ := a.StartSession(ctx, StartOpts{TaskID: own.ID, Prompt: "x"}); got.Workdir != "/here/t" {
 		t.Fatalf("task's session runs in %q", got.Workdir)
 	}
-	rule, _ := a.Store.SaveRule(ctx, store.Rule{Name: "Go", ToLaneID: lanes["In progress"], Enabled: true, Prompt: "go", Workdir: "/shared/r"})
-	rule.Workdir = "/here/r"
-	if _, err := a.Store.SaveRule(ctx, rule); err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	started, err := a.MoveTask(ctx, inProject.ID, lanes["In progress"], 0)
-	if err != nil || len(started) != 1 || started[0].Workdir != "/here/r" {
-		t.Fatalf("rule started %+v, %v", started, err)
-	}
 	a.Wait()
 	reqs := r.requests()
-	if last := reqs[len(reqs)-1]; last.Workdir != "/here/r" {
+	if last := reqs[len(reqs)-1]; last.Workdir != "/here/t" {
 		t.Fatalf("agent ran in %q", last.Workdir)
 	}
 }

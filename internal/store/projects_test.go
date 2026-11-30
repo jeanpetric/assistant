@@ -101,11 +101,11 @@ func TestProjectsScopeTheBoard(t *testing.T) {
 		t.Fatalf("all tasks = %v", titles(got))
 	}
 
-	// A move's index is within the project; the other project's lane is untouched.
-	if _, err := s.MoveTask(ctx, x.ID, l0, 0); err != nil {
+	// A move's index is within the project's backlog; the other project's is untouched.
+	if err := s.MoveInBacklog(ctx, x.ID, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.MoveTask(ctx, b.ID, l0, 0); err != nil {
+	if err := s.MoveInBacklog(ctx, b.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.Tasks(ctx, work); fmt.Sprint(titles(got)) != "[b a]" {
@@ -115,7 +115,7 @@ func TestProjectsScopeTheBoard(t *testing.T) {
 		t.Fatalf("x position = %d", got.Position)
 	}
 
-	// Moving to another project appends to the same lane there and closes the gap.
+	// Moving to another project appends to its backlog and closes the gap.
 	if err := s.MoveTaskToProject(ctx, b.ID, home); err != nil {
 		t.Fatal(err)
 	}
@@ -132,8 +132,7 @@ func TestProjectsScopeTheBoard(t *testing.T) {
 		t.Fatalf("unknown task: %v", err)
 	}
 
-	// Archive and restore keep to the project's lane.
-	s.MoveTask(ctx, a.ID, l1, 0)
+	// Archive and restore keep to the project.
 	s.ArchiveTask(ctx, a.ID)
 	s.MoveTaskToProject(ctx, a.ID, home)
 	if arch, _ := s.ArchivedTasks(ctx, home); len(arch) != 1 || arch[0].ID != a.ID {

@@ -806,6 +806,12 @@ UPDATE tasks SET status = 'review' WHERE status = 'running'
 	AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.task_id = tasks.id AND s.status = 'running');
 CREATE INDEX tasks_status ON tasks(project_id, status, position);
 `,
+	// Workflows replace transition rules and skill automations: they are
+	// switched off, kept with their data.
+	`
+UPDATE transition_rules SET enabled = 0;
+UPDATE skill_automations SET enabled = 0;
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

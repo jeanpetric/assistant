@@ -96,16 +96,16 @@ func TestMCPHandshake(t *testing.T) {
 func TestMCPTaskTools(t *testing.T) {
 	c := newClient(t)
 	var board struct {
-		Lanes []store.Lane `json:"lanes"`
+		Statuses []string `json:"statuses"`
 	}
 	text, isErr := c.tool("get_board", nil)
-	if isErr || json.Unmarshal([]byte(text), &board) != nil || len(board.Lanes) < 2 {
+	if isErr || json.Unmarshal([]byte(text), &board) != nil || len(board.Statuses) != 5 {
 		t.Fatalf("get_board: %s", text)
 	}
 	if strings.Contains(text, "running_limits") {
 		t.Fatalf("board should drop UI-only data: %s", text)
 	}
-	second := board.Lanes[1].ID
+	second := int64(2)
 
 	text, isErr = c.tool("create_task", map[string]any{"title": "From an agent", "description": "d",
 		"lane_id": second, "fields": map[string]string{"pull_request": "https://example.com/pr/1"}})
@@ -197,41 +197,14 @@ func TestMCPProjects(t *testing.T) {
 	if text, isErr = c.tool("create_task", map[string]any{"title": "x", "project_id": 999}); !isErr || !strings.Contains(text, "unknown project_id") {
 		t.Fatalf("unknown project: %s", text)
 	}
-	text, _ = c.tool("get_board", map[string]any{"project_id": p.ID})
-	var b struct {
-		Lanes    []store.Lane `json:"lanes"`
-		AllLanes []store.Lane `json:"all_lanes"`
-	}
-	json.Unmarshal([]byte(text), &b)
-	hide := b.Lanes[len(b.Lanes)-1].ID
-	if text, isErr = c.tool("update_project", map[string]any{"project_id": p.ID, "name": "Side", "hidden_lanes": []int64{hide}}); isErr {
+	if text, isErr = c.tool("update_project", map[string]any{"project_id": p.ID, "name": "Side"}); isErr {
 		t.Fatalf("update_project: %s", text)
 	}
-	text, _ = c.tool("get_board", map[string]any{"project_id": p.ID})
-	json.Unmarshal([]byte(text), &b)
-	if len(b.Lanes) != len(b.AllLanes)-1 || b.Lanes[len(b.Lanes)-1].ID == hide {
-		t.Fatalf("hidden lane on the board: %s", text)
-	}
-	if text, isErr = c.tool("update_project", map[string]any{"project_id": p.ID, "name": "Side", "hidden_lanes": []int64{999}}); !isErr {
-		t.Fatalf("hiding an unknown lane should fail: %s", text)
+	if text, _ = c.tool("get_board", map[string]any{"project_id": p.ID}); strings.Contains(text, `"lane_id"`) || strings.Contains(text, `lanes"`) {
+		t.Fatalf("the board still has lanes: %s", text)
 	}
 	if text, isErr = c.tool("delete_project", map[string]any{"project_id": p.ID}); !isErr {
 		t.Fatalf("deleting a project with tasks should fail: %s", text)
-	}
-}
-
-func TestMCPLaneTools(t *testing.T) {
-	c := newClient(t)
-	text, isErr := c.tool("create_lane", map[string]any{"name": "Blocked", "color": "#f00"})
-	var lane store.Lane
-	if isErr || json.Unmarshal([]byte(text), &lane) != nil || lane.Name != "Blocked" {
-		t.Fatalf("create_lane: %s", text)
-	}
-	if text, isErr = c.tool("update_lane", map[string]any{"lane_id": lane.ID, "name": "Waiting"}); isErr {
-		t.Fatalf("update_lane: %s", text)
-	}
-	if text, isErr = c.tool("delete_lane", map[string]any{"lane_id": lane.ID}); isErr {
-		t.Fatalf("delete_lane: %s", text)
 	}
 }
 
@@ -264,14 +237,13 @@ func TestMCPTransport(t *testing.T) {
 
 func TestMCPSkills(t *testing.T) {
 	c := newClient(t)
-	text, isErr := c.tool("create_skill", map[string]any{"name": "Digest", "body": "Digest it", "artifact": true,
-		"automations": []map[string]any{{"kind": "research", "enabled": true}}})
+	text, isErr := c.tool("create_skill", map[string]any{"name": "Digest", "body": "Digest it", "artifact": true})
 	var sk store.Skill
-	if isErr || json.Unmarshal([]byte(text), &sk) != nil || len(sk.Automations) != 1 {
+	if isErr || json.Unmarshal([]byte(text), &sk) != nil || sk.ID == 0 || strings.Contains(text, "automations") {
 		t.Fatalf("create_skill: %s", text)
 	}
 	if text, isErr = c.tool("update_skill", map[string]any{"skill_id": sk.ID, "description": "d", "model": "fable"}); isErr ||
-		!strings.Contains(text, `"description":"d"`) || !strings.Contains(text, `"kind":"research"`) || !strings.Contains(text, `"model":"fable"`) {
+		!strings.Contains(text, `"description":"d"`) || !strings.Contains(text, `"model":"fable"`) {
 		t.Fatalf("update_skill: %s", text)
 	}
 	if text, _ = c.tool("list_skills", nil); !strings.Contains(text, "Digest") {

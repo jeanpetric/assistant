@@ -95,32 +95,6 @@ func TestAnswerToForeignSessionRefused(t *testing.T) {
 	}
 }
 
-// A skill rule whose task's latest session runs on another node starts a new
-// session here, as if that one were busy.
-func TestRuleSkillWithForeignLatestStartsNewSession(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	wip, review := lanes["In progress"], lanes["Review"]
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Remote", LaneID: wip})
-	sk, _ := a.Store.SaveSkill(ctx, store.Skill{Name: "Guard", Body: "Guard it."})
-	a.Store.SaveRule(ctx, store.Rule{Name: "Guard it", ToLaneID: review, SkillID: &sk.ID, Enabled: true})
-	first, _ := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "code"})
-	a.Wait()
-	first, _ = a.Store.Session(ctx, first.ID)
-	makeForeign(t, a.Store, first)
-
-	started, err := a.MoveTask(ctx, task.ID, review, 0)
-	if err != nil || len(started) != 1 || started[0].ID == first.ID || !started[0].Owned {
-		t.Fatalf("started = %+v, %v", started, err)
-	}
-	a.Wait()
-	reqs := r.requests()
-	if last := reqs[len(reqs)-1]; last.ResumeID != "" || last.Prompt == "" {
-		t.Fatalf("skill request = %+v", last)
-	}
-}
-
 // Another node's session is summed up from its stored transcript: its agent
 // conversation lives there, so there is nothing here to fork.
 func TestForeignSessionSummaryFromTranscript(t *testing.T) {

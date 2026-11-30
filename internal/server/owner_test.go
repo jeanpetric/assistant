@@ -67,8 +67,6 @@ func TestForeignSessionAPI(t *testing.T) {
 	if s := got.Session; s.Owned || s.NodeID != 2 || s.NodeName != "office-mac" || s.Status != store.StatusIdle || len(s.Queued) != 1 {
 		t.Fatalf("session = %+v", s)
 	}
-	// Data only: where the task goes when it finishes can still change.
-	c.do("PATCH", "/api/sessions/"+sid, map[string]any{"done_lane_id": nil}, 200, nil)
 }
 
 // A session another node runs shows read-only: no controls that would run its

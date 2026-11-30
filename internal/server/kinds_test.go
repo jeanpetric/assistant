@@ -44,14 +44,13 @@ func TestKindsAPI(t *testing.T) {
 	}
 	var b struct {
 		Kinds []string `json:"kinds"`
-		Lanes []store.Lane
 	}
 	c.do("GET", "/api/board", nil, 200, &b)
 	if !slices.Equal(b.Kinds, meta.Kinds) {
 		t.Fatalf("board kinds = %v", b.Kinds)
 	}
 
-	// Tasks, rules and automations take known kinds only.
+	// Tasks take known kinds only.
 	var task store.Task
 	c.do("POST", "/api/tasks", map[string]any{"title": "x", "kind": "nope"}, 400, nil)
 	c.do("POST", "/api/tasks", map[string]any{"title": "plain"}, 201, &task)
@@ -63,8 +62,6 @@ func TestKindsAPI(t *testing.T) {
 	c.do("PATCH", "/api/tasks/"+itoa(task.ID), map[string]any{"kind": "bug"}, 200, &task)
 	var other store.Task
 	c.do("POST", "/api/tasks", map[string]any{"title": "other", "kind": "bug"}, 201, &other)
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": b.Lanes[1].ID, "prompt": "x", "kind": "nope"}, 400, nil)
-	c.do("POST", "/api/skills", map[string]any{"name": "s", "body": "x", "automations": []map[string]any{{"kind": "nope"}}}, 400, nil)
 
 	// Built in, unknown.
 	c.do("DELETE", "/api/kinds/task", nil, 409, nil)
@@ -84,11 +81,10 @@ func TestKindsAPI(t *testing.T) {
 		}
 	}
 
-	// Used by a rule or an automation: refused with the counts.
+	// Used by a (switched-off) rule or automation from before workflows: refused with the counts.
 	c.do("POST", "/api/kinds", map[string]any{"name": "bug"}, 200, nil)
-	var rule store.Rule
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": b.Lanes[1].ID, "prompt": "x", "kind": "bug"}, 200, &rule)
-	c.do("POST", "/api/skills", map[string]any{"name": "s", "body": "x", "automations": []map[string]any{{"kind": "bug"}}}, 200, nil)
+	c.app.Store.SaveRule(t.Context(), store.Rule{Name: "r", ToLaneID: 2, Prompt: "x", Kind: "bug"})
+	c.app.Store.SaveSkill(t.Context(), store.Skill{Name: "s", Body: "x", Automations: []store.SkillAutomation{{Kind: "bug"}}})
 	var e struct{ Error string }
 	c.do("DELETE", "/api/kinds/bug", nil, 409, &e)
 	if e.Error != "kind bug is used by 1 transition rule and 1 skill automation" {

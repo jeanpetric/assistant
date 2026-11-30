@@ -155,9 +155,6 @@ func TestLocalWorkdirs(t *testing.T) {
 	if got, _ := s.Rule(ctx, r.ID); got.Workdir != "/here/r" || got.WorkdirDefault != "/r" {
 		t.Fatalf("rule = %+v", got)
 	}
-	if rules, _ := s.MatchingRules(ctx, "task", p.ID, 2, 3); len(rules) != 1 || rules[0].Workdir != "/here/r" {
-		t.Fatalf("matching rules = %+v", rules)
-	}
 	if ps, _ := s.Projects(ctx); ps[len(ps)-1].Workdir != "/here/p" {
 		t.Fatalf("projects = %+v", ps)
 	}

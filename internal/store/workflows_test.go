@@ -52,7 +52,7 @@ func TestWorkflowsMigration(t *testing.T) {
 	if rules, _ := s.Rules(ctx); len(rules) != 1 || rules[0].Kind != "coding" {
 		t.Fatalf("rules = %+v", rules)
 	}
-	if sk, err := s.Skill(ctx, 4); err != nil || len(sk.Automations) != 1 || !sk.Automations[0].Enabled {
+	if sk, err := s.Skill(ctx, 4); err != nil || len(sk.Automations) != 1 {
 		t.Fatalf("skill = %+v, %v", sk, err)
 	}
 	w, err := s.SaveWorkflow(ctx, Workflow{Kind: "coding", Name: "Coding", Phases: []WorkflowPhase{{Name: "p", Steps: []WorkflowStep{{ID: "a", Type: StepGate}}}}})

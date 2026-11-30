@@ -23,14 +23,9 @@ import (
 // board returns the tasks of one project (?project_id=, else the first
 // project; 0 for all of them is not offered here), in the order of statuses
 // (the groups a list shows, in order), plus every project to switch to.
-// lanes and all_lanes are the lanes, kept for now, unused.
+// (Lanes are gone from it.)
 func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	lanes, err := s.app.Store.Lanes(ctx)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
 	projects, err := s.app.Store.Projects(ctx)
 	if err != nil {
 		writeErr(w, err)
@@ -53,12 +48,6 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, err)
 		return
-	}
-	shown := lanes
-	for _, p := range projects {
-		if p.ID == projectID {
-			shown = shownLanes(lanes, p.HiddenLanes, tasks)
-		}
 	}
 	fields, err := s.app.Store.FieldDefs(ctx)
 	if err != nil {
@@ -123,30 +112,10 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"projects": projects, "project_id": projectID, "lanes": shown, "all_lanes": lanes, "tasks": tasks,
+	writeJSON(w, 200, map[string]any{"projects": projects, "project_id": projectID, "tasks": tasks,
 		"statuses": store.TaskStatuses, "fields": fields, "kinds": kinds,
 		"running": runningByTask, "running_limits": limitsByTask, "running_context": contextByTask, "needs_input": needsInput,
 		"agent_status": agentStatus, "workflows": workflows})
-}
-
-// shownLanes leaves out the hidden lanes, except those the project's tasks
-// are in: a task moved into one (by a rule, say) must not vanish. Should
-// nothing be left, every lane shows.
-func shownLanes(lanes []store.Lane, hidden []int64, tasks []store.Task) []store.Lane {
-	used := map[int64]bool{}
-	for _, t := range tasks {
-		used[t.LaneID] = true
-	}
-	out := []store.Lane{}
-	for _, l := range lanes {
-		if used[l.ID] || !slices.Contains(hidden, l.ID) {
-			out = append(out, l)
-		}
-	}
-	if len(out) == 0 {
-		return lanes
-	}
-	return out
 }
 
 // agentMeta lists the agents a session can run on with their model suggestions.
@@ -187,15 +156,11 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		store.Settings
-		SessionLaneID json.RawMessage `json:"session_lane_id"`
-	}
-	if err := decode(r, &in); err != nil {
+	var x store.Settings
+	if err := decode(r, &x); err != nil {
 		writeErr(w, err)
 		return
 	}
-	x := in.Settings
 	cur, err := s.app.Store.Settings(r.Context())
 	if err != nil {
 		writeErr(w, err)
@@ -204,23 +169,6 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if x.ArchiveAfterMinutes < 0 {
 		writeErr(w, badRequest{"archive_after_minutes must not be negative"})
 		return
-	}
-	if err := s.checkLane(r.Context(), x.ArchiveLaneID, "archive_lane_id"); err != nil {
-		writeErr(w, err)
-		return
-	}
-	// Leaving session_lane_id out keeps the saved lane; null means the first lane.
-	x.SessionLaneID = cur.SessionLaneID
-	if in.SessionLaneID != nil {
-		x.SessionLaneID = nil
-		if err := json.Unmarshal(in.SessionLaneID, &x.SessionLaneID); err != nil {
-			writeErr(w, badRequest{"session_lane_id: " + err.Error()})
-			return
-		}
-		if err := s.checkLane(r.Context(), x.SessionLaneID, "session_lane_id"); err != nil {
-			writeErr(w, err)
-			return
-		}
 	}
 	// Leaving workdirs out keeps the saved list.
 	if x.Workdirs == nil {
@@ -249,95 +197,12 @@ func (s *Server) syncStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, st)
 }
 
-// ---- lanes ----
-
-type laneInput struct {
-	Name  string `json:"name"`
-	Color string `json:"color"`
-}
-
-func (in laneInput) validate() error {
-	if strings.TrimSpace(in.Name) == "" {
-		return badRequest{"name is required"}
-	}
-	return nil
-}
-
-func (s *Server) createLane(w http.ResponseWriter, r *http.Request) {
-	var in laneInput
-	if err := decode(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := in.validate(); err != nil {
-		writeErr(w, err)
-		return
-	}
-	l, err := s.app.Store.CreateLane(r.Context(), strings.TrimSpace(in.Name), in.Color)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 201, l)
-}
-
-func (s *Server) updateLane(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	var in laneInput
-	if err := decode(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := in.validate(); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.app.Store.UpdateLane(r.Context(), id, strings.TrimSpace(in.Name), in.Color); err != nil {
-		writeErr(w, err)
-		return
-	}
-	w.WriteHeader(204)
-}
-
-func (s *Server) deleteLane(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.app.Store.DeleteLane(r.Context(), id); err != nil {
-		writeErr(w, err)
-		return
-	}
-	w.WriteHeader(204)
-}
-
-func (s *Server) reorderLanes(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		IDs []int64 `json:"ids"`
-	}
-	if err := decode(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.app.Store.ReorderLanes(r.Context(), in.IDs); err != nil {
-		writeErr(w, err)
-		return
-	}
-	w.WriteHeader(204)
-}
-
 // ---- projects ----
 
 type projectInput struct {
-	Name        string   `json:"name"`
-	Color       string   `json:"color"`
-	Workdir     *string  `json:"workdir"`      // nil keeps the saved one
-	HiddenLanes *[]int64 `json:"hidden_lanes"` // nil keeps the saved ones
+	Name    string  `json:"name"`
+	Color   string  `json:"color"`
+	Workdir *string `json:"workdir"` // nil keeps the saved one
 }
 
 func (in *projectInput) validate() error {
@@ -399,14 +264,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 	if in.Workdir != nil {
 		p.Workdir = *in.Workdir
 	}
-	if in.HiddenLanes != nil {
-		p.HiddenLanes = *in.HiddenLanes
-	}
-	err = s.app.Store.UpdateProject(r.Context(), p)
-	if errors.Is(err, store.ErrUnknownLane) || errors.Is(err, store.ErrNoLaneShown) {
-		err = badRequest{err.Error()}
-	}
-	if err != nil {
+	if err := s.app.Store.UpdateProject(r.Context(), p); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -1309,56 +1167,6 @@ func (s *Server) deleteQueuedMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateSession changes where the task moves when the session's turn finishes.
-func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	var in struct {
-		DoneLaneID *int64 `json:"done_lane_id"`
-	}
-	if err := decode(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	sess, err := s.app.Store.Session(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if sess.TaskID == 0 && in.DoneLaneID != nil {
-		writeErr(w, badRequest{"a session without a task has no lane to move"})
-		return
-	}
-	if err := s.checkLane(r.Context(), in.DoneLaneID, "done_lane_id"); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.app.Store.SetSessionDoneLane(r.Context(), id, in.DoneLaneID); err != nil {
-		writeErr(w, err)
-		return
-	}
-	sess, err = s.app.Store.Session(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, s.withLimits(sess))
-}
-
-// checkLane rejects a lane id that doesn't exist; nil is fine. field names it in the error.
-func (s *Server) checkLane(ctx context.Context, id *int64, field string) error {
-	if id == nil {
-		return nil
-	}
-	_, err := s.app.Store.Lane(ctx, *id)
-	if errors.Is(err, store.ErrNotFound) {
-		return badRequest{"unknown " + field}
-	}
-	return err
-}
-
 func (s *Server) checkSession(ctx context.Context, id *int64, field string) error {
 	if id == nil {
 		return nil
@@ -1460,105 +1268,6 @@ func (s *Server) memorizeSession(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- rules ----
-
-func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
-	rules, err := s.app.Store.Rules(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, rules)
-}
-
-func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
-	var rule store.Rule
-	if err := decode(r, &rule); err != nil {
-		writeErr(w, err)
-		return
-	}
-	rule.ID = 0
-	if r.PathValue("id") != "" {
-		id, err := pathID(r)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		rule.ID = id
-	}
-	if strings.TrimSpace(rule.Name) == "" || rule.ToLaneID == 0 {
-		writeErr(w, badRequest{"name and to_lane_id are required"})
-		return
-	}
-	switch hasPrompt := strings.TrimSpace(rule.Prompt) != ""; {
-	case hasPrompt && rule.SkillID != nil:
-		writeErr(w, badRequest{"a rule takes a prompt or a skill_id, not both"})
-		return
-	case !hasPrompt && rule.SkillID == nil:
-		// Its action is moving the task on once an agent turn on it finishes.
-		if rule.DoneLaneID == nil {
-			writeErr(w, badRequest{"a rule needs a prompt, a skill_id, or a done_lane_id to move the task to after an agent turn"})
-			return
-		}
-		if *rule.DoneLaneID == rule.ToLaneID {
-			writeErr(w, badRequest{"a rule moving the task after an agent turn needs a done_lane_id other than to_lane_id, the lane it watches"})
-			return
-		}
-		rule.Mode, rule.Workdir = "", ""
-	}
-	if !validMode(rule.Mode) {
-		writeErr(w, badRequest{"unknown mode"})
-		return
-	}
-	if err := s.checkLane(r.Context(), rule.DoneLaneID, "done_lane_id"); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.checkKind(r.Context(), rule.Kind); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if rule.ProjectID != nil && *rule.ProjectID == 0 {
-		rule.ProjectID = nil // any project
-	}
-	if rule.ProjectID != nil {
-		if err := s.checkProject(r.Context(), *rule.ProjectID); err != nil {
-			writeErr(w, err)
-			return
-		}
-	}
-	if rule.SkillID != nil {
-		if _, err := s.app.Store.Skill(r.Context(), *rule.SkillID); errors.Is(err, store.ErrNotFound) {
-			writeErr(w, badRequest{"unknown skill_id"})
-			return
-		} else if err != nil {
-			writeErr(w, err)
-			return
-		}
-	}
-	if _, err := app.RenderPrompt(rule.Prompt, store.Task{}); err != nil {
-		writeErr(w, badRequest{"prompt template: " + err.Error()})
-		return
-	}
-	saved, err := s.app.Store.SaveRule(r.Context(), rule)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, saved)
-}
-
-func (s *Server) deleteRule(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.app.Store.DeleteRule(r.Context(), id); err != nil {
-		writeErr(w, err)
-		return
-	}
-	w.WriteHeader(204)
-}
 
 // ---- session prompts ----
 
@@ -1670,7 +1379,7 @@ func (s *Server) createSkill(w http.ResponseWriter, r *http.Request) {
 	s.saveSkill(w, r, x)
 }
 
-// updateSkill changes the given keys only; automations, if given, replace the list.
+// updateSkill changes the given keys only.
 func (s *Server) updateSkill(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -1682,14 +1391,9 @@ func (s *Server) updateSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	cur := x.Automations
-	x.Automations = nil // decoding into the old list would mix old and new entries
 	if err := decode(r, &x); err != nil {
 		writeErr(w, err)
 		return
-	}
-	if x.Automations == nil {
-		x.Automations = cur
 	}
 	x.ID = id
 	s.saveSkill(w, r, x)
@@ -1708,32 +1412,6 @@ func (s *Server) saveSkill(w http.ResponseWriter, r *http.Request, x store.Skill
 	if _, err := app.RenderPrompt(x.Body, store.Task{}); err != nil {
 		writeErr(w, badRequest{"body template: " + err.Error()})
 		return
-	}
-	if x.Automations == nil {
-		x.Automations = []store.SkillAutomation{}
-	}
-	for i := range x.Automations {
-		a := &x.Automations[i]
-		if a.ProjectID != nil && *a.ProjectID == 0 {
-			a.ProjectID = nil
-		}
-		if a.LaneID != nil && *a.LaneID == 0 {
-			a.LaneID = nil
-		}
-		if err := s.checkKind(r.Context(), a.Kind); err != nil {
-			writeErr(w, err)
-			return
-		}
-		if a.ProjectID != nil {
-			if err := s.checkProject(r.Context(), *a.ProjectID); err != nil {
-				writeErr(w, err)
-				return
-			}
-		}
-		if err := s.checkLane(r.Context(), a.LaneID, "lane_id"); err != nil {
-			writeErr(w, err)
-			return
-		}
 	}
 	saved, err := s.app.Store.SaveSkill(r.Context(), x)
 	if errors.Is(err, store.ErrSkillExists) {
@@ -1920,10 +1598,6 @@ func (s *Server) updateSchedule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) saveSchedule(w http.ResponseWriter, r *http.Request, x store.Schedule) {
 	if !validMode(x.Mode) {
 		writeErr(w, badRequest{"unknown mode"})
-		return
-	}
-	if err := s.checkLane(r.Context(), x.DoneLaneID, "done_lane_id"); err != nil {
-		writeErr(w, err)
 		return
 	}
 	if x.Action == store.ActionAgent {

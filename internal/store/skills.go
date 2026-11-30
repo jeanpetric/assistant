@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// Skill is a set of instructions an agent applies to the work of its session:
-// by hand, or after a successful turn when one of its automations matches.
+// Skill is a set of instructions an agent applies: as a workflow's step or
+// by hand.
 type Skill struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
@@ -19,7 +19,7 @@ type Skill struct {
 	Artifact bool `json:"artifact"`
 	// Model runs the skill's turn with this model; empty keeps the session's.
 	Model       string            `json:"model"`
-	Automations []SkillAutomation `json:"automations"`
+	Automations []SkillAutomation `json:"-"` // from before workflows; kept, they no longer run
 	CreatedAt   time.Time         `json:"created_at"`
 	UpdatedAt   time.Time         `json:"updated_at"`
 }
@@ -122,7 +122,9 @@ func (s *Store) skillAutomations(ctx context.Context, skillID int64) ([]SkillAut
 	return out, rows.Err()
 }
 
-// SaveSkill creates (ID 0) or updates a skill; its automations replace the saved ones.
+// SaveSkill creates (ID 0) or updates a skill. A new skill gets its
+// automations; an update keeps the saved ones. Automations, from before
+// workflows, no longer run.
 func (s *Store) SaveSkill(ctx context.Context, x Skill) (Skill, error) {
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.ts()
@@ -139,9 +141,7 @@ func (s *Store) SaveSkill(ctx context.Context, x Skill) (Skill, error) {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM skill_automations WHERE skill_id = ?`, x.ID); err != nil {
-				return err
-			}
+			return nil
 		}
 		for _, a := range x.Automations {
 			_, err := s.insertTx(ctx, tx, "skill_automations", `INSERT INTO skill_automations (id, skill_id, kind, project_id, lane_id, enabled)
@@ -164,40 +164,6 @@ func (s *Store) SaveSkill(ctx context.Context, x Skill) (Skill, error) {
 
 func (s *Store) DeleteSkill(ctx context.Context, id int64) error {
 	return affected(s.db.ExecContext(ctx, `DELETE FROM skills WHERE id = ?`, id))
-}
-
-// MatchingSkills returns the skills with an enabled automation matching a
-// task of this kind and project in this lane, each once, in automation order.
-func (s *Store) MatchingSkills(ctx context.Context, kind string, projectID, laneID int64) ([]Skill, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT s.id FROM skills s JOIN skill_automations a ON a.skill_id = s.id
-		WHERE a.enabled = 1 AND (a.kind = '' OR a.kind = ?) AND (a.project_id IS NULL OR a.project_id = ?)
-			AND (a.lane_id IS NULL OR a.lane_id = ?)
-		GROUP BY s.id ORDER BY MIN(a.id)`, kind, projectID, laneID)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := []Skill{}
-	for _, id := range ids {
-		x, err := s.Skill(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, x)
-	}
-	return out, nil
 }
 
 // ---- artifacts ----

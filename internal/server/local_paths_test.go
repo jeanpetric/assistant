@@ -18,24 +18,20 @@ func TestLocalWorkdirsAPI(t *testing.T) {
 	c.do("POST", "/api/projects", map[string]any{"name": "P", "workdir": shared}, 201, &p)
 	var task store.Task
 	c.do("POST", "/api/tasks", map[string]any{"title": "t", "project_id": p.ID, "workdir": shared}, 201, &task)
-	var rule store.Rule
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": 3, "prompt": "p", "workdir": shared, "enabled": true}, 200, &rule)
-	if p.Workdir != shared || p.WorkdirDefault != shared || task.Workdir != shared || task.WorkdirDefault != shared ||
-		rule.Workdir != shared || rule.WorkdirDefault != shared {
-		t.Fatalf("created: %+v %+v %+v", p, task, rule)
+	if p.Workdir != shared || p.WorkdirDefault != shared || task.Workdir != shared || task.WorkdirDefault != shared {
+		t.Fatalf("created: %+v %+v", p, task)
 	}
 
 	c.do("PATCH", "/api/projects/"+itoa(p.ID), map[string]any{"name": "P", "workdir": here}, 204, nil)
 	c.do("PATCH", "/api/tasks/"+itoa(task.ID), map[string]any{"workdir": here}, 200, nil)
-	c.do("PUT", "/api/rules/"+itoa(rule.ID), map[string]any{"name": "r", "to_lane_id": 3, "prompt": "p", "workdir": here, "enabled": true}, 200, &rule)
 	var b board
 	c.do("GET", "/api/board?project_id="+itoa(p.ID), nil, 200, &b)
 	task = getTask(c, task.ID)
 	if got := b.Projects[len(b.Projects)-1]; got.Workdir != here || got.WorkdirDefault != shared {
 		t.Fatalf("project = %+v", got)
 	}
-	if task.Workdir != here || task.WorkdirDefault != shared || rule.Workdir != here || rule.WorkdirDefault != shared {
-		t.Fatalf("task = %+v, rule = %+v", task, rule)
+	if task.Workdir != here || task.WorkdirDefault != shared {
+		t.Fatalf("task = %+v", task)
 	}
 
 	if text, isErr := c.tool("update_project", map[string]any{"project_id": p.ID, "name": "P", "workdir": there}); isErr {

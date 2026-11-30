@@ -1,8 +1,9 @@
 # assistant
 
 A personal, local-first workflow board for an engineering manager who also writes code.
-Tasks live on a kanban board; each task can run any number of Claude Code or Gemini CLI
-agent sessions, and the **whole** transcript of every session is shown on the task page.
+Tasks live in a list grouped by status, each going through its kind's workflow; each task can run
+any number of Claude Code or Gemini CLI agent sessions, and the **whole** transcript of every
+session is shown on the task page.
 
 One Go binary, one SQLite file, no JavaScript build step.
 
@@ -10,10 +11,14 @@ One Go binary, one SQLite file, no JavaScript build step.
 
 ### Board and tasks
 
-- **Kanban board** with user-defined lanes and drag & drop; a **list view** with filtering.
-  Clicking a card opens the task in a dialog over the board; *⤢ Full page* (or ⌘/Ctrl-click on
-  the card) opens its full task page. *Copy link* (`⌥C`) copies `http://…/#/task/<id>`.
-- **Projects**: separate boards (e.g. private, one per area of work) sharing the same lanes. Pick
+- **Board**: the project's tasks grouped by **status** — *Needs you*, *For review*, *Running*,
+  *Backlog* (in your own order, ↑ ↓, folded past 20 tasks) and *Done* (folded) — with what each
+  allows: **Ready** in the backlog starts the task's workflow, **Approve** closes a task for review,
+  *Open* a task that needs you. A row shows the workflow's phase (e.g. *Review 3/6*) and why it
+  needs you. A **list view** filters by status and words. Clicking a task opens it in a dialog;
+  its status, Ready, Approve and *Back to backlog* sit on top, *✓ Done* (`⌥D`) marks it done by
+  hand. *Copy link* (`⌥C`) copies `http://…/#/task/<id>`.
+- **Projects**: separate lists of tasks (e.g. private, one per area of work). Pick
   one at the top or with `⌥K`; the board, list and archive show only its tasks. Create, rename
   and reorder them in *Settings → Projects*, where each can also get a default working directory
   for its agents; a task moves to another project from its page.
@@ -24,10 +29,9 @@ One Go binary, one SQLite file, no JavaScript build step.
   a summary of each source task's sessions after the task brief; *+ Follow-up task* creates one,
   and cards show `↳ #id`. Summaries are written by a fork of the session's agent in the
   background, or on request with *Summarize*.
-- **Archive**: tasks that sit in a chosen lane (*Done* by default) for a set time (a week by
-  default) are archived automatically; both are in *Settings → Archive* (pick *Off* to stop it).
-  A task can also be archived by hand from its page. Archived tasks are listed under *Archive*;
-  *Restore* (or moving it to a lane) puts one back.
+- **Archive**: tasks done for a set time (a week by default, *Settings → Archive*, or off) are
+  archived automatically; a task can also be archived by hand from its page. Archived tasks are
+  listed under *Archive*; *Restore* puts one back with its status.
 - **Due times & quick reminders**: any task can have a due time; when it's reached you get a
   notification. *⏰ Reminder* (`⌥R`) creates a reminder task in two keystrokes, with presets
   like *15 min* or *Tomorrow 9:00*.
@@ -45,8 +49,8 @@ One Go binary, one SQLite file, no JavaScript build step.
   conversation, so its sessions' summaries and memory updates are written from the transcript
   by `gemini` (flash); skill models apply to Claude sessions only. With `"agent": "gemini"` in
   the config, new sessions, rules and schedules default to Gemini and the app needs no `claude`.
-- **Standalone sessions** (`⌥P`): an agent without a task, run in the current project's
-  directory; it starts in the background and shows on the *Sessions* page.
+- **Quick sessions** (`⌥P`): a new task in the current project, made ready at once: the prompt
+  is the first message of its conversation; it starts in the background.
 - **Agent status** on every card and task: running, ✋ *needs you* (the turn ended with a
   question, a permission denial or a plan to approve — also a notification), turn finished,
   done, failed or cancelled, until you've seen it.
@@ -60,22 +64,24 @@ One Go binary, one SQLite file, no JavaScript build step.
 - **Working directories**: list the directories agents may run in under *Settings → Working
   directories*; task and rule forms pick from that list (empty means the task's directory, else
   its project's, else the app default `workdir`).
+- **Sessions outside a workflow** (by hand, a schedule, an agent): a task in the backlog shows as
+  *Running* while one works and stays in the backlog; a task for review or done is running during
+  the turn, then for review again.
 
 ### Automation
 
-- **Transition rules**: when a task of a project (or any project) moves from lane A (or any
-  lane) to lane B, start an agent session with a prompt template — e.g. run `/p-dev:code` when a
-  task enters *In progress* — or run a skill in the task's latest session, e.g. a self-review when
-  it enters *Review* (in a new session if the task has none or its latest is working). A rule's done lane follows the session it starts, or its skill's turn.
-- **Move when done**: a session can move its task to another lane (e.g. *Review*) once the agent
-  finishes a turn successfully. Pick it when starting a session or change it on the session;
-  rules and schedules set it for the sessions they start. A failed turn, or a task you moved by
-  hand meanwhile, stays put.
-- **Skills**: prompt templates an agent applies to its own session's work, as the next turn
-  (*Settings → Skills*). Each skill has automations — task kind, project and lane conditions —
-  and runs after a successful turn on a matching task, before the task moves to its done lane;
-  run one by hand with *Run skill…*. A skill can use its own model for its turn and keep the
-  reply as an **artifact** shown on the task. Ships with a *Research summary* skill (off).
+- **Workflows** (*Settings → Workflows*): every task kind has one — its own, or the built-in
+  *Conversation*. **Ready** starts it; its phases run in order, the steps of a phase side by side:
+  a *conversation* (an agent session you talk with, turn by turn, optionally starting with a
+  skill; it passes when you *Finish conversation* or the agent reports it done), a *skill*, a
+  *command* (its exit code is the verdict) or a *gate* you approve. A failed step's fixer runs,
+  then the phase again, up to its rounds. The workflow sets the task's status: *Running*, *Needs
+  you* when it waits for you (a conversation's turn, a gate, a step that failed without a fix),
+  *For review* once done; *Stop* or *Reject* put the task back in the backlog with the reason on
+  its thread. Transition rules and skill automations from before workflows are kept, switched off.
+- **Skills**: prompt templates an agent applies, as a workflow's step or by hand with *Run
+  skill…* (*Settings → Skills*). A skill can use its own model for its turn and keep the reply as
+  an **artifact** shown on the task. Ships with a *Research summary* skill.
 - **PR reviews**: a task with a `pull_request` field has *Novi review* and *Otvori review* in its
   details. *Novi review* starts a "PR review" session that fetches the PR with `gh`, ranks its
   files and annotates their lines in Croatian, and saves that (`save_review`); older reviews stay.
@@ -90,7 +96,7 @@ One Go binary, one SQLite file, no JavaScript build step.
   Fields: `{{.Project.Name}}`, `{{.Project.ID}}`, `{{.Task.ID}}`, `{{.Task.Title}}`,
   `{{.Session.ID}}`, `{{.Session.Workdir}}`.
 - **Recurring schedules** per task (cron syntax): start an agent session or create a reminder.
-- **Notifications** for reminders, due tasks, agents that need you and failed automations — also
+- **Notifications** for reminders, due tasks, agents and workflows that need you — also
   as desktop notifications while the board is open in a browser tab. Clicking one opens the
   task or session.
 
@@ -192,11 +198,12 @@ claude mcp add --scope user --transport http assistant http://127.0.0.1:6767/mcp
 
 Tools cover the whole app:
 
-- **Tasks**: `get_board`, `get_task`, `search_tasks`, `create_task`, `update_task`, `move_task`,
-  `archive_task`, `unarchive_task`, `list_archived_tasks`, `delete_task`, `list_kinds`, `add_kind`,
-  `delete_kind`
-- **Lanes & projects**: `create_lane`, `update_lane`, `delete_lane`, `create_project`,
-  `update_project`, `delete_project`
+- **Tasks**: `get_board`, `get_task`, `search_tasks`, `create_task` (`ready: true` starts its
+  workflow), `update_task`, `move_task` (backlog order), `archive_task`, `unarchive_task`,
+  `list_archived_tasks`, `delete_task`, `list_kinds`, `add_kind`, `delete_kind`
+- **Workflows**: `list_workflows`, `get_workflow`, `start_workflow` (Ready), `stop_workflow`,
+  `report_step`; Approve, Finish conversation and setting a status by hand are the user's alone
+- **Projects**: `create_project`, `update_project`, `delete_project`
 - **Sessions**: `start_session`, `list_sessions`, `get_session`, `send_message`,
   `summarize_session`, `dismiss_needs_input`
 - **Skills**: `list_skills`, `create_skill`, `update_skill`, `delete_skill`, `run_skill`
@@ -206,19 +213,19 @@ Tools cover the whole app:
 - **Memory**: `list_memories`, `search_memories`, `get_memory`, `create_memory`,
   `update_memory`, `delete_memory`, `remember`, `update_memories_from_session`
 
-Each one goes through the JSON API, so validation and transition rules work as in the UI. The
+Each one goes through the JSON API, so validation and workflows work as in the UI. The
 app must be running (`make start`).
 
 ## Prompt templates
 
-Rules, schedules and skills use Go `text/template`:
+Schedules and skills use Go `text/template`:
 
 - `{{.Context}}` — the task brief: title, description, fields and links, plus what the tasks it
   builds on found out and its linked memories
 - `{{.Task.Title}}`, `{{.Task.Description}}`, `{{.Task.ID}}`
 - `{{.Fields.pull_request}}`, `{{.Fields.productive}}`, … (any custom field key)
 
-Example rule prompt: `/p-dev:review {{.Fields.pull_request}}`
+Example schedule prompt: `/p-dev:review {{.Fields.pull_request}}`
 
 ## Development
 

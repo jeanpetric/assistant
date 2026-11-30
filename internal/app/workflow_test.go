@@ -681,53 +681,6 @@ func TestWorkflowRecover(t *testing.T) {
 	}
 }
 
-// While a task is in a workflow, a manual session on it runs no skill
-// automation and does not move the task to its done lane, and a move by hand
-// fires no rule.
-func TestWorkflowExclusive(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	w := newWFScript(a, r)
-	lanes := lanesByName(t, a)
-	if _, err := a.Store.SaveSkill(ctx, store.Skill{Name: "Auto", Body: "auto", Automations: []store.SkillAutomation{{Kind: "coding", Enabled: true}}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Store.SaveRule(ctx, store.Rule{Name: "R", ToLaneID: lanes["Review"], Prompt: "rule", Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	saveWF(t, a, store.Workflow{Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{{Name: "G", Type: store.StepGate}}}}})
-	task := codingTask(t, a, lanes["Todo"], nil)
-	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "by hand", DoneLaneID: ptr(lanes["Done"])}); err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["Todo"] {
-		t.Fatalf("task moved to %d", got.LaneID)
-	}
-	started, err := a.MoveTask(ctx, task.ID, lanes["Review"], -1)
-	if err != nil || len(started) != 0 {
-		t.Fatalf("move started %v, %v", started, err)
-	}
-	a.Wait()
-	if n := w.count("skill Auto"); n != 0 || len(r.requests()) != 1 {
-		t.Fatalf("automation ran %d times; %d requests", n, len(r.requests()))
-	}
-	// Once the workflow is stopped, both work again.
-	if err := a.StopWorkflow(ctx, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	if started, _ := a.MoveTask(ctx, task.ID, lanes["Todo"], -1); len(started) != 0 {
-		t.Fatal("rule into Todo?")
-	}
-	if started, _ := a.MoveTask(ctx, task.ID, lanes["Review"], -1); len(started) != 1 {
-		t.Fatalf("rule did not fire after stop: %v", started)
-	}
-	a.Wait()
-}
-
 // SaveWorkflow refuses what can't run.
 func TestSaveWorkflowValidation(t *testing.T) {
 	a, _ := newApp(t)

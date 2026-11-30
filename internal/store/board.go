@@ -25,7 +25,7 @@ type Task struct {
 	Description string `json:"description"`
 	Kind        string `json:"kind"`
 	ProjectID   int64  `json:"project_id"`
-	LaneID      int64  `json:"lane_id"`
+	LaneID      int64  `json:"-"` // from before statuses; kept, unused
 	// Status is where the task is: backlog, running, needs_you, review or
 	// done (see the Task* constants). A task in the backlog shows as running
 	// while a session runs on it; StoredStatus is its status all the same.
@@ -107,6 +107,9 @@ func (s *Store) Lane(ctx context.Context, id int64) (Lane, error) {
 	}
 	return l, err
 }
+
+// The lanes are kept from before statuses, with their data; nothing uses
+// them any more.
 
 func (s *Store) CreateLane(ctx context.Context, name, color string) (Lane, error) {
 	id, err := s.insert(ctx, "lanes",
@@ -638,72 +641,6 @@ func backlogIDs(ctx context.Context, tx *sql.Tx, projectID, exclude int64) ([]in
 	return ids, rows.Err()
 }
 
-// MoveTask places the task at index among its project's tasks in laneID (clamped,
-// counted in laneSort) and renumbers both lanes. Tasks with a due time still
-// show in due order, so the index matters for the order of the rest.
-// Moving an archived task brings it back to the board.
-// It returns the lane the task came from.
-func (s *Store) MoveTask(ctx context.Context, id, laneID int64, index int) (fromLane int64, err error) {
-	err = s.tx(ctx, func(tx *sql.Tx) error {
-		var project int64
-		var archived bool
-		if err := tx.QueryRowContext(ctx, `SELECT project_id, lane_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
-			Scan(&project, &fromLane, &archived); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM lanes WHERE id = ?`, laneID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			return ErrNotFound
-		}
-		ids, err := laneTaskIDs(ctx, tx, project, laneID, id)
-		if err != nil {
-			return err
-		}
-		if index < 0 || index > len(ids) {
-			index = len(ids)
-		}
-		ids = append(ids[:index], append([]int64{id}, ids[index:]...)...)
-		now := s.ts()
-		laneChanged := fromLane != laneID || archived
-		// A lane change drops the lane the task was to move to after a turn (see SetTurnLane),
-		// and arriving in the done lane ends watching the task and archives its notifications.
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET lane_id = ?, archived_at = NULL, updated_at = ?,
-			lane_changed_at = CASE WHEN ? THEN ? ELSE lane_changed_at END, turn_lane_id = CASE WHEN ? THEN NULL ELSE turn_lane_id END,
-			watched = CASE WHEN ? AND ? IN (`+doneLanes+`) THEN 0 ELSE watched END
-			WHERE id = ?`, laneID, now, laneChanged, now, laneChanged, laneChanged, laneID, id); err != nil {
-			return err
-		}
-		if laneChanged {
-			if _, err := tx.ExecContext(ctx, `UPDATE notifications SET archived_at = ?, read_at = COALESCE(read_at, ?)
-				WHERE task_id = ? AND archived_at IS NULL AND ? IN (`+doneLanes+`)`, now, now, id, laneID); err != nil {
-				return err
-			}
-		}
-		if err := renumber(ctx, tx, ids); err != nil {
-			return err
-		}
-		if fromLane != laneID {
-			old, err := laneTaskIDs(ctx, tx, project, fromLane, id)
-			if err != nil {
-				return err
-			}
-			return renumber(ctx, tx, old)
-		}
-		return nil
-	})
-	return fromLane, err
-}
-
-// doneLanes are the lanes where tasks are done: the one named Done and the
-// one Settings archives from.
-const doneLanes = `SELECT id FROM lanes WHERE lower(name) = 'done' UNION SELECT archive_lane_id FROM settings WHERE id = 1`
-
 // Task statuses.
 const (
 	TaskBacklog  = "backlog"   // an idea: nothing happens
@@ -777,41 +714,6 @@ func setTaskStatus(ctx context.Context, tx *sql.Tx, id int64, status string, now
 // SetWatched starts or stops watching the task.
 func (s *Store) SetWatched(ctx context.Context, taskID int64, watched bool) error {
 	return affected(s.db.ExecContext(ctx, `UPDATE tasks SET watched = ? WHERE id = ?`, boolInt(watched), taskID))
-}
-
-// SetTurnLane sets the lane the task moves to once an agent turn on it
-// finishes; nil keeps it where it is. Moving to another lane clears it.
-func (s *Store) SetTurnLane(ctx context.Context, taskID int64, laneID *int64) error {
-	return affected(s.db.ExecContext(ctx, `UPDATE tasks SET turn_lane_id = ? WHERE id = ?`, laneID, taskID))
-}
-
-// TurnLane returns the lane SetTurnLane set for the task, or nil.
-func (s *Store) TurnLane(ctx context.Context, taskID int64) (*int64, error) {
-	var lane sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT turn_lane_id FROM tasks WHERE id = ?`, taskID).Scan(&lane)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	return fromNullID(lane), err
-}
-
-// laneTaskIDs returns the board tasks of a project's lane in laneSort, without exclude.
-func laneTaskIDs(ctx context.Context, tx *sql.Tx, projectID, laneID, exclude int64) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE project_id = ? AND lane_id = ? AND id != ? AND archived_at IS NULL
-		ORDER BY `+laneSort, projectID, laneID, exclude)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 func renumber(ctx context.Context, tx *sql.Tx, ids []int64) error {

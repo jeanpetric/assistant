@@ -41,7 +41,7 @@ type Schedule struct {
 	Action     string     `json:"action"` // agent | remind
 	Prompt     string     `json:"prompt"`
 	Mode       string     `json:"mode"`
-	DoneLaneID *int64     `json:"done_lane_id"` // copied to the sessions the schedule starts
+	DoneLaneID *int64     `json:"-"` // from before statuses; kept, unused
 	Enabled    bool       `json:"enabled"`
 	NextRunAt  *time.Time `json:"next_run_at"`
 	LastRunAt  *time.Time `json:"last_run_at"`
@@ -91,37 +91,6 @@ func (s *Store) queryRules(ctx context.Context, q string, args ...any) ([]Rule, 
 
 func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
 	return s.queryRules(ctx, `SELECT `+ruleCols+` FROM transition_rules r ORDER BY id`)
-}
-
-// MatchingRules returns enabled rules for a move from -> to of a task of this
-// kind in the project. A project's rule matching the task overrides
-// any-project rules for the same transition (same from and to lanes), so the
-// move doesn't start both.
-func (s *Store) MatchingRules(ctx context.Context, kind string, projectID, from, to int64) ([]Rule, error) {
-	return s.queryRules(ctx, `SELECT `+ruleCols+` FROM transition_rules r
-		WHERE enabled = 1 AND to_lane_id = ? AND (from_lane_id IS NULL OR from_lane_id = ?) AND (kind = '' OR kind = ?)
-			AND (project_id = ? OR project_id IS NULL AND NOT EXISTS (SELECT 1 FROM transition_rules o
-				WHERE o.enabled = 1 AND o.project_id = ? AND (o.kind = '' OR o.kind = ?)
-					AND o.to_lane_id = r.to_lane_id AND o.from_lane_id IS r.from_lane_id))
-		ORDER BY id`, to, from, kind, projectID, projectID, kind)
-}
-
-// DoneLaneInto returns the done lane of the first enabled rule into lane `to`
-// that has one and matches a task of this kind, from any lane, preferring the
-// project's rules; nil if none.
-func (s *Store) DoneLaneInto(ctx context.Context, kind string, projectID, to int64) (*int64, error) {
-	var lane int64
-	err := s.db.QueryRowContext(ctx, `SELECT done_lane_id FROM transition_rules
-		WHERE enabled = 1 AND to_lane_id = ? AND done_lane_id IS NOT NULL AND (project_id = ? OR project_id IS NULL)
-			AND (kind = '' OR kind = ?)
-		ORDER BY project_id IS NULL, id LIMIT 1`, to, projectID, kind).Scan(&lane)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &lane, nil
 }
 
 func (s *Store) Rule(ctx context.Context, id int64) (Rule, error) {
@@ -226,8 +195,9 @@ func (s *Store) SaveSchedule(ctx context.Context, x Schedule) (Schedule, error) 
 		}
 		x.ID = id
 	} else {
-		err := affected(s.db.ExecContext(ctx, `UPDATE schedules SET cron = ?, action = ?, prompt = ?, mode = ?, done_lane_id = ?, enabled = ?,
-			next_run_at = ? WHERE id = ?`, x.Cron, x.Action, x.Prompt, x.Mode, x.DoneLaneID, boolInt(x.Enabled), toNullMillis(x.NextRunAt), x.ID))
+		// done_lane_id, from before statuses, stays as it is.
+		err := affected(s.db.ExecContext(ctx, `UPDATE schedules SET cron = ?, action = ?, prompt = ?, mode = ?, enabled = ?,
+			next_run_at = ? WHERE id = ?`, x.Cron, x.Action, x.Prompt, x.Mode, boolInt(x.Enabled), toNullMillis(x.NextRunAt), x.ID))
 		if err != nil {
 			return x, err
 		}
@@ -251,13 +221,12 @@ func (s *Store) Notify(ctx context.Context, taskID *int64, msg string) error {
 }
 
 // NotifySession is Notify about one of the task's sessions. A notification
-// about a task in a done lane is archived right away: done tasks keep the
-// panel clear.
+// about a done task is archived right away: done tasks keep the panel clear.
 func (s *Store) NotifySession(ctx context.Context, taskID, sessionID *int64, msg string) error {
 	now := s.ts()
 	_, err := s.insert(ctx, "notifications", `INSERT INTO notifications (id, task_id, session_id, message, created_at, read_at, archived_at)
 		SELECT ?1, ?2, ?3, ?4, ?5, done, done FROM (SELECT CASE WHEN EXISTS
-			(SELECT 1 FROM tasks WHERE id = ?2 AND lane_id IN (`+doneLanes+`)) THEN ?5 END AS done)`,
+			(SELECT 1 FROM tasks WHERE id = ?2 AND status = 'done') THEN ?5 END AS done)`,
 		taskID, sessionID, msg, now)
 	return err
 }

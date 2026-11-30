@@ -299,3 +299,43 @@ func TestRunSetsTaskStatus(t *testing.T) {
 		}
 	}
 }
+
+// Workflows replace transition rules and skill automations: the migration
+// switches them off and keeps them, with every other row.
+func TestRulesOffMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := migrationWith(t, "UPDATE transition_rules SET enabled = 0")
+	for _, m := range migrations[:n] {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		fmt.Sprintf(`PRAGMA user_version = %d`, n),
+		`INSERT INTO transition_rules (id, name, to_lane_id, prompt, enabled) VALUES (1, 'Start', 3, 'go', 1), (2, 'Off', 3, 'x', 0)`,
+		`INSERT INTO skills (id, name, body, created_at, updated_at) VALUES (4, 'Gate', 'check', 0, 0)`,
+		`INSERT INTO skill_automations (id, skill_id, kind, enabled) VALUES (6, 4, 'coding', 1)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	rules, _ := s.Rules(ctx)
+	if len(rules) != 2 || rules[0].Enabled || rules[1].Enabled || rules[0].Name != "Start" || rules[0].Prompt != "go" {
+		t.Fatalf("rules = %+v", rules)
+	}
+	if sk, err := s.Skill(ctx, 4); err != nil || len(sk.Automations) != 2-1 || sk.Automations[0].Enabled || sk.Automations[0].Kind != "coding" {
+		t.Fatalf("skill = %+v, %v", sk, err)
+	}
+}

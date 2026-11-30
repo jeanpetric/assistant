@@ -153,34 +153,6 @@ func TestHubSchedulerRunsNothing(t *testing.T) {
 	}
 }
 
-// A rule fires on the node where the task was moved: a lane change that
-// comes in by sync fires nothing, a local move does.
-func TestSyncedMoveFiresNoRule(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	lanes := lanesByName(t, a)
-	a.Store.SaveRule(ctx, store.Rule{Name: "Start", ToLaneID: lanes["In progress"], Enabled: true, Prompt: "work"})
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", LaneID: lanes["Todo"]})
-
-	synced(t, a.Store, "tasks", task.ID, taskRow(task, lanes["In progress"], 1))
-	a.Wait()
-	if got, _ := a.Store.Task(ctx, task.ID); got.LaneID != lanes["In progress"] {
-		t.Fatalf("lane = %d", got.LaneID)
-	}
-	if sessions, _ := a.Store.Sessions(ctx, task.ID, ""); len(sessions) != 0 || len(r.requests()) != 0 {
-		t.Fatalf("synced move fired: %+v", sessions)
-	}
-
-	a.MoveTask(ctx, task.ID, lanes["Todo"], -1)
-	if _, err := a.MoveTask(ctx, task.ID, lanes["In progress"], -1); err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	if reqs := r.requests(); len(reqs) != 1 || reqs[0].Prompt != "work" {
-		t.Fatalf("local move: reqs = %+v", reqs)
-	}
-}
-
 // The sync status gives the node's role, and a client's sync.
 func TestSyncStatus(t *testing.T) {
 	a, _ := newApp(t)

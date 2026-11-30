@@ -19,7 +19,7 @@ type Project struct {
 	WorkdirDefault string `json:"workdir_default"`
 	Watched        int    `json:"watched"` // its watched tasks on the board
 	// Lanes its board leaves out (in lane order), unless tasks of the project are in them.
-	HiddenLanes []int64 `json:"hidden_lanes"`
+	HiddenLanes []int64 `json:"-"` // from before statuses; kept, unused
 }
 
 var projectCols = `id, name, color, position, ` + localWorkdir("project", "projects") + `,

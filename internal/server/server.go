@@ -43,11 +43,6 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/archive", s.archivedTasks)
 	m.HandleFunc("GET /api/watched", s.watchedTasks)
 
-	m.HandleFunc("POST /api/lanes", s.createLane)
-	m.HandleFunc("PATCH /api/lanes/{id}", s.updateLane)
-	m.HandleFunc("DELETE /api/lanes/{id}", s.deleteLane)
-	m.HandleFunc("POST /api/lanes/reorder", s.reorderLanes)
-
 	m.HandleFunc("POST /api/projects", s.createProject)
 	m.HandleFunc("PATCH /api/projects/{id}", s.updateProject)
 	m.HandleFunc("DELETE /api/projects/{id}", s.deleteProject)
@@ -92,7 +87,6 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/sessions", s.listSessions)
 	m.HandleFunc("POST /api/sessions", s.startStandaloneSession)
 	m.HandleFunc("GET /api/sessions/{id}", s.getSession)
-	m.HandleFunc("PATCH /api/sessions/{id}", s.updateSession)
 	m.HandleFunc("POST /api/sessions/{id}/messages", s.sendMessage)
 	m.HandleFunc("POST /api/sessions/{id}/cancel", s.cancelSession)
 	m.HandleFunc("DELETE /api/sessions/{id}/needs-input", s.dismissNeedsInput)
@@ -103,11 +97,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/sessions/{id}/summary", s.summarizeSession)
 	m.HandleFunc("POST /api/sessions/{id}/memory", s.memorizeSession)
 	m.HandleFunc("DELETE /api/queued-messages/{id}", s.deleteQueuedMessage)
-
-	m.HandleFunc("GET /api/rules", s.listRules)
-	m.HandleFunc("POST /api/rules", s.saveRule)
-	m.HandleFunc("PUT /api/rules/{id}", s.saveRule)
-	m.HandleFunc("DELETE /api/rules/{id}", s.deleteRule)
 
 	m.HandleFunc("GET /api/session-prompts", s.listSessionPrompts)
 	m.HandleFunc("POST /api/session-prompts", s.createSessionPrompt)
@@ -192,7 +181,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, store.ErrLaneNotEmpty), errors.Is(err, store.ErrProjectNotEmpty), errors.Is(err, store.ErrLastProject),
+	case errors.Is(err, store.ErrProjectNotEmpty), errors.Is(err, store.ErrLastProject),
 		errors.Is(err, app.ErrBusy), errors.Is(err, app.ErrNoResume), errors.Is(err, app.ErrStopping),
 		errors.Is(err, store.ErrMemoryChanged), errors.Is(err, app.ErrForeignSession),
 		errors.Is(err, app.ErrSlackOff), errors.Is(err, store.ErrChannelTaken),

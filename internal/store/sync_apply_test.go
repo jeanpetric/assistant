@@ -447,7 +447,7 @@ func TestApplyMovesTasksOutOfDeletedLanes(t *testing.T) {
 	if err := a.DeleteLane(ctx, lane.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.MoveTask(ctx, x.ID, lane.ID, 0); err != nil {
+	if _, err := b.db.ExecContext(ctx, `UPDATE tasks SET lane_id = ? WHERE id = ?`, lane.ID, x.ID); err != nil {
 		t.Fatal(err)
 	}
 	exchange(t, a, b)

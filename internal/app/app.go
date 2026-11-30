@@ -191,9 +191,7 @@ type StartOpts struct {
 	Model     string
 	Workdir   string
 	Trigger   string // manual | rule:<name> | schedule:<id>
-	// DoneLaneID is no longer used: a turn's end sets the task's status.
-	DoneLaneID *int64
-	ParentID   *int64 // the session this one continues (see Handoff)
+	ParentID  *int64 // the session this one continues (see Handoff)
 	// ReportTo is told how each of this session's turns ends (see report).
 	ReportTo *int64
 	// ContextFrom: the tasks StartSessionInNewTask's task builds on; the first
@@ -283,10 +281,9 @@ func (a *App) StartSession(ctx context.Context, o StartOpts) (store.Session, err
 	if o.Title == "" {
 		o.Title = firstLine(o.Prompt, 80)
 	}
-	o.DoneLaneID = nil
 	sess, err := a.Store.CreateSession(ctx, store.Session{
 		TaskID: o.TaskID, ProjectID: o.ProjectID, Title: o.Title, Mode: o.Mode, Agent: o.Agent, Model: o.Model, Workdir: o.Workdir, Trigger: o.Trigger,
-		DoneLaneID: o.DoneLaneID, ParentID: o.ParentID, ReportTo: o.ReportTo,
+		ParentID: o.ParentID, ReportTo: o.ReportTo,
 	})
 	if err != nil {
 		return sess, err
@@ -496,7 +493,7 @@ func (a *App) Handoff(ctx context.Context, sessionID int64, note string) error {
 			_, err = a.StartSession(bg, StartOpts{
 				TaskID: sess.TaskID, ProjectID: sess.ProjectID, Prompt: a.handoffPrompt(bg, sess, brief, note), Title: sess.Title,
 				Mode: sess.Mode, Agent: sess.Agent, Model: sess.Model, Workdir: sess.Workdir, Trigger: "handoff",
-				DoneLaneID: sess.DoneLaneID, ParentID: &sess.ID, ReportTo: sess.ReportTo,
+				ParentID: &sess.ID, ReportTo: sess.ReportTo,
 			})
 		}
 		if err != nil {
@@ -758,60 +755,17 @@ func (a *App) Limits(sessionID int64) agent.RateLimits {
 	return a.limits[sessionID]
 }
 
-// afterTurn follows a successful turn: the skills whose automations match the
-// task run in the session, one turn each, then the task moves to its done lane
-// (or, failing that, to the lane a rule set for after a turn) and, if other tasks build on it, the session's summary is written; the
-// task's memories are updated from the session.
-// A skill turn that does not finish successfully ends the chain there.
-// A session waiting for the answer to its question on the task's thread runs
-// no skills and does not move the task: its turn after the answer does.
+// afterTurn follows a successful turn: if other tasks build on the task,
+// the session's summary is written, and the task's memories are updated
+// from the session. What runs next on the task is its workflow's business.
 // A review's session only makes the review and answers its questions.
 func (a *App) afterTurn(ctx context.Context, sessionID int64) {
 	sess, err := a.Store.Session(ctx, sessionID)
 	if err != nil || sess.Trigger == ReviewTrigger {
 		return
 	}
-	if sess.NeedsInput != "" && a.waitsForAnswer(ctx, sess.ID) {
-		a.summarizeForUsers(ctx, sess)
-		a.memorizeAfterTurn(ctx, sess)
-		return
-	}
-	// A workflow alone decides what runs on its task and where the task goes.
-	if a.workflowOwns(ctx, sess) {
-		a.summarizeForUsers(ctx, sess)
-		a.memorizeAfterTurn(ctx, sess)
-		return
-	}
-	var skills []store.Skill
-	if sess.TaskID != 0 {
-		if task, err := a.Store.Task(ctx, sess.TaskID); err == nil {
-			if skills, err = a.Store.MatchingSkills(ctx, task.Kind, task.ProjectID, task.LaneID); err != nil {
-				log.Printf("session %d: skills: %v", sessionID, err)
-			}
-		}
-	}
-	a.runSkills(ctx, sess, skills, func(ctx context.Context) {
-		a.summarizeForUsers(ctx, sess)
-		a.memorizeAfterTurn(ctx, sess)
-	})
-}
-
-func (a *App) runSkills(ctx context.Context, sess store.Session, skills []store.Skill, then func(context.Context)) {
-	if len(skills) == 0 {
-		then(ctx)
-		return
-	}
-	sk := skills[0]
-	err := a.runSkill(ctx, sess, sk, func(ctx context.Context, status string) {
-		if status != store.StatusIdle {
-			a.notifySession(ctx, sess, fmt.Sprintf("Skill %q ended %s in session %q", sk.Name, status, sess.Title))
-			return
-		}
-		a.runSkills(ctx, sess, skills[1:], then)
-	})
-	if err != nil {
-		a.notifySession(ctx, sess, fmt.Sprintf("Skill %q could not run in session %q: %v", sk.Name, sess.Title, err))
-	}
+	a.summarizeForUsers(ctx, sess)
+	a.memorizeAfterTurn(ctx, sess)
 }
 
 // SkillIntro opens the prompt that applies a skill to a session's work,
@@ -1031,163 +985,6 @@ func (a *App) turnEnded(ctx context.Context, taskID int64) {
 	}
 }
 
-// moveWhenDone moves the session's task to its done lane after a successful
-// turn, firing that lane's transition rules. It does nothing if the task left
-// startLane during the turn: someone moved it by hand, and that wins.
-func (a *App) moveWhenDone(ctx context.Context, sessionID, startLane int64) {
-	sess, err := a.Store.Session(ctx, sessionID) // the done lane may have changed mid-turn
-	if err != nil || sess.TaskID == 0 || sess.DoneLaneID == nil {
-		return
-	}
-	a.moveDone(ctx, sess, startLane, *sess.DoneLaneID)
-}
-
-// moveDone moves the session's task from startLane to doneLane, unless it
-// left startLane meanwhile.
-func (a *App) moveDone(ctx context.Context, sess store.Session, startLane, doneLane int64) {
-	task, err := a.Store.Task(ctx, sess.TaskID)
-	if err != nil || task.LaneID != startLane || task.LaneID == doneLane {
-		return
-	}
-	taskID := task.ID
-	if _, err := a.MoveTask(ctx, taskID, doneLane, -1); err != nil {
-		a.Store.Notify(ctx, &taskID, fmt.Sprintf("Session %q finished but the task could not be moved: %v", sess.Title, err))
-		return
-	}
-	lane, _ := a.Store.Lane(ctx, doneLane)
-	a.Store.Notify(ctx, &taskID, fmt.Sprintf("Agent finished %q — moved to %s", sess.Title, lane.Name))
-}
-
-// moveToTurnLane moves the session's task to the lane a rule set for after a
-// turn, if the task has not moved since (moving clears it).
-func (a *App) moveToTurnLane(ctx context.Context, sess store.Session) {
-	if sess.TaskID == 0 {
-		return
-	}
-	taskID := sess.TaskID
-	lane, err := a.Store.TurnLane(ctx, taskID)
-	if err != nil || lane == nil {
-		return
-	}
-	if _, err := a.MoveTask(ctx, taskID, *lane, -1); err != nil {
-		a.Store.Notify(ctx, &taskID, fmt.Sprintf("Session %q finished but the task could not be moved: %v", sess.Title, err))
-		return
-	}
-	l, _ := a.Store.Lane(ctx, *lane)
-	a.Store.Notify(ctx, &taskID, fmt.Sprintf("Agent finished %q — moved to %s", sess.Title, l.Name))
-}
-
-// MoveTask moves a task on the board and fires matching transition rules,
-// unless the task is in a workflow.
-// It returns the sessions rules started, or continue with a skill. A rule
-// with neither marks the task to move on once an agent turn on it finishes.
-func (a *App) MoveTask(ctx context.Context, taskID, laneID int64, index int) ([]store.Session, error) {
-	from, err := a.Store.MoveTask(ctx, taskID, laneID, index)
-	if err != nil || from == laneID {
-		return nil, err
-	}
-	// No rules fire on a task in a workflow.
-	if in, err := a.Store.InWorkflow(ctx, taskID); err != nil || in {
-		return nil, err
-	}
-	task, err := a.Store.Task(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	rules, err := a.Store.MatchingRules(ctx, task.Kind, task.ProjectID, from, laneID)
-	if err != nil {
-		return nil, err
-	}
-	// Skills continue the task's latest session as it was before the move,
-	// not one started by another rule here.
-	latest, err := a.latestSession(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	var started []store.Session
-	for _, r := range rules {
-		if r.SkillID == nil && strings.TrimSpace(r.Prompt) == "" {
-			if err := a.Store.SetTurnLane(ctx, taskID, r.DoneLaneID); err != nil {
-				a.Store.Notify(ctx, &taskID, fmt.Sprintf("Rule %q: %v", r.Name, err))
-			}
-			continue
-		}
-		if r.SkillID != nil {
-			sess, err := a.ruleSkill(ctx, r, taskID, latest)
-			if err != nil {
-				a.Store.Notify(ctx, &taskID, fmt.Sprintf("Rule %q: %v", r.Name, err))
-				continue
-			}
-			started = append(started, sess)
-			continue
-		}
-		prompt, err := renderPrompt(r.Prompt, task, a.TaskBrief(ctx, task))
-		if err != nil {
-			a.Store.Notify(ctx, &taskID, fmt.Sprintf("Rule %q: %v", r.Name, err))
-			continue
-		}
-		sess, err := a.StartSession(ctx, StartOpts{
-			TaskID: taskID, Prompt: prompt, Title: r.Name, Mode: r.Mode, Workdir: r.Workdir, Trigger: "rule:" + r.Name,
-			DoneLaneID: r.DoneLaneID,
-		})
-		if err != nil {
-			a.Store.Notify(ctx, &taskID, fmt.Sprintf("Rule %q: %v", r.Name, err))
-			continue
-		}
-		started = append(started, sess)
-	}
-	return started, nil
-}
-
-// latestSession returns the task's most recently active session that can be
-// continued, or nil.
-func (a *App) latestSession(ctx context.Context, taskID int64) (*store.Session, error) {
-	sessions, err := a.Store.Sessions(ctx, taskID, "")
-	if err != nil {
-		return nil, err
-	}
-	for _, s := range sessions {
-		if s.ClaudeSessionID != "" {
-			return &s, nil
-		}
-	}
-	return nil, nil
-}
-
-// ruleSkill runs the rule's skill in sess, the task's latest session, and
-// returns the session it runs in. With no such session, while it works, or
-// when it runs on another node, the skill starts a new session on the task
-// with the rule's settings instead.
-// Once the skill finishes successfully the task moves to the rule's done lane,
-// unless it left the rule's lane meanwhile.
-func (a *App) ruleSkill(ctx context.Context, r store.Rule, taskID int64, sess *store.Session) (store.Session, error) {
-	fresh := func() (store.Session, error) {
-		return a.StartSession(ctx, StartOpts{TaskID: taskID, SkillID: r.SkillID, Title: r.Name, Mode: r.Mode, Workdir: r.Workdir,
-			Trigger: "rule:" + r.Name, DoneLaneID: r.DoneLaneID})
-	}
-	if sess == nil || !sess.Owned {
-		return fresh()
-	}
-	sk, err := a.Store.Skill(ctx, *r.SkillID)
-	if err != nil {
-		return store.Session{}, fmt.Errorf("skill: %w", err)
-	}
-	s := *sess
-	err = a.runSkill(ctx, s, sk, func(ctx context.Context, status string) {
-		if status != store.StatusIdle {
-			a.notifySession(ctx, s, fmt.Sprintf("Skill %q ended %s in session %q", sk.Name, status, s.Title))
-			return
-		}
-		if r.DoneLaneID != nil {
-			a.moveDone(ctx, s, r.ToLaneID, *r.DoneLaneID)
-		}
-	})
-	if errors.Is(err, ErrBusy) {
-		return fresh()
-	}
-	return s, err
-}
-
 // SaveSchedule validates the cron expression and computes the next run.
 func (a *App) SaveSchedule(ctx context.Context, x store.Schedule) (store.Schedule, error) {
 	if x.Action != store.ActionAgent && x.Action != store.ActionRemind {
@@ -1237,7 +1034,7 @@ func (a *App) RunDueSchedules(ctx context.Context) error {
 			prompt, err := renderPrompt(x.Prompt, task, a.TaskBrief(ctx, task))
 			if err == nil {
 				_, err = a.StartSession(ctx, StartOpts{TaskID: taskID, Prompt: prompt, Mode: x.Mode,
-					Trigger: fmt.Sprintf("schedule:%d", x.ID), DoneLaneID: x.DoneLaneID})
+					Trigger: fmt.Sprintf("schedule:%d", x.ID)})
 			}
 			if err != nil {
 				a.Store.Notify(ctx, &taskID, fmt.Sprintf("Scheduled session failed: %v", err))

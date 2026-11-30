@@ -8,11 +8,12 @@ import (
 	"testing"
 )
 
-func TestSkillsCRUDAndMatching(t *testing.T) {
+// Skills are saved and deleted by name; a new skill keeps the automations
+// it is given, an update keeps the saved ones (from before workflows, they
+// no longer run).
+func TestSkillsCRUD(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	lanes, _ := s.Lanes(ctx)
-	review := lanes[3].ID
 
 	// The example skill ships with its automation off.
 	all, err := s.Skills(ctx)
@@ -20,61 +21,18 @@ func TestSkillsCRUDAndMatching(t *testing.T) {
 		len(all[0].Automations) != 1 || all[0].Automations[0].Kind != "research" || all[0].Automations[0].Enabled {
 		t.Fatalf("seeded skills = %+v, %v", all, err)
 	}
-	if got, _ := s.MatchingSkills(ctx, "research", 1, lanes[0].ID); len(got) != 0 {
-		t.Fatalf("a disabled automation must not match: %+v", got)
-	}
 
-	p := int64(1)
-	sk, err := s.SaveSkill(ctx, Skill{Name: "Review notes", Body: "notes", Automations: []SkillAutomation{
-		{Kind: "coding", ProjectID: &p, Enabled: true},
-		{LaneID: &review, Enabled: true}, // also matches coding tasks in Review: the skill runs once
-	}})
-	if err != nil || sk.ID == 0 || len(sk.Automations) != 2 || *sk.Automations[1].LaneID != review {
+	sk, err := s.SaveSkill(ctx, Skill{Name: "Review notes", Body: "notes", Automations: []SkillAutomation{{Kind: "coding", Enabled: true}}})
+	if err != nil || sk.ID == 0 || len(sk.Automations) != 1 {
 		t.Fatalf("saved = %+v, %v", sk, err)
 	}
 	if _, err := s.SaveSkill(ctx, Skill{Name: "review NOTES", Body: "x"}); !errors.Is(err, ErrSkillExists) {
 		t.Fatalf("duplicate name: %v", err)
 	}
-
-	names := func(kind string, project, lane int64) []string {
-		got, err := s.MatchingSkills(ctx, kind, project, lane)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		for _, x := range got {
-			out = append(out, x.Name)
-		}
-		return out
-	}
-	if got := names("coding", 1, review); len(got) != 1 || got[0] != "Review notes" {
-		t.Fatalf("coding in review = %v", got)
-	}
-	if got := names("coding", 2, lanes[0].ID); len(got) != 0 {
-		t.Fatalf("other project = %v", got)
-	}
-	if got := names("task", 2, review); len(got) != 1 {
-		t.Fatalf("any task in review = %v", got)
-	}
-
-	// Saving replaces the automations.
-	sk.Automations = []SkillAutomation{{Kind: "research", Enabled: true}}
+	sk.Automations = nil
 	sk.Artifact, sk.Model = true, "fable"
-	if sk, err = s.SaveSkill(ctx, sk); err != nil || len(sk.Automations) != 1 || !sk.Artifact || sk.Model != "fable" {
+	if sk, err = s.SaveSkill(ctx, sk); err != nil || len(sk.Automations) != 1 || sk.Automations[0].Kind != "coding" || !sk.Artifact || sk.Model != "fable" {
 		t.Fatalf("updated = %+v, %v", sk, err)
-	}
-	if got := names("coding", 1, review); len(got) != 0 {
-		t.Fatalf("old automations still match: %v", got)
-	}
-
-	// Deleting the lane takes automations bound to it along.
-	sk.Automations = []SkillAutomation{{LaneID: &review, Enabled: true}}
-	s.SaveSkill(ctx, sk)
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM lanes WHERE id = ?`, review); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.Skill(ctx, sk.ID); len(got.Automations) != 0 {
-		t.Fatalf("automations = %+v", got.Automations)
 	}
 
 	if err := s.DeleteSkill(ctx, sk.ID); err != nil {
@@ -200,7 +158,7 @@ func TestSkillModelMigrationKeepsSkills(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	sk, err := s.Skill(ctx, 5)
-	if err != nil || sk.Name != "Mine" || sk.Body != "b" || !sk.Artifact || sk.Model != "" || len(sk.Automations) != 1 || !sk.Automations[0].Enabled {
+	if err != nil || sk.Name != "Mine" || sk.Body != "b" || !sk.Artifact || sk.Model != "" || len(sk.Automations) != 1 {
 		t.Fatalf("skill = %+v, %v", sk, err)
 	}
 	if all, _ := s.Skills(ctx); len(all) != 2 {

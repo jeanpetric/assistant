@@ -31,10 +31,10 @@ type Session struct {
 	Model           string  `json:"model"` // empty: CLI default
 	Workdir         string  `json:"workdir"`
 	Trigger         string  `json:"trigger"`
-	DoneLaneID      *int64  `json:"done_lane_id"` // move the task here when a turn finishes successfully
-	ParentID        *int64  `json:"parent_id"`    // the session this one was handed off from
-	ChildID         *int64  `json:"child_id"`     // the latest session this one was handed off to
-	ReportTo        *int64  `json:"report_to"`    // the session told how each of this one's turns ends
+	DoneLaneID      *int64  `json:"-"`         // from before statuses; kept, unused
+	ParentID        *int64  `json:"parent_id"` // the session this one was handed off from
+	ChildID         *int64  `json:"child_id"`  // the latest session this one was handed off to
+	ReportTo        *int64  `json:"report_to"` // the session told how each of this one's turns ends
 	ClaudeSessionID string  `json:"claude_session_id"`
 	CostUSD         float64 `json:"cost_usd"`
 	Error           string  `json:"error"`
@@ -324,13 +324,6 @@ func agentStatus(xs []agentSession) (AgentStatus, bool) {
 		st.Status, st.Reason = AgentFailed, x.Error
 	}
 	return st, true
-}
-
-// SetSessionDoneLane changes where the session's task moves when a turn
-// finishes; nil keeps the task where it is.
-func (s *Store) SetSessionDoneLane(ctx context.Context, id int64, laneID *int64) error {
-	return affected(s.db.ExecContext(ctx,
-		`UPDATE sessions SET done_lane_id = ?, updated_at = ? WHERE id = ?`, laneID, s.ts(), id))
 }
 
 func (s *Store) SetClaudeSessionID(ctx context.Context, id int64, claudeID string) error {

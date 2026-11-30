@@ -204,32 +204,6 @@ func TestReportCancelledNotInterrupted(t *testing.T) {
 	}
 }
 
-// Skills that follow a turn run first; the report comes once, after the last.
-func TestReportOnceAfterSkills(t *testing.T) {
-	a, r := newApp(t)
-	ctx := context.Background()
-	orch, task := orchestrated(t, a)
-	a.Store.SaveSkill(ctx, store.Skill{Name: "Notes", Body: "Note it.", Automations: []store.SkillAutomation{{Enabled: true}}})
-	r.result = func(req agent.Request) string {
-		if strings.HasPrefix(req.Prompt, "Apply the skill") {
-			return "Notes written."
-		}
-		return "ok"
-	}
-	sub, _ := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "fix it", Title: "Login fix", ReportTo: &orch.ID})
-	a.Wait()
-	reqs := r.requests()
-	// orchestrator, the turn, the skill, the report; the report's own skill turn
-	// in the orchestrator (no report_to) reports nothing.
-	if len(reqs) < 4 || !strings.HasPrefix(reqs[2].Prompt, `Apply the skill "Notes"`) {
-		t.Fatalf("requests = %+v", reqs)
-	}
-	want := fmt.Sprintf("Session #%d \"Login fix\" (task #%d \"Fix login\") finished:\n\nNotes written.", sub.ID, task.ID)
-	if got := reports(r); len(got) != 1 || got[0] != want || reqs[3].Prompt != want {
-		t.Fatalf("reports = %q", got)
-	}
-}
-
 // A queued message runs before the report, which comes after its turn.
 func TestReportAfterQueuedMessage(t *testing.T) {
 	a, r := newApp(t)

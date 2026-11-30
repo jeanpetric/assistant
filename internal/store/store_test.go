@@ -116,49 +116,9 @@ func laneOrder(t *testing.T, s *Store, laneID int64) []string {
 	return out
 }
 
-func TestMoveTask(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	lanes, _ := s.Lanes(ctx)
-	l0, l1 := lanes[0].ID, lanes[1].ID
-	a, _ := s.CreateTask(ctx, Task{Title: "a", LaneID: l0})
-	s.CreateTask(ctx, Task{Title: "b", LaneID: l0})
-	c, _ := s.CreateTask(ctx, Task{Title: "c", LaneID: l0})
-	s.CreateTask(ctx, Task{Title: "x", LaneID: l1})
-
-	if _, err := s.MoveTask(ctx, c.ID, l0, 0); err != nil {
-		t.Fatal(err)
-	}
-	if got := laneOrder(t, s, l0); len(got) != 3 || got[0] != "c" || got[1] != "a" || got[2] != "b" {
-		t.Fatalf("reorder: %v", got)
-	}
-
-	from, err := s.MoveTask(ctx, a.ID, l1, 1)
-	if err != nil || from != l0 {
-		t.Fatalf("from=%d err=%v", from, err)
-	}
-	if got := laneOrder(t, s, l1); len(got) != 2 || got[1] != "a" {
-		t.Fatalf("lane1: %v", got)
-	}
-	if got := laneOrder(t, s, l0); len(got) != 2 || got[0] != "c" || got[1] != "b" {
-		t.Fatalf("lane0: %v", got)
-	}
-
-	// Index out of range appends.
-	s.MoveTask(ctx, c.ID, l1, 99)
-	if got := laneOrder(t, s, l1); got[len(got)-1] != "c" {
-		t.Fatalf("append: %v", got)
-	}
-
-	if _, err := s.MoveTask(ctx, c.ID, 999, 0); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("bad lane: %v", err)
-	}
-	if _, err := s.MoveTask(ctx, 999, l0, 0); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("bad task: %v", err)
-	}
-}
-
-func TestLaneOrderByDue(t *testing.T) {
+// The backlog shows tasks with a due time first, soonest first; a move's
+// index counts in that order.
+func TestBacklogOrderByDue(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	lanes, _ := s.Lanes(ctx)
@@ -173,14 +133,14 @@ func TestLaneOrderByDue(t *testing.T) {
 		t.Fatalf("due first: %v", got)
 	}
 	// A drop index counts in the shown order: b to just after the dated tasks.
-	if _, err := s.MoveTask(ctx, b.ID, l0, 2); err != nil {
+	if err := s.MoveInBacklog(ctx, b.ID, 2); err != nil {
 		t.Fatal(err)
 	}
 	if got := fmt.Sprint(laneOrder(t, s, l0)); got != "[soon late b a]" {
 		t.Fatalf("manual order of the rest: %v", got)
 	}
 	// Dragging a dated task doesn't take it out of due order.
-	s.MoveTask(ctx, soon.ID, l0, 3)
+	s.MoveInBacklog(ctx, soon.ID, 3)
 	if got := fmt.Sprint(laneOrder(t, s, l0)); got != "[soon late b a]" {
 		t.Fatalf("dated task moved: %v", got)
 	}
@@ -429,7 +389,7 @@ func TestDoneLaneMigrationAndLaneDelete(t *testing.T) {
 
 	// Deleting a lane clears it as a done lane instead of deleting what points at it.
 	l, _ := s.CreateLane(ctx, "QA", "")
-	if err := s.SetSessionDoneLane(ctx, 7, &l.ID); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET done_lane_id = ? WHERE id = 7`, l.ID); err != nil {
 		t.Fatal(err)
 	}
 	r, _ := s.SaveRule(ctx, Rule{Name: "to qa", ToLaneID: 1, Prompt: "p", DoneLaneID: &l.ID, Enabled: true})
@@ -1184,95 +1144,6 @@ func TestRuleProjectAndSkillMigrationKeepsRules(t *testing.T) {
 	}
 }
 
-func TestRulesPerProjectAndSkill(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	p, _ := s.CreateProject(ctx, Project{Name: "Backyard"})
-	sk, _ := s.SaveSkill(ctx, Skill{Name: "Review", Body: "b"})
-	any, _ := s.SaveRule(ctx, Rule{Name: "any", ToLaneID: 3, Prompt: "p", Enabled: true})
-	mine, err := s.SaveRule(ctx, Rule{Name: "mine", ProjectID: &p.ID, ToLaneID: 3, SkillID: &sk.ID, Enabled: true})
-	if err != nil || *mine.ProjectID != p.ID || *mine.SkillID != sk.ID {
-		t.Fatalf("rule = %+v, %v", mine, err)
-	}
-	if got, _ := s.MatchingRules(ctx, "task", 1, 2, 3); len(got) != 1 || got[0].ID != any.ID {
-		t.Fatalf("other project matches %+v", got)
-	}
-	if got, _ := s.MatchingRules(ctx, "task", p.ID, 2, 3); len(got) != 1 || got[0].ID != mine.ID {
-		t.Fatalf("own project's rule should override the any-project one: %+v", got)
-	}
-	// Only for the same transition: an any-project rule from a specific lane still fires.
-	two := int64(2)
-	fromTwo, _ := s.SaveRule(ctx, Rule{Name: "from two", FromLaneID: &two, ToLaneID: 3, Prompt: "p", Enabled: true})
-	if got, _ := s.MatchingRules(ctx, "task", p.ID, 2, 3); len(got) != 2 || got[0].ID != mine.ID || got[1].ID != fromTwo.ID {
-		t.Fatalf("own project matches %+v", got)
-	}
-	// A disabled project rule overrides nothing.
-	mine.Enabled = false
-	if _, err := s.SaveRule(ctx, mine); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.MatchingRules(ctx, "task", p.ID, 2, 3); len(got) != 2 || got[0].ID != any.ID {
-		t.Fatalf("disabled project rule matches %+v", got)
-	}
-	if err := s.DeleteRule(ctx, fromTwo.ID); err != nil {
-		t.Fatal(err)
-	}
-
-	// A rule goes with its skill, and with its project.
-	if err := s.DeleteSkill(ctx, sk.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Rule(ctx, mine.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("rule outlived its skill: %v", err)
-	}
-	mine, _ = s.SaveRule(ctx, Rule{Name: "mine", ProjectID: &p.ID, ToLaneID: 3, Prompt: "p", Enabled: true})
-	if err := s.DeleteProject(ctx, p.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Rule(ctx, mine.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("rule outlived its project: %v", err)
-	}
-	if _, err := s.Rule(ctx, any.ID); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRulesPerKind(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	p, _ := s.CreateProject(ctx, Project{Name: "Backyard"})
-	four := int64(4)
-	any, _ := s.SaveRule(ctx, Rule{Name: "any", ToLaneID: 3, Prompt: "p", Enabled: true})
-	coding, err := s.SaveRule(ctx, Rule{Name: "coding", Kind: "coding", ToLaneID: 3, Prompt: "p", DoneLaneID: &four, Enabled: true})
-	if err != nil || coding.Kind != "coding" {
-		t.Fatalf("rule = %+v, %v", coding, err)
-	}
-	if got, _ := s.MatchingRules(ctx, "research", 1, 2, 3); len(got) != 1 || got[0].ID != any.ID {
-		t.Fatalf("research task matches %+v", got)
-	}
-	if got, _ := s.MatchingRules(ctx, "coding", 1, 2, 3); len(got) != 2 || got[0].ID != any.ID || got[1].ID != coding.ID {
-		t.Fatalf("coding task matches %+v", got)
-	}
-	if lane, _ := s.DoneLaneInto(ctx, "research", 1, 3); lane != nil {
-		t.Fatalf("research task's done lane = %v", *lane)
-	}
-	if lane, _ := s.DoneLaneInto(ctx, "coding", 1, 3); lane == nil || *lane != 4 {
-		t.Fatalf("coding task's done lane = %v", lane)
-	}
-	// A project's rule overrides any-project rules only for the tasks it matches.
-	mine, _ := s.SaveRule(ctx, Rule{Name: "mine", ProjectID: &p.ID, Kind: "coding", ToLaneID: 3, Prompt: "p", Enabled: true})
-	if got, _ := s.MatchingRules(ctx, "coding", p.ID, 2, 3); len(got) != 1 || got[0].ID != mine.ID {
-		t.Fatalf("project's coding rule should override: %+v", got)
-	}
-	if got, _ := s.MatchingRules(ctx, "research", p.ID, 2, 3); len(got) != 1 || got[0].ID != any.ID {
-		t.Fatalf("project's coding rule overrode for a research task: %+v", got)
-	}
-	coding.Kind = ""
-	if coding, _ = s.SaveRule(ctx, coding); coding.Kind != "" {
-		t.Fatalf("kind not cleared: %+v", coding)
-	}
-}
-
 func TestRuleKindMigrationKeepsRules(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
@@ -1303,11 +1174,8 @@ func TestRuleKindMigrationKeepsRules(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	r, err := s.Rule(ctx, 7)
-	if err != nil || r.Name != "Code" || r.Kind != "" || *r.FromLaneID != 2 || r.ToLaneID != 3 || r.Prompt != "p" || *r.DoneLaneID != 4 || !r.Enabled {
+	if err != nil || r.Name != "Code" || r.Kind != "" || *r.FromLaneID != 2 || r.ToLaneID != 3 || r.Prompt != "p" || *r.DoneLaneID != 4 {
 		t.Fatalf("rule = %+v, %v", r, err)
-	}
-	if got, _ := s.MatchingRules(ctx, "coding", 1, 2, 3); len(got) != 1 || got[0].ID != 7 {
-		t.Fatalf("migrated rule matches %+v", got)
 	}
 }
 
@@ -1392,11 +1260,11 @@ func TestTurnRuleMigrationMakesMoveRules(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	if r, err := s.Rule(ctx, 1); err != nil || r.Name != "Code" || *r.ProjectID != 1 || *r.FromLaneID != 1 || r.ToLaneID != 2 ||
-		r.Prompt != "p" || r.Mode != "plan" || r.Workdir != "/w" || *r.DoneLaneID != 3 || !r.Enabled {
+		r.Prompt != "p" || r.Mode != "plan" || r.Workdir != "/w" || *r.DoneLaneID != 3 {
 		t.Fatalf("move rule = %+v, %v", r, err)
 	}
 	if r, err := s.Rule(ctx, 2); err != nil || r.FromLaneID != nil || r.ToLaneID != 2 || *r.DoneLaneID != 3 || r.Prompt != "" ||
-		r.SkillID != nil || !r.Enabled {
+		r.SkillID != nil {
 		t.Fatalf("turn rule from a lane = %+v, %v", r, err)
 	}
 	if r, err := s.Rule(ctx, 3); err != nil || r.ToLaneID != 4 || *r.DoneLaneID != 4 || r.Enabled {
@@ -1405,33 +1273,13 @@ func TestTurnRuleMigrationMakesMoveRules(t *testing.T) {
 	if task, err := s.Task(ctx, 1); err != nil || task.LaneID != 2 {
 		t.Fatalf("task = %+v, %v", task, err)
 	}
-	if lane, err := s.TurnLane(ctx, 1); err != nil || lane != nil {
-		t.Fatalf("turn lane = %v, %v", lane, err)
+	var turnLane sql.NullInt64
+	if err := s.db.QueryRow(`SELECT turn_lane_id FROM tasks WHERE id = 1`).Scan(&turnLane); err != nil || turnLane.Valid {
+		t.Fatalf("turn lane = %v, %v", turnLane, err)
 	}
 }
 
-func TestTurnLaneClearedByMove(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	task, _ := s.CreateTask(ctx, Task{Title: "t", LaneID: 1})
-	three := int64(3)
-	if err := s.SetTurnLane(ctx, task.ID, &three); err != nil {
-		t.Fatal(err)
-	}
-	s.MoveTask(ctx, task.ID, 1, 0) // reordering in its lane keeps it
-	if lane, _ := s.TurnLane(ctx, task.ID); lane == nil || *lane != 3 {
-		t.Fatalf("turn lane after reorder = %v", lane)
-	}
-	s.MoveTask(ctx, task.ID, 2, 0)
-	if lane, _ := s.TurnLane(ctx, task.ID); lane != nil {
-		t.Fatalf("turn lane after move = %v", *lane)
-	}
-	if _, err := s.TurnLane(ctx, 999); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing task: %v", err)
-	}
-}
-
-func TestWatchedTasksCountPerProjectAndEndInDone(t *testing.T) {
+func TestWatchedTasksCountPerProjectAndEndWhenDone(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	other, _ := s.CreateProject(ctx, Project{Name: "Other"})
@@ -1466,31 +1314,21 @@ func TestWatchedTasksCountPerProjectAndEndInDone(t *testing.T) {
 	if task, _ := s.Task(ctx, a.ID); !task.Watched {
 		t.Fatal("task not watched")
 	}
-	s.MoveTask(ctx, a.ID, 3, 0) // In progress keeps it
-	s.ArchiveTask(ctx, c.ID)    // archived tasks don't count
+	s.SetTaskStatus(ctx, a.ID, TaskRunning) // running keeps it
+	s.ArchiveTask(ctx, c.ID)                // archived tasks don't count
 	if w := watched(); w[a.ProjectID] != 2 || w[other.ID] != 0 {
 		t.Fatalf("watched after move and archive = %v", w)
 	}
-	s.MoveTask(ctx, a.ID, 5, 0) // Done ends it
+	s.SetTaskStatus(ctx, a.ID, TaskDone) // done ends it
 	if task, _ := s.Task(ctx, a.ID); task.Watched {
-		t.Fatal("task in Done still watched")
+		t.Fatal("done task still watched")
 	}
 	s.SetWatched(ctx, a.ID, true)
-	s.MoveTask(ctx, a.ID, 5, 0) // reordering within Done keeps a watch set there
+	s.SetTaskStatus(ctx, a.ID, TaskDone) // done again changes nothing: a watch set there stays
 	if task, _ := s.Task(ctx, a.ID); !task.Watched {
-		t.Fatal("watch set in Done dropped by a reorder")
+		t.Fatal("watch set on a done task dropped")
 	}
-	// The lane Settings archives from is done too.
-	set, _ := s.Settings(ctx)
-	four := int64(4)
-	set.ArchiveLaneID = &four
-	if err := s.SaveSettings(ctx, set); err != nil {
-		t.Fatal(err)
-	}
-	s.MoveTask(ctx, b.ID, 4, 0)
-	if task, _ := s.Task(ctx, b.ID); task.Watched {
-		t.Fatal("task in the archive lane still watched")
-	}
+	s.SetWatched(ctx, b.ID, false)
 	s.SetWatched(ctx, a.ID, false)
 	if w := watched(); w[a.ProjectID] != 0 {
 		t.Fatalf("watched after unwatch = %v", w)
@@ -1582,15 +1420,15 @@ func TestDoneTasksDropTheirNotifications(t *testing.T) {
 		}
 		return out
 	}
-	s.MoveTask(ctx, a.ID, 2, 0) // not done: kept
+	s.SetTaskStatus(ctx, a.ID, TaskReview) // not done: kept
 	if m := messages(); len(m) != 3 {
-		t.Fatalf("after a move to another lane: %v", m)
+		t.Fatalf("after another status: %v", m)
 	}
-	if _, err := s.MoveTask(ctx, a.ID, 5, 0); err != nil { // Done
+	if _, err := s.SetTaskStatus(ctx, a.ID, TaskDone); err != nil {
 		t.Fatal(err)
 	}
 	if m := messages(); len(m) != 2 || m[0] != "plain" || m[1] != "about b" {
-		t.Fatalf("after a reached Done: %v", m)
+		t.Fatalf("after a became done: %v", m)
 	}
 	// One about a task already done is archived as it is made.
 	s.Notify(ctx, &a.ID, "moved to Done")
@@ -1600,8 +1438,8 @@ func TestDoneTasksDropTheirNotifications(t *testing.T) {
 	if ns, _ := s.Notifications(ctx, true); len(ns) != 2 {
 		t.Fatalf("unread: %+v", ns)
 	}
-	// Back out of Done, it is notified again.
-	s.MoveTask(ctx, a.ID, 1, 0)
+	// Back from done, it is notified again.
+	s.SetTaskStatus(ctx, a.ID, TaskBacklog)
 	s.Notify(ctx, &a.ID, "again")
 	if m := messages(); len(m) != 3 || m[0] != "again" {
 		t.Fatalf("after leaving Done: %v", m)

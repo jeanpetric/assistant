@@ -11,15 +11,16 @@ import (
 // Settings are the app settings edited in the UI.
 type Settings struct {
 	// Tasks done for ArchiveAfterMinutes get archived; a non-positive
-	// duration turns auto-archive off. ArchiveLaneID is no longer used.
-	ArchiveLaneID       *int64 `json:"archive_lane_id"`
+	// duration turns auto-archive off. ArchiveLaneID is from before statuses,
+	// kept, unused.
+	ArchiveLaneID       *int64 `json:"-"`
 	ArchiveAfterMinutes int    `json:"archive_after_minutes"`
 	// Working directories agents can be started in, offered as a dropdown:
 	// this computer's (local_settings, not synced).
 	Workdirs []string `json:"workdirs"`
-	// SessionLaneID is no longer used: a task made for a new agent session
-	// starts its workflow.
-	SessionLaneID *int64 `json:"session_lane_id"`
+	// SessionLaneID is from before statuses, kept, unused: a task made for a
+	// new agent session (⌥P) is ready.
+	SessionLaneID *int64 `json:"-"`
 }
 
 // DefaultSessionPrompt, the first session prompt (see SessionPrompt), tells an agent it runs inside the app, so "add a task"
@@ -53,8 +54,8 @@ func (s *Store) SaveSettings(ctx context.Context, x Settings) error {
 		if err := affected(tx.ExecContext(ctx, `UPDATE local_settings SET workdirs = ? WHERE id = 1`, string(dirs))); err != nil {
 			return err
 		}
-		return affected(tx.ExecContext(ctx, `UPDATE settings SET archive_lane_id = ?, archive_after_minutes = ?, session_lane_id = ? WHERE id = 1`,
-			x.ArchiveLaneID, x.ArchiveAfterMinutes, x.SessionLaneID))
+		// The lanes kept from before statuses stay as they are.
+		return affected(tx.ExecContext(ctx, `UPDATE settings SET archive_after_minutes = ? WHERE id = 1`, x.ArchiveAfterMinutes))
 	})
 }
 

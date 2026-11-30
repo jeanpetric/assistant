@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,7 +90,7 @@ func (c *client) do(method, path string, body any, wantStatus int, out any) {
 type board struct {
 	Projects  []store.Project  `json:"projects"`
 	ProjectID int64            `json:"project_id"`
-	Lanes     []store.Lane     `json:"lanes"`
+	Statuses  []string         `json:"statuses"`
 	Tasks     []store.Task     `json:"tasks"`
 	Fields    []store.FieldDef `json:"fields"`
 }
@@ -100,13 +99,12 @@ func TestBoardFlow(t *testing.T) {
 	c := newClient(t)
 	var b board
 	c.do("GET", "/api/board", nil, 200, &b)
-	if len(b.Lanes) != 5 || len(b.Fields) != 3 {
+	if len(b.Statuses) != 5 || len(b.Fields) != 3 {
 		t.Fatalf("board = %+v", b)
 	}
-	todo, wip := b.Lanes[1].ID, b.Lanes[2].ID
 
 	var task store.Task
-	c.do("POST", "/api/tasks", map[string]any{"title": "Write spec", "lane_id": todo, "kind": "research"}, 201, &task)
+	c.do("POST", "/api/tasks", map[string]any{"title": "Write spec", "lane_id": 2, "kind": "research"}, 201, &task)
 	c.do("POST", "/api/tasks", map[string]any{"title": ""}, 400, nil)
 
 	c.do("PATCH", "/api/tasks/"+itoa(task.ID), map[string]any{"fields": map[string]string{"pull_request": "https://github.com/a/b/pull/9"}}, 200, &task)
@@ -114,11 +112,9 @@ func TestBoardFlow(t *testing.T) {
 		t.Fatalf("patched %+v", task)
 	}
 
-	var rule store.Rule
-	c.do("POST", "/api/rules", map[string]any{"name": "Kickoff", "to_lane_id": wip, "prompt": "Work on {{.Task.Title}}", "enabled": true}, 200, &rule)
-	c.do("POST", "/api/rules", map[string]any{"name": "Bad", "to_lane_id": wip, "prompt": "{{.Broken"}, 400, nil)
-	c.do("POST", "/api/rules", map[string]any{"name": "Bad", "to_lane_id": wip, "prompt": "x", "mode": "yolo"}, 400, nil)
-	c.do("POST", "/api/rules", map[string]any{"name": "Bad", "to_lane_id": wip, "prompt": "x", "kind": "nope"}, 400, nil)
+	// Lanes and rules are gone from the API.
+	c.do("GET", "/api/rules", nil, 404, nil)
+	c.do("POST", "/api/lanes", map[string]any{"name": "x"}, 405, nil)
 
 	// Only the backlog has a manual order; a move starts nothing.
 	var other store.Task
@@ -126,12 +122,12 @@ func TestBoardFlow(t *testing.T) {
 	var moved struct {
 		Started []store.Session `json:"started"`
 	}
-	c.do("POST", "/api/tasks/"+itoa(other.ID)+"/move", map[string]any{"lane_id": wip, "index": 0}, 200, &moved)
+	c.do("POST", "/api/tasks/"+itoa(other.ID)+"/move", map[string]any{"lane_id": 3, "index": 0}, 200, &moved)
 	if len(moved.Started) != 0 {
 		t.Fatalf("moved = %+v", moved)
 	}
 	c.do("GET", "/api/board", nil, 200, &b)
-	if len(b.Tasks) != 2 || b.Tasks[0].ID != other.ID || b.Tasks[0].LaneID != b.Lanes[0].ID {
+	if len(b.Tasks) != 2 || b.Tasks[0].ID != other.ID || b.Tasks[0].Status != store.TaskBacklog {
 		t.Fatalf("backlog = %+v", b.Tasks)
 	}
 	c.do("DELETE", "/api/tasks/"+itoa(other.ID), nil, 204, nil)
@@ -213,16 +209,11 @@ func TestBoardFlow(t *testing.T) {
 	c.do("GET", "/api/tasks/"+itoa(task.ID), nil, 404, nil)
 }
 
-func TestLanesFieldsAndSchedules(t *testing.T) {
+func TestFieldsAndSchedules(t *testing.T) {
 	c := newClient(t)
-	var lane store.Lane
-	c.do("POST", "/api/lanes", map[string]any{"name": "Blocked"}, 201, &lane)
-	c.do("POST", "/api/lanes", map[string]any{"name": " "}, 400, nil)
-	c.do("PATCH", "/api/lanes/"+itoa(lane.ID), map[string]any{"name": "Waiting", "color": "#f00"}, 204, nil)
-
 	var task store.Task
-	c.do("POST", "/api/tasks", map[string]any{"title": "x", "lane_id": lane.ID}, 201, &task)
-	if task.LaneID == lane.ID || task.Status != store.TaskBacklog {
+	c.do("POST", "/api/tasks", map[string]any{"title": "x", "lane_id": 3}, 201, &task)
+	if task.Status != store.TaskBacklog {
 		t.Fatalf("lane_id should be ignored: %+v", task)
 	}
 
@@ -579,84 +570,47 @@ func TestSessionCreatesTask(t *testing.T) {
 	}
 }
 
-func TestDoneLane(t *testing.T) {
+// Done lanes are gone: one a session or schedule is given is ignored, and
+// sessions can't be patched.
+func TestDoneLaneIgnored(t *testing.T) {
 	c := newClient(t)
-	var b board
-	c.do("GET", "/api/board", nil, 200, &b)
-	lane := map[string]int64{}
-	for _, l := range b.Lanes {
-		lane[l.Name] = l.ID
-	}
 	var task store.Task
-	c.do("POST", "/api/tasks", map[string]any{"title": "T", "lane_id": lane["In progress"]}, 201, &task)
+	c.do("POST", "/api/tasks", map[string]any{"title": "T"}, 201, &task)
 	path := "/api/tasks/" + itoa(task.ID)
-
-	// A session's done lane is ignored: the task stays in the backlog.
 	var sess store.Session
 	c.do("POST", path+"/sessions", map[string]any{"prompt": "p", "done_lane_id": 999}, 201, &sess)
 	c.app.Wait()
-	got, _ := c.app.Store.Task(context.Background(), task.ID)
-	if got.LaneID != task.LaneID || got.Status != store.TaskBacklog || sess.DoneLaneID != nil {
-		t.Fatalf("task %+v, session %+v", got, sess)
+	if got, _ := c.app.Store.Task(context.Background(), task.ID); got.Status != store.TaskBacklog {
+		t.Fatalf("task = %+v", got)
 	}
-
-	var upd store.Session
-	c.do("PATCH", "/api/sessions/"+itoa(sess.ID), map[string]any{"done_lane_id": nil}, 200, &upd)
-	if upd.DoneLaneID != nil {
-		t.Fatalf("done lane not cleared: %+v", upd)
+	if x, _ := c.app.Store.Session(context.Background(), sess.ID); x.DoneLaneID != nil {
+		t.Fatalf("session = %+v", x)
 	}
-	c.do("PATCH", "/api/sessions/"+itoa(sess.ID), map[string]any{"done_lane_id": lane["Done"]}, 200, &upd)
-	if upd.DoneLaneID == nil || *upd.DoneLaneID != lane["Done"] {
-		t.Fatalf("done lane not set: %+v", upd)
-	}
-	c.do("PATCH", "/api/sessions/"+itoa(sess.ID), map[string]any{"done_lane_id": 999}, 400, nil)
-	c.do("PATCH", "/api/sessions/999", map[string]any{"done_lane_id": nil}, 404, nil)
-
-	// Sessions from before every session had a task.
-	standalone, err := c.app.StartSession(context.Background(), app.StartOpts{Prompt: "p"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.app.Wait()
-	c.do("PATCH", "/api/sessions/"+itoa(standalone.ID), map[string]any{"done_lane_id": lane["Review"]}, 400, nil)
-
-	var rule store.Rule
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": lane["Todo"], "prompt": "p", "done_lane_id": lane["Review"]}, 200, &rule)
-	if rule.DoneLaneID == nil || *rule.DoneLaneID != lane["Review"] {
-		t.Fatalf("rule = %+v", rule)
-	}
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": lane["Todo"], "prompt": "p", "done_lane_id": 999}, 400, nil)
-
+	c.do("PATCH", "/api/sessions/"+itoa(sess.ID), map[string]any{"done_lane_id": nil}, 405, nil)
 	var sched store.Schedule
-	c.do("POST", path+"/schedules", map[string]any{"cron": "@daily", "action": "agent", "prompt": "p", "done_lane_id": lane["Review"]}, 200, &sched)
-	if sched.DoneLaneID == nil || *sched.DoneLaneID != lane["Review"] {
-		t.Fatalf("schedule = %+v", sched)
+	c.do("POST", path+"/schedules", map[string]any{"cron": "@daily", "action": "agent", "prompt": "p", "done_lane_id": 4}, 200, &sched)
+	if x, _ := c.app.Store.Schedule(context.Background(), sched.ID); x.DoneLaneID != nil {
+		t.Fatalf("schedule = %+v", x)
 	}
-	c.do("POST", path+"/schedules", map[string]any{"cron": "@daily", "action": "agent", "prompt": "p", "done_lane_id": 999}, 400, nil)
 }
 
 func TestArchive(t *testing.T) {
 	c := newClient(t)
 	var b board
 	c.do("GET", "/api/board", nil, 200, &b)
-	lane := map[string]int64{}
-	for _, l := range b.Lanes {
-		lane[l.Name] = l.ID
-	}
 
 	var set store.Settings
 	c.do("GET", "/api/settings", nil, 200, &set)
-	if set.ArchiveLaneID == nil || *set.ArchiveLaneID != lane["Done"] || set.ArchiveAfterMinutes != 7*24*60 {
+	if set.ArchiveAfterMinutes != 7*24*60 {
 		t.Fatalf("default settings = %+v", set)
 	}
-	c.do("PUT", "/api/settings", map[string]any{"archive_lane_id": lane["Review"], "archive_after_minutes": 30}, 200, &set)
+	c.do("PUT", "/api/settings", map[string]any{"archive_after_minutes": 30}, 200, &set)
 	c.do("GET", "/api/settings", nil, 200, &set)
-	if *set.ArchiveLaneID != lane["Review"] || set.ArchiveAfterMinutes != 30 {
+	if set.ArchiveAfterMinutes != 30 {
 		t.Fatalf("saved settings = %+v", set)
 	}
-	c.do("PUT", "/api/settings", map[string]any{"archive_lane_id": 999, "archive_after_minutes": 30}, 400, nil)
-	c.do("PUT", "/api/settings", map[string]any{"archive_lane_id": nil, "archive_after_minutes": -1}, 400, nil)
-	c.do("PUT", "/api/settings", map[string]any{"archive_lane_id": nil, "archive_after_minutes": 0}, 200, nil)
+	c.do("PUT", "/api/settings", map[string]any{"archive_after_minutes": -1}, 400, nil)
+	c.do("PUT", "/api/settings", map[string]any{"archive_after_minutes": 0}, 200, nil)
 
 	// Workdirs are resolved, deduplicated and kept when a save leaves them out.
 	a, b2 := t.TempDir(), t.TempDir()
@@ -672,22 +626,6 @@ func TestArchive(t *testing.T) {
 		t.Fatalf("after save without workdirs = %+v", set)
 	}
 
-	// New sessions' tasks start In progress; a save leaving the lane out keeps it, null means the first lane.
-	if set.SessionLaneID == nil || *set.SessionLaneID != lane["In progress"] {
-		t.Fatalf("default session lane = %v", set.SessionLaneID)
-	}
-	c.do("PUT", "/api/settings", map[string]any{"archive_after_minutes": 5, "session_lane_id": lane["Review"]}, 200, nil)
-	c.do("PUT", "/api/settings", map[string]any{"archive_after_minutes": 5}, 200, nil)
-	c.do("PUT", "/api/settings", map[string]any{"archive_after_minutes": 5, "session_lane_id": 999}, 400, nil)
-	c.do("PUT", "/api/settings", map[string]any{"archive_after_minutes": 5, "session_lane_id": "x"}, 400, nil)
-	c.do("GET", "/api/settings", nil, 200, &set)
-	if set.SessionLaneID == nil || *set.SessionLaneID != lane["Review"] {
-		t.Fatalf("kept session lane = %v", set.SessionLaneID)
-	}
-	c.do("PUT", "/api/settings", map[string]any{"archive_after_minutes": 5, "session_lane_id": nil}, 200, &set)
-	if set.SessionLaneID != nil {
-		t.Fatalf("cleared session lane = %v", *set.SessionLaneID)
-	}
 	c.do("PUT", "/api/settings", map[string]any{"archive_after_minutes": 0, "workdirs": []string{}}, 200, &set)
 	if set.Workdirs == nil || len(set.Workdirs) != 0 {
 		t.Fatalf("cleared workdirs = %v", set.Workdirs)
@@ -941,29 +879,29 @@ func TestSkills(t *testing.T) {
 	c.do("POST", "/api/skills", map[string]any{"name": "research SUMMARY", "body": "x"}, 400, nil)
 	c.do("POST", "/api/skills", map[string]any{"name": "x", "body": "x", "model": "--dangerous"}, 400, nil)
 	c.do("POST", "/api/skills", map[string]any{"name": "x", "body": "x", "model": "fa ble"}, 400, nil)
-	c.do("POST", "/api/skills", map[string]any{"name": "x", "body": "x", "automations": []map[string]any{{"kind": "weird"}}}, 400, nil)
-	c.do("POST", "/api/skills", map[string]any{"name": "x", "body": "x", "automations": []map[string]any{{"lane_id": 999}}}, 400, nil)
-	c.do("POST", "/api/skills", map[string]any{"name": "x", "body": "x", "automations": []map[string]any{{"project_id": 999}}}, 400, nil)
 
 	var sk store.Skill
-	c.do("POST", "/api/skills", map[string]any{"name": "Digest", "body": "Digest {{.Task.Title}}", "artifact": true, "model": " fable ",
-		"automations": []map[string]any{{"kind": "research", "project_id": b.ProjectID, "enabled": true}}}, 200, &sk)
-	if sk.ID == 0 || len(sk.Automations) != 1 || *sk.Automations[0].ProjectID != b.ProjectID || sk.Model != "fable" {
+	c.do("POST", "/api/skills", map[string]any{"name": "Digest", "body": "Digest {{.Task.Title}}", "artifact": true, "model": " fable "}, 200, &sk)
+	if sk.ID == 0 || sk.Model != "fable" {
 		t.Fatalf("created = %+v", sk)
 	}
 	// A patch keeps what it leaves out.
 	c.do("PATCH", "/api/skills/"+itoa(sk.ID), map[string]any{"description": "short"}, 200, &sk)
-	if sk.Description != "short" || sk.Body != "Digest {{.Task.Title}}" || len(sk.Automations) != 1 || !sk.Artifact || sk.Model != "fable" {
+	if sk.Description != "short" || sk.Body != "Digest {{.Task.Title}}" || !sk.Artifact || sk.Model != "fable" {
 		t.Fatalf("patched = %+v", sk)
 	}
 
-	// The automation runs the skill after a research task's turn; its reply becomes an artifact.
+	// By hand, its reply becomes an artifact.
 	var task store.Task
 	c.do("POST", "/api/tasks", map[string]any{"title": "Dig", "kind": "research"}, 201, &task)
 	var sess store.Session
 	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/sessions", map[string]any{"prompt": "dig"}, 201, &sess)
 	c.app.Wait()
 	var arts []store.Artifact
+	c.do("POST", "/api/sessions/"+itoa(sess.ID)+"/skill", map[string]any{"skill_id": 999}, 400, nil)
+	c.do("POST", "/api/sessions/999/skill", map[string]any{"skill_id": sk.ID}, 404, nil)
+	c.do("POST", "/api/sessions/"+itoa(sess.ID)+"/skill", map[string]any{"skill_id": sk.ID}, 202, nil)
+	c.app.Wait()
 	c.do("GET", "/api/tasks/"+itoa(task.ID)+"/artifacts", nil, 200, &arts)
 	if len(arts) != 1 || arts[0].Skill != "Digest" {
 		t.Fatalf("artifacts = %+v", arts)
@@ -974,20 +912,6 @@ func TestSkills(t *testing.T) {
 	c.do("GET", "/api/tasks/"+itoa(task.ID), nil, 200, &detail)
 	if len(detail.Artifacts) != 1 {
 		t.Fatalf("task detail = %+v", detail)
-	}
-
-	// By hand; [] clears the automations.
-	c.do("PATCH", "/api/skills/"+itoa(sk.ID), map[string]any{"automations": []any{}}, 200, &sk)
-	if len(sk.Automations) != 0 {
-		t.Fatalf("automations = %+v", sk.Automations)
-	}
-	c.do("POST", "/api/sessions/"+itoa(sess.ID)+"/skill", map[string]any{"skill_id": 999}, 400, nil)
-	c.do("POST", "/api/sessions/999/skill", map[string]any{"skill_id": sk.ID}, 404, nil)
-	c.do("POST", "/api/sessions/"+itoa(sess.ID)+"/skill", map[string]any{"skill_id": sk.ID}, 202, nil)
-	c.app.Wait()
-	c.do("GET", "/api/tasks/"+itoa(task.ID)+"/artifacts", nil, 200, &arts)
-	if len(arts) != 2 {
-		t.Fatalf("artifacts = %+v", arts)
 	}
 
 	c.do("DELETE", "/api/artifacts/"+itoa(arts[0].ID), nil, 204, nil)
@@ -1050,12 +974,8 @@ func TestAgentStatusOnBoardAndTask(t *testing.T) {
 	c := newClient(t)
 	var b board
 	c.do("GET", "/api/board", nil, 200, &b)
-	lane := map[string]int64{}
-	for _, l := range b.Lanes {
-		lane[l.Name] = l.ID
-	}
 	var task store.Task
-	c.do("POST", "/api/tasks", map[string]any{"title": "T", "lane_id": lane["In progress"]}, 201, &task)
+	c.do("POST", "/api/tasks", map[string]any{"title": "T"}, 201, &task)
 	path := "/api/tasks/" + itoa(task.ID)
 	status := func() *store.AgentStatus {
 		t.Helper()
@@ -1117,38 +1037,6 @@ func TestAgentStatusOnBoardAndTask(t *testing.T) {
 	if st := status(); st == nil || st.Status != store.AgentNeedsYou || st.Reason != "asked a question" {
 		t.Fatalf("after asking: %+v", st)
 	}
-}
-
-func TestRuleProjectAndSkill(t *testing.T) {
-	c := newClient(t)
-	var sk store.Skill
-	c.do("POST", "/api/skills", map[string]any{"name": "Self-review", "body": "b"}, 200, &sk)
-	var rule store.Rule
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "project_id": 1, "to_lane_id": 1, "skill_id": sk.ID, "enabled": true}, 200, &rule)
-	if rule.ProjectID == nil || *rule.ProjectID != 1 || rule.SkillID == nil || *rule.SkillID != sk.ID || rule.Prompt != "" {
-		t.Fatalf("rule = %+v", rule)
-	}
-	c.do("PUT", "/api/rules/"+itoa(rule.ID), map[string]any{"name": "r", "project_id": 0, "to_lane_id": 1, "prompt": "p"}, 200, &rule)
-	if rule.ProjectID != nil || rule.SkillID != nil {
-		t.Fatalf("any project, prompt: %+v", rule)
-	}
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": 1}, 400, nil)
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": 1, "prompt": "p", "skill_id": sk.ID}, 400, nil)
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": 1, "skill_id": 999}, 400, nil)
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": 1, "prompt": "p", "project_id": 999}, 400, nil)
-	// Neither prompt nor skill: the rule moves the task to its done lane after an agent turn.
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": 1, "done_lane_id": 2, "mode": "plan", "workdir": "/w"}, 200, &rule)
-	if rule.Prompt != "" || rule.SkillID != nil || *rule.DoneLaneID != 2 || rule.Mode != "" || rule.Workdir != "" {
-		t.Fatalf("move rule = %+v", rule)
-	}
-	var e struct{ Error string }
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "to_lane_id": 1, "done_lane_id": 1}, 400, &e)
-	if !strings.Contains(e.Error, "other than to_lane_id") || strings.Contains(e.Error, "prompt") {
-		t.Fatalf("same lane error = %q", e.Error)
-	}
-	// What the dialog sends for a move rule: the hidden prompt, mode and directory go empty.
-	c.do("POST", "/api/rules", map[string]any{"name": "r", "project_id": nil, "from_lane_id": nil, "to_lane_id": 1,
-		"prompt": "", "skill_id": nil, "mode": "", "workdir": "", "done_lane_id": 2, "enabled": true}, 200, &rule)
 }
 
 func TestSessionAgent(t *testing.T) {
@@ -1300,79 +1188,5 @@ func TestWatchedTasksAgentStatus(t *testing.T) {
 	want := map[int64]string{a.ID: store.AgentRunning, b.ID: store.AgentNeedsYou}
 	if len(got) != 3 || len(status) != 2 || status[a.ID] != want[a.ID] || status[b.ID] != want[b.ID] {
 		t.Fatalf("watched = %+v", got)
-	}
-}
-
-// A project's board leaves out the lanes it hides, except one its tasks are
-// in; other projects still show them, and all_lanes has every lane.
-func TestProjectHiddenLanes(t *testing.T) {
-	c := newClient(t)
-	var b struct {
-		board
-		AllLanes []store.Lane `json:"all_lanes"`
-	}
-	c.do("GET", "/api/board", nil, 200, &b)
-	a := b.ProjectID
-	var spec store.Lane
-	c.do("POST", "/api/lanes", map[string]any{"name": "Spec review"}, 201, &spec)
-	var other store.Project
-	c.do("POST", "/api/projects", map[string]any{"name": "B"}, 201, &other)
-	c.do("PATCH", "/api/projects/"+itoa(a), map[string]any{"name": "A", "hidden_lanes": []int64{spec.ID}}, 204, nil)
-	// Left out, the hidden lanes stay.
-	c.do("PATCH", "/api/projects/"+itoa(a), map[string]any{"name": "A"}, 204, nil)
-
-	has := func(lanes []store.Lane, id int64) bool {
-		return slices.ContainsFunc(lanes, func(l store.Lane) bool { return l.ID == id })
-	}
-	c.do("GET", "/api/board?project_id="+itoa(a), nil, 200, &b)
-	if has(b.Lanes, spec.ID) || len(b.Lanes) != 5 || !has(b.AllLanes, spec.ID) || len(b.AllLanes) != 6 {
-		t.Fatalf("board A lanes %+v, all %+v", b.Lanes, b.AllLanes)
-	}
-	if !slices.Equal(b.Projects[0].HiddenLanes, []int64{spec.ID}) || len(b.Projects[1].HiddenLanes) != 0 {
-		t.Fatalf("projects = %+v", b.Projects)
-	}
-	c.do("GET", "/api/board?project_id="+itoa(other.ID), nil, 200, &b)
-	if !has(b.Lanes, spec.ID) {
-		t.Fatalf("board B lanes %+v", b.Lanes)
-	}
-
-	c.do("PATCH", "/api/projects/"+itoa(a), map[string]any{"name": "A", "hidden_lanes": []int64{999}}, 400, nil)
-	all := []int64{}
-	for _, l := range b.AllLanes {
-		all = append(all, l.ID)
-	}
-	c.do("PATCH", "/api/projects/"+itoa(a), map[string]any{"name": "A", "hidden_lanes": all}, 400, nil)
-	c.do("PATCH", "/api/projects/"+itoa(a), map[string]any{"name": "A", "hidden_lanes": []int64{}}, 204, nil)
-	c.do("GET", "/api/board?project_id="+itoa(a), nil, 200, &b)
-	if !has(b.Lanes, spec.ID) {
-		t.Fatalf("shown again: %+v", b.Lanes)
-	}
-}
-
-func TestShownLanes(t *testing.T) {
-	lanes := []store.Lane{{ID: 1}, {ID: 2}, {ID: 3}}
-	ids := func(ls []store.Lane) []int64 {
-		out := []int64{}
-		for _, l := range ls {
-			out = append(out, l.ID)
-		}
-		return out
-	}
-	for _, tc := range []struct {
-		hidden, taskLanes, want []int64
-	}{
-		{nil, nil, []int64{1, 2, 3}},
-		{[]int64{2}, nil, []int64{1, 3}},
-		{[]int64{2}, []int64{2}, []int64{1, 2, 3}},
-		{[]int64{1, 2, 3}, nil, []int64{1, 2, 3}}, // nothing left: every lane
-		{[]int64{1, 2, 3}, []int64{3}, []int64{3}},
-	} {
-		var tasks []store.Task
-		for _, l := range tc.taskLanes {
-			tasks = append(tasks, store.Task{LaneID: l})
-		}
-		if got := ids(shownLanes(lanes, tc.hidden, tasks)); !slices.Equal(got, tc.want) {
-			t.Errorf("hidden %v, tasks in %v: %v, want %v", tc.hidden, tc.taskLanes, got, tc.want)
-		}
 	}
 }

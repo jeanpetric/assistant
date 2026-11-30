@@ -107,7 +107,6 @@ func prop(typ, desc string) map[string]any { return map[string]any{"type": typ, 
 
 var (
 	pTaskID    = prop("integer", "Task id")
-	pLaneID    = prop("integer", "Lane id (see get_board)")
 	pProjectID = prop("integer", "Project id (see get_board); every project has its own tasks")
 	pFields    = map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Custom fields by key, e.g. {\"pull_request\": \"https://…\"}; see get_board for the keys. An empty value removes a field. Empty productive, pull_request and slack fields fill themselves from such a link in the description, and pull_request from a PR an agent opens (gh pr create)."}
 	pDueAt     = prop("string", "Due time, RFC 3339 (e.g. 2026-10-21T09:00:00+02:00); a notification fires when it's reached")
@@ -115,16 +114,8 @@ var (
 	pWorkdir   = prop("string", "Absolute working directory for agent sessions on this computer")
 	pReportTo  = prop("integer", "Session id told how each of this session's turns ends: its final reply, its error, the question it asked on its task's thread, "+
 		"or that it was cancelled, as that session's next message (queued while it works). Use it to hear back from sessions you start")
-	pProjectWorkdir   = prop("string", "Default working directory on this computer for agent sessions on the project's tasks; empty means the app default")
-	pSkillAutomations = map[string]any{"type": "array", "description": "When the skill runs by itself: after an agent turn on a task finishes successfully, in that session, " +
-		"if the task matches one of these. Left out keeps the saved list; [] means only by hand (run_skill).",
-		"items": schema(nil, map[string]any{
-			"kind":       prop("string", "Task kind (one of kinds in get_board or list_kinds); empty matches any"),
-			"project_id": prop("integer", "Only tasks of this project; left out matches any"),
-			"lane_id":    prop("integer", "Only tasks in this lane when the turn ends; left out matches any"),
-			"enabled":    prop("boolean", "Off keeps the automation without running it"),
-		})}
-	pSkillBody = prop("string", "Instructions for the agent (Markdown), e.g. how a summary should look and where to write it. "+
+	pProjectWorkdir = prop("string", "Default working directory on this computer for agent sessions on the project's tasks; empty means the app default")
+	pSkillBody      = prop("string", "Instructions for the agent (Markdown), e.g. how a summary should look and where to write it. "+
 		"A prompt template: {{.Task.Title}}, {{.Task.ID}}, {{.Fields.pull_request}}, {{.Context}}")
 	pSessionPrompt  = prop("string", "Go template, e.g. Project {{.Project.Name}}; fields: "+sessionPromptFields)
 	pAllProjects    = prop("boolean", "Applies to every project (default true); false: only to project_ids")
@@ -135,7 +126,7 @@ var (
 		"Use search_memories to find the memories on the task's topic."}
 	pMemoryID          = prop("integer", "Memory id (see list_memories)")
 	pMemoryDescription = prop("string", "What the memory is about; it tells agents what belongs in it")
-	pContextFrom       = map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Ids of earlier tasks this task builds on, e.g. the research it follows from. Summaries of their agent sessions (or the final replies, where a session has no up-to-date summary) go into the context of this task's agents (include_context, rules and schedules using {{.Context}}). Empty: the task starts from scratch."}
+	pContextFrom       = map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Ids of earlier tasks this task builds on, e.g. the research it follows from. Summaries of their agent sessions (or the final replies, where a session has no up-to-date summary) go into the context of this task's agents (include_context, workflows and schedules using {{.Context}}). Empty: the task starts from scratch."}
 )
 
 func (s *Server) mcpTools() []mcpTool {
@@ -172,7 +163,7 @@ func (s *Server) mcpTools() []mcpTool {
 			Name: "get_board",
 			Description: "The task list of one project (the first if project_id is left out): every project, the project's tasks that are not archived, in the order of statuses (the groups the list shows: needs_you, review, running, backlog in its manual order, done), " +
 				"custom field definitions, the task kinds, how many agent sessions run per task, per task id agent_status: what its agents are up to (" + agentStatusDoc + "), and workflows: per task in a workflow its phase. " +
-				taskStatusDoc + " (lanes and all_lanes are the old board's, no longer used.) Start here to find project and task ids.",
+				taskStatusDoc + " Start here to find project and task ids.",
 			InputSchema: schema(nil, map[string]any{"project_id": pProjectID}),
 			call:        list("/api/board", "project_id"),
 			post:        boardSummary,
@@ -257,17 +248,16 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name:        "create_project",
-			Description: "Add a project: a separate board on the shared lanes.",
+			Description: "Add a project: a separate list of tasks.",
 			InputSchema: schema([]string{"name"}, map[string]any{"name": prop("string", "Project name"), "color": prop("string", "CSS colour, e.g. #3b82f6"),
 				"workdir": pProjectWorkdir}),
 			call: fixed("POST", "/api/projects", true),
 		},
 		{
 			Name:        "update_project",
-			Description: "Rename or recolour a project, or change its default workdir or hidden lanes (left out keeps them).",
+			Description: "Rename or recolour a project, or change its default workdir (left out keeps it).",
 			InputSchema: schema([]string{"project_id", "name"}, map[string]any{"project_id": pProjectID, "name": prop("string", "Project name"), "color": prop("string", "CSS colour"),
-				"workdir": pProjectWorkdir, "hidden_lanes": map[string]any{"type": "array", "items": map[string]any{"type": "integer"},
-					"description": "Ids of the lanes the project's board leaves out (replaces the list; empty shows every lane). A hidden lane still shows while tasks of the project are in it, and rules can still move tasks into it. At least one lane must stay shown."}}),
+				"workdir": pProjectWorkdir}),
 			call: byID("PATCH", "/api/projects/%d", "project_id", true),
 		},
 		{
@@ -275,24 +265,6 @@ func (s *Server) mcpTools() []mcpTool {
 			Description: "Delete a project; it must have no tasks.",
 			InputSchema: schema([]string{"project_id"}, map[string]any{"project_id": pProjectID}),
 			call:        byID("DELETE", "/api/projects/%d", "project_id", false),
-		},
-		{
-			Name:        "create_lane",
-			Description: "Add a lane at the right end of the board; lanes are shared by all projects.",
-			InputSchema: schema([]string{"name"}, map[string]any{"name": prop("string", "Lane name"), "color": prop("string", "CSS colour, e.g. #3b82f6")}),
-			call:        fixed("POST", "/api/lanes", true),
-		},
-		{
-			Name:        "update_lane",
-			Description: "Rename or recolour a lane.",
-			InputSchema: schema([]string{"lane_id", "name"}, map[string]any{"lane_id": pLaneID, "name": prop("string", "Lane name"), "color": prop("string", "CSS colour")}),
-			call:        byID("PATCH", "/api/lanes/%d", "lane_id", true),
-		},
-		{
-			Name:        "delete_lane",
-			Description: "Delete a lane; it must have no tasks on the board.",
-			InputSchema: schema([]string{"lane_id"}, map[string]any{"lane_id": pLaneID}),
-			call:        byID("DELETE", "/api/lanes/%d", "lane_id", false),
 		},
 		{
 			Name: "sync_status",
@@ -321,8 +293,8 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name: "list_skills",
-			Description: "The user's skills: instructions an agent applies to the work of its session, by hand (run_skill) or automatically " +
-				"after a successful agent turn on a matching task. A skill with artifact on keeps the agent's reply on the task (see get_task).",
+			Description: "The user's skills: instructions an agent applies, as a step of a workflow (see list_workflows) or by hand (run_skill, start_session with skill_id). " +
+				"A skill with artifact on keeps the agent's reply on the task (see get_task).",
 			InputSchema: schema(nil, map[string]any{}),
 			call:        fixed("GET", "/api/skills", false),
 		},
@@ -331,26 +303,24 @@ func (s *Server) mcpTools() []mcpTool {
 			Description: "Add a skill.",
 			InputSchema: schema([]string{"name", "body"}, map[string]any{
 				"name": prop("string", "Unique name"), "description": prop("string", "What it is for"), "body": pSkillBody,
-				"artifact":    prop("boolean", "Keep the agent's reply as an artifact on the task"),
-				"model":       pSkillModel,
-				"automations": pSkillAutomations,
+				"artifact": prop("boolean", "Keep the agent's reply as an artifact on the task"),
+				"model":    pSkillModel,
 			}),
 			call: fixed("POST", "/api/skills", true),
 		},
 		{
 			Name:        "update_skill",
-			Description: "Change a skill; only the given keys change (automations, if given, replace the list).",
+			Description: "Change a skill; only the given keys change.",
 			InputSchema: schema([]string{"skill_id"}, map[string]any{
 				"skill_id": prop("integer", "Skill id"), "name": prop("string", "Unique name"), "description": prop("string", "What it is for"),
 				"body": pSkillBody, "artifact": prop("boolean", "Keep the agent's reply as an artifact on the task"), "model": pSkillModel,
-				"automations": pSkillAutomations,
 			}),
 			call: byID("PATCH", "/api/skills/%d", "skill_id", true),
 		},
 		{
 			Name: "list_kinds",
-			Description: "The task kinds, in order: each with built_in (task and reminder can't be deleted) and how many tasks (archived ones included), " +
-				"transition rules and skill automations have it. Rules and skill automations can be for one kind.",
+			Description: "The task kinds, in order: each with built_in (task and reminder can't be deleted) and how many tasks (archived ones included) " +
+				"have it (rules and automations: switched-off ones from before workflows). Each kind has a workflow (see list_workflows).",
 			InputSchema: schema(nil, map[string]any{}),
 			call:        fixed("GET", "/api/kinds", false),
 		},
@@ -362,7 +332,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name: "delete_kind",
-			Description: "Delete a task kind; its tasks become kind task. Refused for task and reminder, and while transition rules or skill automations have it. " +
+			Description: "Delete a task kind; its tasks become kind task, its workflow goes. Refused for task and reminder, and while switched-off rules or automations from before workflows have it. " +
 				"Returns the list.",
 			InputSchema: schema([]string{"name"}, map[string]any{"name": prop("string", "The kind")}),
 			call: func(a mcpArgs) (string, string, any, error) {
@@ -406,7 +376,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name:        "delete_skill",
-			Description: "Delete a skill and its automations; artifacts it made stay.",
+			Description: "Delete a skill; artifacts it made stay.",
 			InputSchema: schema([]string{"skill_id"}, map[string]any{"skill_id": prop("integer", "Skill id")}),
 			call:        byID("DELETE", "/api/skills/%d", "skill_id", false),
 		},
