@@ -31,6 +31,10 @@ func Open(path string) (*Store, error) {
 	// Never run a query while iterating rows of another one.
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, now: time.Now}
+	if err := s.backupBeforeMigrating(context.Background(), path); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("backup before migrating: %w", err)
+	}
 	if err := s.migrate(context.Background()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)

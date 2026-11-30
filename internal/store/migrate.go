@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"strings"
 )
 
@@ -785,6 +786,44 @@ CREATE INDEX workflow_steps_run ON workflow_steps(run_id, phase, id);
 CREATE INDEX workflow_steps_session ON workflow_steps(session_id);
 CREATE INDEX workflow_steps_fixer ON workflow_steps(fixer_session_id);
 `,
+	// A task's status replaces its lane: backlog, running, needs_you, review
+	// or done. It starts from the lane by name (the archive lane is done,
+	// unknown lanes backlog), archived tasks included; a task in a workflow
+	// follows its run; one "In progress" that nothing runs on any more is
+	// for review. Lanes stay, unused; nothing is dropped.
+	`
+ALTER TABLE tasks ADD COLUMN status TEXT NOT NULL DEFAULT 'backlog';
+UPDATE tasks SET status = CASE
+	WHEN lane_id = (SELECT archive_lane_id FROM settings WHERE id = 1) THEN 'done'
+	ELSE COALESCE((SELECT CASE lower(trim(name)) WHEN 'in progress' THEN 'running' WHEN 'review' THEN 'review' WHEN 'done' THEN 'done'
+		ELSE 'backlog' END FROM lanes WHERE lanes.id = tasks.lane_id), 'backlog')
+	END;
+UPDATE tasks SET status = (SELECT CASE r.status WHEN 'needs_you' THEN 'needs_you' ELSE 'running' END FROM workflow_runs r
+		WHERE r.task_id = tasks.id AND r.status IN ('running', 'needs_you') ORDER BY r.id DESC LIMIT 1)
+	WHERE EXISTS (SELECT 1 FROM workflow_runs r WHERE r.task_id = tasks.id AND r.status IN ('running', 'needs_you'));
+UPDATE tasks SET status = 'review' WHERE status = 'running'
+	AND NOT EXISTS (SELECT 1 FROM workflow_runs r WHERE r.task_id = tasks.id AND r.status IN ('running', 'needs_you'))
+	AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.task_id = tasks.id AND s.status = 'running');
+CREATE INDEX tasks_status ON tasks(project_id, status, position);
+`,
+}
+
+// backupBeforeMigrating copies a database that has migrations to apply
+// into backups/ next to it first (see BackupBeside); a new one has nothing
+// to keep.
+func (s *Store) backupBeforeMigrating(ctx context.Context, path string) error {
+	var version int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version == 0 || version >= len(migrations) {
+		return nil
+	}
+	backup, err := s.BackupBeside(ctx, path, fmt.Sprintf("-before-migration-%d", version+1))
+	if err == nil {
+		log.Printf("database backed up to %s before migrating", backup)
+	}
+	return err
 }
 
 func (s *Store) migrate(ctx context.Context) error {

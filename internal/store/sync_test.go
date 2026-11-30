@@ -339,6 +339,7 @@ func TestSyncTriggersOnReopen(t *testing.T) {
 
 	// A pending migration runs without the triggers.
 	// From change capture (migration 34) on, the later ones included.
+	exec(t, s, `DROP INDEX tasks_status`, `ALTER TABLE tasks DROP COLUMN status`)
 	exec(t, s, `PRAGMA user_version = 33`, `ALTER TABLE transition_rules DROP COLUMN kind`,
 		`ALTER TABLE sessions DROP COLUMN node_id`, `ALTER TABLE sessions DROP COLUMN node_name`, `ALTER TABLE schedules DROP COLUMN node_id`,
 		`ALTER TABLE tasks DROP COLUMN node_id`, `ALTER TABLE sessions DROP COLUMN report_to`, `DROP TABLE sync_state`,

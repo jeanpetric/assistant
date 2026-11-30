@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Setting a node up: the first node with data seeds the hub with all of it,
@@ -377,6 +378,18 @@ func (s *Store) Backup(ctx context.Context, path string) error {
 		return err
 	}
 	return os.Rename(partial, path)
+}
+
+// BackupBeside copies the database at dbPath (this store's) into backups/
+// next to it, named by the time and suffix ("" for none), and returns the
+// copy's path.
+func (s *Store) BackupBeside(ctx context.Context, dbPath, suffix string) (string, error) {
+	dir := filepath.Join(filepath.Dir(dbPath), "backups")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "assistant-"+time.Now().Format("20060102-150405")+suffix+".db")
+	return path, s.Backup(ctx, path)
 }
 
 // SyncDump is every synced row, a line each in table and key order: two

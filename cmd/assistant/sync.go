@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/jeanpetric/assistant/internal/config"
 	"github.com/jeanpetric/assistant/internal/store"
@@ -241,10 +240,5 @@ func withClient(ctx context.Context, cfg config.Config, fn func(*store.Store, *s
 // backup copies the database into backups/ next to it, as make backup
 // does, and returns the copy's path.
 func backup(ctx context.Context, st *store.Store, db string) (string, error) {
-	dir := filepath.Join(filepath.Dir(db), "backups")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "assistant-"+time.Now().Format("20060102-150405")+".db")
-	return path, st.Backup(ctx, path)
+	return st.BackupBeside(ctx, db, "")
 }

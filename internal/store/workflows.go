@@ -269,6 +269,9 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, taskID int64, w Workflow)
 		if err != nil {
 			return err
 		}
+		if err := setRunTaskStatus(ctx, tx, id, RunRunning, now); err != nil {
+			return err
+		}
 		for p, ph := range w.Phases {
 			for _, st := range ph.Steps {
 				if _, err := s.insertTx(ctx, tx, "workflow_steps", `INSERT INTO workflow_steps (id, run_id, phase, step_id, status) VALUES (?, ?, ?, ?, ?)`,
@@ -406,8 +409,27 @@ func (s *Store) UpdateWorkflowRun(ctx context.Context, r WorkflowRun) error {
 	if !r.Active() {
 		finished = sql.NullInt64{Int64: now, Valid: true}
 	}
-	return affected(s.db.ExecContext(ctx, `UPDATE workflow_runs SET status = ?, phase = ?, round = ?, reason = ?, updated_at = ?,
-		finished_at = COALESCE(finished_at, ?) WHERE id = ?`, r.Status, r.Phase, r.Round, r.Reason, now, finished, r.ID))
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := affected(tx.ExecContext(ctx, `UPDATE workflow_runs SET status = ?, phase = ?, round = ?, reason = ?, updated_at = ?,
+			finished_at = COALESCE(finished_at, ?) WHERE id = ?`, r.Status, r.Phase, r.Round, r.Reason, now, finished, r.ID)); err != nil {
+			return err
+		}
+		return setRunTaskStatus(ctx, tx, r.ID, r.Status, now)
+	})
+}
+
+// setRunTaskStatus gives the run's task the status that goes with the run's
+// (see RunTaskStatus), unless a later run of the task is under way.
+func setRunTaskStatus(ctx context.Context, tx *sql.Tx, runID int64, runStatus string, now int64) error {
+	var taskID int64
+	var later bool
+	err := tx.QueryRowContext(ctx, `SELECT task_id, EXISTS (SELECT 1 FROM workflow_runs o WHERE o.task_id = r.task_id AND o.id > r.id)
+		FROM workflow_runs r WHERE id = ?`, runID).Scan(&taskID, &later)
+	if err != nil || later {
+		return err
+	}
+	_, err = setTaskStatus(ctx, tx, taskID, RunTaskStatus(runStatus), now)
+	return err
 }
 
 const stepCols = `id, run_id, phase, step_id, status, session_id, fixer_session_id, verdict, summary, findings, output, exit_code, started_at, finished_at

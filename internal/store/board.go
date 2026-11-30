@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +26,11 @@ type Task struct {
 	Kind        string `json:"kind"`
 	ProjectID   int64  `json:"project_id"`
 	LaneID      int64  `json:"lane_id"`
-	Position    int    `json:"position"`
-	Workdir     string `json:"workdir"`
+	// Status is where the task is: backlog, running, needs_you, review or
+	// done (see the Task* constants).
+	Status   string `json:"status"`
+	Position int    `json:"position"`
+	Workdir  string `json:"workdir"`
 	// The workdir shared by every computer; Workdir is this one's (see local_paths.go).
 	WorkdirDefault string            `json:"workdir_default"`
 	Fields         map[string]string `json:"fields"`
@@ -192,7 +196,7 @@ func (s *Store) DeleteFieldDef(ctx context.Context, key string) error {
 
 // ---- tasks ----
 
-var taskCols = `id, title, description, kind, project_id, lane_id, position, ` + localWorkdir("task", "tasks") + `, due_at, reminded_at, archived_at, lane_changed_at, created_at, updated_at, watched,
+var taskCols = `id, title, description, kind, project_id, lane_id, status, position, ` + localWorkdir("task", "tasks") + `, due_at, reminded_at, archived_at, lane_changed_at, created_at, updated_at, watched,
 	(SELECT json_object('channel_id', channel_id, 'channel_name', channel_name, 'session_id', session_id) FROM slack_channels sc WHERE sc.task_id = tasks.id)`
 
 func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
@@ -200,7 +204,7 @@ func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 	var laneChanged, created, updated int64
 	var due, reminded, archived sql.NullInt64
 	var slack sql.NullString
-	err := sc.Scan(&t.ID, &t.Title, &t.Description, &t.Kind, &t.ProjectID, &t.LaneID, &t.Position, &t.Workdir, &t.WorkdirDefault, &due, &reminded, &archived,
+	err := sc.Scan(&t.ID, &t.Title, &t.Description, &t.Kind, &t.ProjectID, &t.LaneID, &t.Status, &t.Position, &t.Workdir, &t.WorkdirDefault, &due, &reminded, &archived,
 		&laneChanged, &created, &updated, &t.Watched, &slack)
 	if err == nil && slack.Valid {
 		t.Slack = &TaskSlack{}
@@ -418,9 +422,9 @@ func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 		now := s.ts()
 		var err error
 		id, err = s.insertTx(ctx, tx, "tasks", `
-			INSERT INTO tasks (id, title, description, kind, project_id, lane_id, position, workdir, due_at, lane_changed_at, created_at, updated_at, watched, node_id)
-			VALUES (?, ?, ?, ?, ?, ?, `+nextPosition+`, ?, ?, ?, ?, ?, ?, (SELECT node_id FROM sync_node WHERE id = 1))`,
-			t.Title, t.Description, t.Kind, t.ProjectID, t.LaneID, t.ProjectID, t.LaneID, t.Workdir, toNullMillis(t.DueAt), now, now, now, boolInt(t.Watched))
+			INSERT INTO tasks (id, title, description, kind, project_id, lane_id, status, position, workdir, due_at, lane_changed_at, created_at, updated_at, watched, node_id)
+			VALUES (?, ?, ?, ?, ?, ?, `+laneStatus+`, `+nextPosition+`, ?, ?, ?, ?, ?, ?, (SELECT node_id FROM sync_node WHERE id = 1))`,
+			t.Title, t.Description, t.Kind, t.ProjectID, t.LaneID, t.LaneID, t.ProjectID, t.LaneID, t.Workdir, toNullMillis(t.DueAt), now, now, now, boolInt(t.Watched))
 		if err != nil {
 			return err
 		}
@@ -610,6 +614,16 @@ func (s *Store) MoveTask(ctx context.Context, id, laneID int64, index int) (from
 			WHERE id = ?`, laneID, now, laneChanged, now, laneChanged, laneChanged, laneID, id); err != nil {
 			return err
 		}
+		// The status follows the lane while the board has lanes.
+		if fromLane != laneID {
+			var status string
+			if err := tx.QueryRowContext(ctx, `SELECT `+laneStatus, laneID).Scan(&status); err != nil {
+				return err
+			}
+			if _, err := setTaskStatus(ctx, tx, id, status, now); err != nil {
+				return err
+			}
+		}
 		if laneChanged {
 			if _, err := tx.ExecContext(ctx, `UPDATE notifications SET archived_at = ?, read_at = COALESCE(read_at, ?)
 				WHERE task_id = ? AND archived_at IS NULL AND ? IN (`+doneLanes+`)`, now, now, id, laneID); err != nil {
@@ -631,9 +645,83 @@ func (s *Store) MoveTask(ctx context.Context, id, laneID int64, index int) (from
 	return fromLane, err
 }
 
+// laneStatus is the status of a task in the lane (its parameter), by the
+// lane's name, as the migration that added statuses gave it: the archive lane
+// and Done are done, In progress running, Review review, any other backlog.
+const laneStatus = `(SELECT CASE WHEN l.id = (SELECT archive_lane_id FROM settings WHERE id = 1) THEN 'done'
+	ELSE CASE lower(trim(l.name)) WHEN 'in progress' THEN 'running' WHEN 'review' THEN 'review' WHEN 'done' THEN 'done' ELSE 'backlog' END
+	END FROM lanes l WHERE l.id = ?)`
+
 // doneLanes are the lanes where tasks are done: the one named Done and the
 // one Settings archives from.
 const doneLanes = `SELECT id FROM lanes WHERE lower(name) = 'done' UNION SELECT archive_lane_id FROM settings WHERE id = 1`
+
+// Task statuses.
+const (
+	TaskBacklog  = "backlog"   // an idea: nothing happens
+	TaskRunning  = "running"   // a workflow or an agent works on it
+	TaskNeedsYou = "needs_you" // its workflow waits for the user
+	TaskReview   = "review"    // the work is done and waits for Approve
+	TaskDone     = "done"      // closed
+)
+
+// TaskStatuses are the statuses in the order a list shows them.
+var TaskStatuses = []string{TaskNeedsYou, TaskReview, TaskRunning, TaskBacklog, TaskDone}
+
+// ValidTaskStatus tells whether status is one of TaskStatuses.
+func ValidTaskStatus(status string) bool { return slices.Contains(TaskStatuses, status) }
+
+// RunTaskStatus is the status of a task whose workflow run is in runStatus.
+func RunTaskStatus(runStatus string) string {
+	switch runStatus {
+	case RunRunning:
+		return TaskRunning
+	case RunNeedsYou:
+		return TaskNeedsYou
+	case RunDone:
+		return TaskReview
+	}
+	return TaskBacklog
+}
+
+// SetTaskStatus sets the task's status. It returns whether it changed.
+func (s *Store) SetTaskStatus(ctx context.Context, id int64, status string) (changed bool, err error) {
+	if !ValidTaskStatus(status) {
+		return false, fmt.Errorf("unknown status %q", status)
+	}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		changed, err = setTaskStatus(ctx, tx, id, status, s.ts())
+		return err
+	})
+	return changed, err
+}
+
+// setTaskStatus sets the task's status; a change restarts the time it counts
+// for auto-archive (lane_changed_at), and becoming done ends watching the
+// task and archives its notifications.
+func setTaskStatus(ctx context.Context, tx *sql.Tx, id int64, status string, now int64) (bool, error) {
+	var old string
+	err := tx.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id = ?`, id).Scan(&old)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil || old == status {
+		return false, err
+	}
+	done := status == TaskDone
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, lane_changed_at = ?, updated_at = ?,
+		watched = CASE WHEN ? THEN 0 ELSE watched END WHERE id = ?`, status, now, now, done, id); err != nil {
+		return false, err
+	}
+	if done {
+		if _, err := tx.ExecContext(ctx, `UPDATE notifications SET archived_at = ?, read_at = COALESCE(read_at, ?)
+			WHERE task_id = ? AND archived_at IS NULL`, now, now, id); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
 
 // SetWatched starts or stops watching the task.
 func (s *Store) SetWatched(ctx context.Context, taskID int64, watched bool) error {
