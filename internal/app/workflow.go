@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -843,8 +844,9 @@ const StepNote = "This session is the step %q of the workflow %q on this task (p
 	"The workflow runs the next steps, the fixes and the rounds itself: don't start sessions, don't move the task and don't count rounds, " +
 	"even where the skill's instructions say to."
 
-// FixerNote tells a fixer's session what to fix and what not to do.
-const FixerNote = "This session fixes what the step %q of the workflow %q found (fix round %d of %d). " +
+// FixerNote tells a fixer's session what to fix and what not to do; its
+// first verb names the step or steps (stepNames) whose findings it fixes.
+const FixerNote = "This session fixes what %s of the workflow %q found (fix round %d of %d). " +
 	"Fix it in the task's working directory; the step runs again once your turn ends. Don't call report_step, don't start sessions " +
 	"and don't move the task, even where the skill's instructions say to. If you can't fix it without the user, ask on the task's thread " +
 	"(question: true) and end your turn."
@@ -853,23 +855,48 @@ func (a *App) stepContext(run store.WorkflowRun, def store.WorkflowStep) string 
 	return fmt.Sprintf(StepNote, def.Name, run.Workflow.Name, run.Phase+1, len(run.Workflow.Phases), run.Workflow.Phases[run.Phase].Name)
 }
 
-// fixerContext is the fixer's prompt: the step's findings, or a command's
-// output verbatim with its exit code.
-func (a *App) fixerContext(run store.WorkflowRun, task store.Task, def store.WorkflowStep, st store.WorkflowRunStep) string {
-	parts := []string{fmt.Sprintf(FixerNote, def.Name, run.Workflow.Name, run.Round, def.MaxRounds)}
-	if def.Type == store.StepCommand {
-		cmd, err := renderCommand(def.Command, task)
-		if err != nil {
-			cmd = def.Command
+// stepNames names one step (`the step "A"`) or several (`the steps "A",
+// "B" and "C"`).
+func stepNames(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = strconv.Quote(n)
+	}
+	if len(q) == 1 {
+		return "the step " + q[0]
+	}
+	return "the steps " + strings.Join(q[:len(q)-1], ", ") + " and " + q[len(q)-1]
+}
+
+// fixerContext is the prompt of the fixer of failed steps that share it:
+// each step's findings, or a command's output verbatim with its exit code.
+func (a *App) fixerContext(run store.WorkflowRun, task store.Task, steps []store.WorkflowRunStep) string {
+	names := make([]string, len(steps))
+	maxRounds := 0
+	for i, st := range steps {
+		def, _ := run.Workflow.Step(st.Phase, st.StepID)
+		names[i], maxRounds = def.Name, max(maxRounds, def.MaxRounds)
+	}
+	parts := []string{fmt.Sprintf(FixerNote, stepNames(names), run.Workflow.Name, run.Round, maxRounds)}
+	for _, st := range steps {
+		def, _ := run.Workflow.Step(st.Phase, st.StepID)
+		if def.Type == store.StepCommand {
+			cmd, err := renderCommand(def.Command, task)
+			if err != nil {
+				cmd = def.Command
+			}
+			code := -1
+			if st.ExitCode != nil {
+				code = *st.ExitCode
+			}
+			parts = append(parts, fmt.Sprintf("The command `%s` exited %d. Its output:\n\n```\n%s\n```", cmd, code, strings.TrimRight(st.Output, "\n")))
+			continue
 		}
-		code := -1
-		if st.ExitCode != nil {
-			code = *st.ExitCode
+		head := "What the step found:"
+		if len(steps) > 1 {
+			head = fmt.Sprintf("What the step %q found:", def.Name)
 		}
-		parts = append(parts, fmt.Sprintf("The command `%s` exited %d. Its output:\n\n```\n%s\n```", cmd, code, strings.TrimRight(st.Output, "\n")))
-	} else {
-		found := orElse(st.Findings, st.Summary)
-		parts = append(parts, "What the step found:\n\n"+found)
+		parts = append(parts, head+"\n\n"+orElse(st.Findings, st.Summary))
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -962,8 +989,10 @@ func (a *App) wake(ctx context.Context, run *store.WorkflowRun) bool {
 	return true
 }
 
-// continueFixes starts the fixer of the phase's next failed step; with none
-// left, the phase runs again: all of its steps, a fix may break another.
+// continueFixes starts the fixer of the phase's next failed step, one
+// session for all the failed steps that share its fixer skill (the findings
+// of three reviews go to one Review fix); with none left, the phase runs
+// again: all of its steps, a fix may break another.
 func (a *App) continueFixes(ctx context.Context, run store.WorkflowRun) {
 	steps := run.PhaseSteps(run.Phase)
 	task, err := a.Store.Task(ctx, run.TaskID)
@@ -971,29 +1000,44 @@ func (a *App) continueFixes(ctx context.Context, run store.WorkflowRun) {
 		log.Printf("workflow run %d: %v", run.ID, err)
 		return
 	}
+	var fixer *int64
+	var group []store.WorkflowRunStep
+	var names []string
 	for _, st := range steps {
 		if st.Status != store.StepFail {
 			continue
 		}
 		def, _ := run.Workflow.Step(st.Phase, st.StepID)
-		prompt := a.fixerContext(run, task, def, st)
-		st.Status, st.FixerSessionID = store.StepFixing, nil
-		if !a.saveStep(ctx, st) {
-			return
+		if fixer == nil {
+			fixer = def.FixerSkillID
+		} else if *def.FixerSkillID != *fixer {
+			continue
+		}
+		group, names = append(group, st), append(names, def.Name)
+	}
+	if len(group) > 0 {
+		prompt := a.fixerContext(run, task, group)
+		for i := range group {
+			group[i].Status, group[i].FixerSessionID = store.StepFixing, nil
+			if !a.saveStep(ctx, group[i]) {
+				return
+			}
 		}
 		var sess store.Session
-		if _, err = a.Store.Skill(ctx, *def.FixerSkillID); errors.Is(err, store.ErrNotFound) {
+		if _, err = a.Store.Skill(ctx, *fixer); errors.Is(err, store.ErrNotFound) {
 			err = errors.New("its skill no longer exists")
 		} else if err == nil {
-			sess, err = a.StartSession(ctx, StartOpts{TaskID: task.ID, SkillID: def.FixerSkillID, Prompt: prompt,
-				Title: fmt.Sprintf("%s: fix %s (round %d)", run.Workflow.Name, def.Name, run.Round), Trigger: WorkflowTrigger})
+			sess, err = a.StartSession(ctx, StartOpts{TaskID: task.ID, SkillID: fixer, Prompt: prompt,
+				Title: fmt.Sprintf("%s: fix %s (round %d)", run.Workflow.Name, strings.Join(names, ", "), run.Round), Trigger: WorkflowTrigger})
 		}
 		if sess.ID != 0 {
-			st.FixerSessionID = &sess.ID
-			a.saveStep(ctx, st)
+			for i := range group {
+				group[i].FixerSessionID = &sess.ID
+				a.saveStep(ctx, group[i])
+			}
 		}
 		if err != nil {
-			a.needsYou(ctx, run, fmt.Sprintf("The fixer of %q could not start: %v", def.Name, err))
+			a.needsYou(ctx, run, fmt.Sprintf("The fixer of %s could not start: %v", stepNames(names), err))
 		}
 		return
 	}
@@ -1129,11 +1173,14 @@ func (a *App) workflowTurnEnded(ctx context.Context, sessionID int64) {
 		a.stepTurnEnded(ctx, run, st, sess, status)
 		return
 	}
+	var fixed []store.WorkflowRunStep
 	for _, st := range run.PhaseSteps(run.Phase) {
 		if st.FixerSessionID != nil && *st.FixerSessionID == sessionID && st.Status == store.StepFixing {
-			a.fixerTurnEnded(ctx, run, st, sess, status)
-			return
+			fixed = append(fixed, st)
 		}
+	}
+	if len(fixed) > 0 {
+		a.fixerTurnEnded(ctx, run, fixed, sess, status)
 	}
 }
 
@@ -1175,15 +1222,21 @@ func (a *App) stepTurnEnded(ctx context.Context, run store.WorkflowRun, st store
 }
 
 // fixerTurnEnded: a fixer's turn that ended well, asking nothing, is a fix
-// done: its step waits to run again with the phase, and the next fix goes.
-// Anything else needs the user; the step keeps fixing until then, so the
-// fixer's next turn ending well still counts.
-func (a *App) fixerTurnEnded(ctx context.Context, run store.WorkflowRun, st store.WorkflowRunStep, sess store.Session, status string) {
-	def, _ := run.Workflow.Step(st.Phase, st.StepID)
+// done: the steps it fixed wait to run again with the phase, and the next
+// fix goes. Anything else needs the user; the steps keep fixing until then,
+// so the fixer's next turn ending well still counts.
+func (a *App) fixerTurnEnded(ctx context.Context, run store.WorkflowRun, steps []store.WorkflowRunStep, sess store.Session, status string) {
+	names := make([]string, len(steps))
+	for i, st := range steps {
+		def, _ := run.Workflow.Step(st.Phase, st.StepID)
+		names[i] = def.Name
+	}
 	question, _ := a.Store.HasOpenQuestion(ctx, sess.ID)
 	if status == store.StatusIdle && sess.NeedsInput == "" && !question {
-		st.Status = store.StepPending
-		a.saveStep(ctx, st)
+		for _, st := range steps {
+			st.Status = store.StepPending
+			a.saveStep(ctx, st)
+		}
 		if a.wake(ctx, &run) {
 			a.evaluate(ctx, run.ID)
 		}
@@ -1196,7 +1249,7 @@ func (a *App) fixerTurnEnded(ctx context.Context, run store.WorkflowRun, st stor
 	case sess.NeedsInput != "":
 		why = sess.NeedsInput
 	}
-	a.needsYou(ctx, run, fmt.Sprintf("The fixer of %q %s.", def.Name, why))
+	a.needsYou(ctx, run, fmt.Sprintf("The fixer of %s %s.", stepNames(names), why))
 }
 
 // ---- commands ----

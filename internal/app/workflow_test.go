@@ -30,7 +30,7 @@ type wfScript struct {
 
 var (
 	stepRe  = regexp.MustCompile(`This session is the step "([^"]+)"`)
-	fixRe   = regexp.MustCompile(`This session fixes what the step "([^"]+)"`)
+	fixRe   = regexp.MustCompile(`This session fixes what the steps? (.+?) of the workflow`)
 	sessRe  = regexp.MustCompile(`session_id (\d+)`)
 	skillRe = regexp.MustCompile(`Apply the skill "([^"]+)"`)
 )
@@ -73,7 +73,7 @@ func (w *wfScript) play(req agent.Request) string {
 	if f := fixRe.FindStringSubmatch(req.Prompt); f != nil {
 		running, _ := w.a.Store.Sessions(ctx, 0, store.StatusRunning)
 		w.mu.Lock()
-		w.log = append(w.log, "fix "+f[1])
+		w.log = append(w.log, "fix "+strings.ReplaceAll(f[1], `"`, ""))
 		if len(running) != 1 {
 			w.overlap = append(w.overlap, f[1])
 		}
@@ -354,6 +354,75 @@ func TestWorkflowFixRounds(t *testing.T) {
 		if strings.Contains(req.Prompt, `fixes what the step "A"`) && !strings.Contains(req.Prompt, "findings of A") {
 			t.Fatalf("fixer prompt lacks the findings: %s", req.Prompt)
 		}
+	}
+}
+
+// Failed steps of a phase that share a fixer skill get one fixer session with
+// all their findings (three reviews, one Review fix); a step with another
+// fixer gets its own, after it. Once the shared fixer's turn ends, every step
+// it fixed runs again with the phase.
+func TestWorkflowSharedFixer(t *testing.T) {
+	a, r := newApp(t)
+	ctx := context.Background()
+	w := newWFScript(a, r)
+	w.queue("R1", "fail")
+	w.queue("R2", "pass")
+	w.queue("R3", "fail")
+	w.queue("F", "fail")
+	review := mkSkill(t, a, "Review fix")
+	saveWF(t, a, store.Workflow{Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{
+		skillStep("R1", mkSkill(t, a, "R1"), review),
+		skillStep("R2", mkSkill(t, a, "R2"), review),
+		skillStep("R3", mkSkill(t, a, "R3"), review),
+		skillStep("F", mkSkill(t, a, "F"), mkSkill(t, a, "Fix F")),
+	}}}})
+	task := codingTask(t, a, 1, nil)
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	run := latestRun(t, a, task.ID)
+	if run.Status != store.RunDone || run.Round != 1 {
+		t.Fatalf("run %s round %d (%s)", run.Status, run.Round, run.Reason)
+	}
+	log := w.entries()
+	if w.count("fix R1 and R3") != 1 || w.count("fix F") != 1 || len(log) != 10 {
+		t.Fatalf("turns = %v", log)
+	}
+	if i := slices_index(log, "fix R1 and R3"); i != 4 || log[5] != "fix F" {
+		t.Fatalf("turns = %v", log)
+	}
+	for _, name := range []string{"R1", "R2", "R3", "F"} {
+		if w.count("step "+name) != 2 {
+			t.Fatalf("step %s ran %d times: %v", name, w.count("step "+name), log)
+		}
+	}
+	if len(w.overlap) > 0 {
+		t.Fatalf("fixers ran beside other sessions: %v", w.overlap)
+	}
+	var prompt string
+	for _, req := range r.requests() {
+		if strings.Contains(req.Prompt, `fixes what the steps "R1" and "R3"`) {
+			prompt = req.Prompt
+		}
+	}
+	for _, want := range []string{`What the step "R1" found:`, "findings of R1", `What the step "R3" found:`, "findings of R3"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("shared fixer prompt lacks %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "findings of R2") || strings.Contains(prompt, "findings of F") {
+		t.Fatalf("shared fixer prompt has another step's findings: %s", prompt)
+	}
+	sessions, _ := a.Store.Sessions(ctx, task.ID, "")
+	shared := 0
+	for _, s := range sessions {
+		if strings.HasSuffix(s.Title, ": fix R1, R3 (round 1)") {
+			shared++
+		}
+	}
+	if shared != 1 {
+		t.Fatalf("%d shared fixer sessions", shared)
 	}
 }
 

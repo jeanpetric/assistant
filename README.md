@@ -74,8 +74,9 @@ One Go binary, one SQLite file, no JavaScript build step.
   *Conversation*. **Ready** starts it; its phases run in order, the steps of a phase side by side:
   a *conversation* (an agent session you talk with, turn by turn, optionally starting with a
   skill; it passes when you *Finish conversation* or the agent reports it done), a *skill*, a
-  *command* (its exit code is the verdict) or a *gate* you approve. A failed step's fixer runs,
-  then the phase again, up to its rounds. The workflow sets the task's status: *Running*, *Needs
+  *command* (its exit code is the verdict) or a *gate* you approve. A failed step's fixer runs
+  (one session for all the failed steps of the phase that share a fixer skill, with all their
+  findings), then the phase again, up to its rounds. The workflow sets the task's status: *Running*, *Needs
   you* when it waits for you (a conversation's turn, a gate, a step that failed without a fix),
   *For review* once done; *Stop* or *Reject* put the task back in the backlog with the reason on
   its thread. Transition rules and skill automations from before workflows are kept, switched off.
