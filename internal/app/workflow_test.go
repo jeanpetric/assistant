@@ -199,7 +199,7 @@ func TestWorkflowCodingExample(t *testing.T) {
 		{Name: "Implement", Steps: []store.WorkflowStep{skillStep("Implement", mkSkill(t, a, "Implement"), nil)}},
 		{Name: "Checks", Steps: []store.WorkflowStep{
 			skillStep("Front testing", mkSkill(t, a, "Front testing"), mkSkill(t, a, "Front fix")),
-			{Name: "Factory", Type: store.StepCommand, Command: "sh " + script + " {{.Fields.pull_request}}", FixerSkillID: mkSkill(t, a, "Factory fix")},
+			{Name: "Verify", Type: store.StepCommand, Command: "sh " + script + " {{.Fields.pull_request}}", FixerSkillID: mkSkill(t, a, "Verify fix")},
 		}},
 		{Name: "Cleanup", Steps: []store.WorkflowStep{skillStep("Simplify", mkSkill(t, a, "Simplify"), nil)}},
 	}})
@@ -239,9 +239,9 @@ func TestWorkflowCodingExample(t *testing.T) {
 			t.Fatalf("step %s is %s", st.StepID, st.Status)
 		}
 	}
-	factory := runStep(t, run, "Factory")
-	if factory.ExitCode == nil || *factory.ExitCode != 0 {
-		t.Fatalf("factory step = %+v", factory)
+	verify := runStep(t, run, "Verify")
+	if verify.ExitCode == nil || *verify.ExitCode != 0 {
+		t.Fatalf("verify step = %+v", verify)
 	}
 	if b, _ := os.ReadFile(filepath.Join(task.Workdir, "checked")); strings.TrimSpace(string(b)) != "checked https://github.com/o/r/pull/7" {
 		t.Fatalf("command wrote %q", b)

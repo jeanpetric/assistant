@@ -107,8 +107,8 @@ const ui = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; ({ 
   if (JSON.stringify(calls.at(-2)) !== JSON.stringify(['POST', '/api/workflow-steps/20/finish', {}]) || changed !== 1) fail('finish ' + JSON.stringify(calls.at(-2)) + ' ' + changed);
 
   // At a waiting gate, the command step's output is folded.
-  const run = { status: 'needs_you', phase: 1, round: 0, reason: 'Factory failed', workflow: { name: 'Coding', phases: [
-    { name: 'Checks', steps: [{ id: 'c', name: 'Factory', type: 'command' }] },
+  const run = { status: 'needs_you', phase: 1, round: 0, reason: 'Verify failed', workflow: { name: 'Coding', phases: [
+    { name: 'Checks', steps: [{ id: 'c', name: 'Verify', type: 'command' }] },
     { name: 'Gate', steps: [{ id: 's2', name: 'OK?', type: 'gate' }, { id: 'k', name: 'Lint', type: 'skill', fixer_skill_id: 2, max_rounds: 3 }] }] },
     steps: [{ id: 10, phase: 0, step_id: 'c', status: 'pass', output: 'all good', exit_code: 0 },
       { id: 11, phase: 1, step_id: 's2', status: 'pending' }, { id: 12, phase: 1, step_id: 'k', status: 'needs_you', session_id: 40, summary: 'asked' }] };
@@ -121,7 +121,7 @@ const ui = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; ({ 
   if (!button(steps[1], 'Approve') || !button(steps[1], 'Reject') || !button(steps[1], 'Skip')) fail('gate controls ' + steps[1].text);
   if (!button(steps[2], 'Skip') || button(steps[2], 'Approve') || !steps[2].text.includes('rounds 0/3')) fail('step controls ' + steps[2].text);
   if (!button(p.el, 'Continue') || !button(p.el, 'Stop') || button(p.el, 'Start again')) fail('run controls');
-  if (!p.el.text.includes('phase 2/2 · ✋ needs you') || !p.el.text.includes('Factory failed')) fail('head ' + p.el.text);
+  if (!p.el.text.includes('phase 2/2 · ✋ needs you') || !p.el.text.includes('Verify failed')) fail('head ' + p.el.text);
   next = { run, available: true };
   await button(steps[1], 'Approve').fire('click');
   if (JSON.stringify(calls.at(-2)) !== JSON.stringify(['POST', '/api/workflow-steps/11/approve', {}])) fail('approve ' + JSON.stringify(calls.at(-2)));

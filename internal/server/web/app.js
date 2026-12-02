@@ -1951,7 +1951,7 @@ function workflowDialog(wf, kind, skills, b, done) {
       : st.type === 'conversation' ? [h('label', {}, 'Skill its session starts with (optional)'), field(select(skillOpts('None: the task with its context'), st.skill_id ?? ''), 'skill_id', num),
         h('p', { class: 'muted small' }, 'An agent session you talk with, turn by turn; it passes when you finish the conversation on the task.')]
       : st.type === 'command' ? [h('label', {}, 'Command (sh -c in the task\'s directory; exit 0 passes). Template vars, shell-quoted: {{.Task.ID}}, {{.Fields.pull_request}}'),
-        field(h('input', { class: 'mono', value: st.command || '', placeholder: 'factory check --pr {{.Fields.pull_request}} --task {{.Task.ID}} --gate --format agent' }), 'command'),
+        field(h('input', { class: 'mono', value: st.command || '', placeholder: 'verify check --pr {{.Fields.pull_request}} --task {{.Task.ID}} --gate --format agent' }), 'command'),
         h('label', {}, 'Timeout, seconds'), field(h('input', { type: 'number', min: 1, value: st.timeout_seconds || 600 }), 'timeout_seconds', Number),
         h('label', {}, 'Exit codes that fail (comma-separated; another non-zero code needs you, no fixer). Empty: every non-zero code fails'),
         field(h('input', { class: 'mono', value: (st.fail_codes || []).join(', '), placeholder: '1' }), 'fail_codes',
