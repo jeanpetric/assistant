@@ -99,7 +99,7 @@ func TestBoardFlow(t *testing.T) {
 	c := newClient(t)
 	var b board
 	c.do("GET", "/api/board", nil, 200, &b)
-	if len(b.Statuses) != 5 || len(b.Fields) != 3 {
+	if len(b.Statuses) != 5 || len(b.Fields) != 4 {
 		t.Fatalf("board = %+v", b)
 	}
 
@@ -224,18 +224,16 @@ func TestFieldsAndSchedules(t *testing.T) {
 		t.Fatal("custom field not saved")
 	}
 
-	var sched store.Schedule
-	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/schedules", map[string]any{"cron": "0 9 * * 1-5", "action": "remind", "enabled": true}, 200, &sched)
-	if sched.NextRunAt == nil {
-		t.Fatal("next run not computed")
+	// Schedules are gone: bots replace them.
+	c.do("GET", "/api/tasks/"+itoa(task.ID)+"/schedules", nil, 404, nil)
+	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/schedules", map[string]any{"cron": "0 9 * * 1-5", "action": "remind"}, 405, nil)
+	c.do("PUT", "/api/schedules/1", map[string]any{"cron": "@hourly"}, 405, nil)
+	c.do("DELETE", "/api/schedules/1", nil, 405, nil)
+	var got map[string]any
+	c.do("GET", "/api/tasks/"+itoa(task.ID), nil, 200, &got)
+	if _, ok := got["schedules"]; ok {
+		t.Fatal("get task still has schedules")
 	}
-	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/schedules", map[string]any{"cron": "nope", "action": "remind"}, 400, nil)
-	c.do("POST", "/api/tasks/"+itoa(task.ID)+"/schedules", map[string]any{"cron": "@daily", "action": "agent"}, 400, nil)
-	c.do("PUT", "/api/schedules/"+itoa(sched.ID), map[string]any{"cron": "@hourly", "action": "remind", "enabled": false}, 200, &sched)
-	if sched.Enabled || sched.Cron != "@hourly" || sched.TaskID != task.ID {
-		t.Fatalf("updated = %+v", sched)
-	}
-	c.do("DELETE", "/api/schedules/"+itoa(sched.ID), nil, 204, nil)
 }
 
 func TestTaskDueAt(t *testing.T) {
@@ -570,7 +568,7 @@ func TestSessionCreatesTask(t *testing.T) {
 	}
 }
 
-// Done lanes are gone: one a session or schedule is given is ignored, and
+// Done lanes are gone: one a session is given is ignored, and
 // sessions can't be patched.
 func TestDoneLaneIgnored(t *testing.T) {
 	c := newClient(t)
@@ -587,11 +585,6 @@ func TestDoneLaneIgnored(t *testing.T) {
 		t.Fatalf("session = %+v", x)
 	}
 	c.do("PATCH", "/api/sessions/"+itoa(sess.ID), map[string]any{"done_lane_id": nil}, 405, nil)
-	var sched store.Schedule
-	c.do("POST", path+"/schedules", map[string]any{"cron": "@daily", "action": "agent", "prompt": "p", "done_lane_id": 4}, 200, &sched)
-	if x, _ := c.app.Store.Schedule(context.Background(), sched.ID); x.DoneLaneID != nil {
-		t.Fatalf("schedule = %+v", x)
-	}
 }
 
 func TestArchive(t *testing.T) {

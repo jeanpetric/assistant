@@ -41,16 +41,17 @@ func TestScheduleTaskNodeMigration(t *testing.T) {
 	if err != nil || task.Title != "Ship it" || task.Description != "soon" || task.DueAt == nil || task.DueAt.UnixMilli() != 1000 {
 		t.Fatalf("task = %+v, %v", task, err)
 	}
+	// Kept, switched off by the bots migration since.
 	x, err := s.Schedule(ctx, 9)
-	if err != nil || x.NodeID != 3 || x.Cron != "0 9 * * *" || x.Prompt != "Ping" || !x.Enabled || x.NextRunAt.UnixMilli() != 2000 {
+	if err != nil || x.NodeID != 3 || x.Cron != "0 9 * * *" || x.Prompt != "Ping" || x.Enabled || x.NextRunAt.UnixMilli() != 2000 {
 		t.Fatalf("schedule = %+v, %v", x, err)
 	}
 	var taskNode int64
 	if err := s.db.QueryRow(`SELECT node_id FROM tasks WHERE id = 5`).Scan(&taskNode); err != nil || taskNode != 3 {
 		t.Fatalf("task node = %d, %v", taskNode, err)
 	}
-	// Both are this node's, so they are due here.
-	if due, _ := s.DueSchedules(ctx, time.UnixMilli(5000)); len(due) != 1 {
+	// Both are this node's; the task is due here, the schedule is switched off.
+	if due, _ := s.DueSchedules(ctx, time.UnixMilli(5000)); len(due) != 0 {
 		t.Fatalf("due schedules = %+v", due)
 	}
 	if due, _ := s.DueTasks(ctx, time.UnixMilli(5000)); len(due) != 1 {

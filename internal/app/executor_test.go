@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,36 +32,33 @@ func taskRow(task store.Task, laneID, node int64) map[string]any {
 	return row
 }
 
-// A schedule runs only on the node that made it: another node's is seen
-// here, but neither runs nor has its last and next run changed.
-func TestForeignScheduleNotRun(t *testing.T) {
+// A bot runs only on the node that made it: another node's is seen here,
+// but neither runs nor has its next run changed.
+func TestForeignBotNotRun(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
 	now := time.Date(2026, 10, 20, 8, 59, 30, 0, time.Local)
 	a.Now = func() time.Time { return now }
-	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Digest"})
-	mine, _ := a.SaveSchedule(ctx, store.Schedule{TaskID: task.ID, Cron: "0 9 * * *", Action: store.ActionAgent, Prompt: "mine", Enabled: true})
-	theirs, _ := a.SaveSchedule(ctx, store.Schedule{TaskID: task.ID, Cron: "0 9 * * *", Action: store.ActionAgent, Prompt: "theirs", Enabled: true})
-	synced(t, a.Store, "schedules", theirs.ID, map[string]any{"id": theirs.ID, "task_id": task.ID, "cron": theirs.Cron,
-		"action": theirs.Action, "prompt": theirs.Prompt, "mode": "", "enabled": 1, "next_run_at": theirs.NextRunAt.UnixMilli(), "node_id": 2})
+	mine, _ := a.SaveBot(ctx, store.Bot{Name: "mine", Prompt: "mine", Cron: "0 9 * * *", ProjectID: 1, Enabled: true})
+	theirs, _ := a.SaveBot(ctx, store.Bot{Name: "theirs", Prompt: "theirs", Cron: "0 9 * * *", ProjectID: 1, Enabled: true})
+	synced(t, a.Store, "bots", theirs.ID, map[string]any{"id": theirs.ID, "name": theirs.Name, "prompt": theirs.Prompt, "cron": theirs.Cron,
+		"project_id": 1, "kind": "task", "enabled": 1, "timeout_minutes": 30, "next_run_at": theirs.NextRunAt.UnixMilli(), "node_id": 2,
+		"created_at": 0, "updated_at": 0})
 
 	now = now.Add(2 * time.Minute)
-	if err := a.RunDueSchedules(ctx); err != nil {
+	if err := a.RunDueBots(ctx); err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
-	if reqs := r.requests(); len(reqs) != 1 || reqs[0].Prompt != "mine" {
+	if reqs := r.requests(); len(reqs) != 1 || !strings.HasPrefix(reqs[0].Prompt, "mine") {
 		t.Fatalf("reqs = %+v", reqs)
 	}
-	if got, _ := a.Store.Schedule(ctx, mine.ID); got.LastRunAt == nil || !got.NextRunAt.After(now) {
+	if got, _ := a.Store.Bot(ctx, mine.ID); got.LastRun == nil || !got.NextRunAt.After(now) {
 		t.Fatalf("mine after run = %+v", got)
 	}
-	got, _ := a.Store.Schedule(ctx, theirs.ID)
-	if got.NodeID != 2 || got.LastRunAt != nil || !got.NextRunAt.Equal(*theirs.NextRunAt) {
+	got, _ := a.Store.Bot(ctx, theirs.ID)
+	if got.NodeID != 2 || got.LastRun != nil || !got.NextRunAt.Equal(*theirs.NextRunAt) {
 		t.Fatalf("theirs = %+v", got)
-	}
-	if all, _ := a.Store.Schedules(ctx, task.ID); len(all) != 2 {
-		t.Fatalf("schedules = %+v", all)
 	}
 }
 
@@ -86,7 +84,7 @@ func TestForeignTaskNoDueReminder(t *testing.T) {
 	}
 }
 
-// A hub is only the shared database: its scheduler runs no schedule,
+// A hub is only the shared database: its scheduler runs no bot,
 // reminder or auto-archive. The same node off sync runs them all.
 func TestHubSchedulerRunsNothing(t *testing.T) {
 	a, r := newApp(t)
@@ -100,7 +98,7 @@ func TestHubSchedulerRunsNothing(t *testing.T) {
 	a.Store.SetTaskStatus(ctx, stale.ID, store.TaskDone)
 	a.Store.SetClock(time.Now)
 	a.Store.SaveSettings(ctx, store.Settings{ArchiveLaneID: ptr(lanes["Done"]), ArchiveAfterMinutes: 60})
-	x, _ := a.SaveSchedule(ctx, store.Schedule{TaskID: task.ID, Cron: "* * * * *", Action: store.ActionAgent, Prompt: "go", Enabled: true})
+	x, _ := a.SaveBot(ctx, store.Bot{Name: "go", Prompt: "go", Cron: "* * * * *", ProjectID: 1, Enabled: true})
 	a.Now = func() time.Time { return now.Add(2 * time.Minute) }
 
 	// run gives RunScheduler a round: on a hub it must return at once.
@@ -128,10 +126,10 @@ func TestHubSchedulerRunsNothing(t *testing.T) {
 	a.SyncRole = RoleHub
 	run()
 	if len(r.requests()) != 0 {
-		t.Fatal("hub ran a schedule")
+		t.Fatal("hub ran a bot")
 	}
-	if got, _ := a.Store.Schedule(ctx, x.ID); got.LastRunAt != nil {
-		t.Fatalf("hub marked the schedule run: %+v", got)
+	if got, _ := a.Store.Bot(ctx, x.ID); got.LastRun != nil || !got.NextRunAt.Equal(*x.NextRunAt) {
+		t.Fatalf("hub ran the bot: %+v", got)
 	}
 	if n, _ := a.Store.Notifications(ctx, true); len(n) != 0 {
 		t.Fatalf("hub notified: %+v", n)

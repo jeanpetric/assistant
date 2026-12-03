@@ -91,6 +91,7 @@ func TestStatusMigration(t *testing.T) {
 	}
 	defer s.Close()
 	after := counts(s.db)
+	before["field_defs"]++ // the bots migration adds the bot field
 	for tbl, c := range before {
 		if after[tbl] != c {
 			t.Errorf("%s: %d rows, had %d", tbl, after[tbl], c)

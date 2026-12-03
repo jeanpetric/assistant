@@ -18,17 +18,15 @@ import (
 	"time"
 
 	"github.com/jeanpetric/assistant/internal/agent"
-	"github.com/jeanpetric/assistant/internal/cron"
 	"github.com/jeanpetric/assistant/internal/slack"
 	"github.com/jeanpetric/assistant/internal/store"
 )
 
 var (
-	ErrBusy      = errors.New("session is running")
-	ErrNoResume  = errors.New("session has no agent session to resume")
-	ErrBadAction = errors.New("action must be agent or remind")
-	ErrBadCron   = errors.New("invalid cron expression")
-	ErrStopping  = errors.New("the app is shutting down")
+	ErrBusy     = errors.New("session is running")
+	ErrNoResume = errors.New("session has no agent session to resume")
+	ErrBadCron  = errors.New("invalid cron expression")
+	ErrStopping = errors.New("the app is shutting down")
 	// ErrBadReportTo: a new session's report_to names no session.
 	ErrBadReportTo = errors.New("report_to is not a session")
 	// ErrForeignSession: the session runs on another node, the only one that
@@ -56,7 +54,7 @@ type App struct {
 	Runner         agent.Runner
 	DefaultWorkdir string
 	DefaultMode    string
-	DefaultAgent   string // for sessions that name none, rules' and schedules' too; empty is claude
+	DefaultAgent   string // for sessions that name none; empty is claude
 	Now            func() time.Time
 
 	mu       sync.Mutex
@@ -82,8 +80,8 @@ type App struct {
 	slackURL    string                // the workspace's URL, once known; under mu
 
 	// SyncRole is this node's part in sync: RoleOff, RoleHub or RoleClient.
-	// A hub is only the shared database: it runs no schedules, reminders
-	// or auto-archive.
+	// A hub is only the shared database: it runs no bots, reminders or
+	// auto-archive.
 	SyncRole string
 	// SyncServer is the hub a client syncs with, SyncClient how that goes,
 	// nil while the database is not in sync yet.
@@ -101,6 +99,12 @@ type App struct {
 	// GH runs the GitHub CLI with these arguments, returning its stdout;
 	// nil runs gh on the PATH (see App.gh).
 	GH func(ctx context.Context, args ...string) ([]byte, error)
+
+	// BotDisallowedTools are the tools a bot's session may not use: every
+	// tool of the app's MCP server but report_findings (the server sets it).
+	BotDisallowedTools []string
+	botMinute          time.Duration  // a bot's timeout unit; tests shorten it
+	botTimedOut        map[int64]bool // bot runs' sessions cancelled for their timeout; under mu
 }
 
 const (
@@ -149,7 +153,8 @@ func New(s *store.Store, r agent.Runner, workdir, mode string) *App {
 	return &App{Store: s, Runner: r, DefaultWorkdir: workdir, DefaultMode: mode, Now: time.Now,
 		running: map[int64]context.CancelFunc{}, turns: map[int64]int64{}, limits: map[int64]agent.RateLimits{}, summarizing: map[int64]context.CancelFunc{},
 		memorizing: map[int64]context.CancelFunc{}, memorizeAgain: map[int64]bool{}, memoryLocks: map[int64]*sync.Mutex{},
-		filling: map[int64]context.CancelFunc{}, slackKick: make(chan struct{}, 1), slackStatus: map[int64]SlackStatus{}}
+		filling: map[int64]context.CancelFunc{}, slackKick: make(chan struct{}, 1), slackStatus: map[int64]SlackStatus{},
+		botMinute: time.Minute, botTimedOut: map[int64]bool{}}
 }
 
 // Wait blocks until all agent turns started so far have finished.
@@ -190,7 +195,7 @@ type StartOpts struct {
 	Agent     string // one of agent.Agents; empty is claude
 	Model     string
 	Workdir   string
-	Trigger   string // manual | rule:<name> | schedule:<id>
+	Trigger   string // manual | workflow | review | bot:<id>
 	ParentID  *int64 // the session this one continues (see Handoff)
 	// ReportTo is told how each of this session's turns ends (see report).
 	ReportTo *int64
@@ -204,6 +209,10 @@ type StartOpts struct {
 	// Ready makes StartSessionInNewTask's task ready: the session is its
 	// workflow's conversation.
 	Ready bool
+	// prompt, if set, makes the first turn's prompt from Prompt once the
+	// session exists; done, if set, follows the first turn (see launch).
+	prompt func(sess store.Session, prompt string) string
+	done   func(ctx context.Context, sess store.Session, status string)
 }
 
 // StartSession creates a session, for the task if one is given, and runs its
@@ -287,6 +296,12 @@ func (a *App) StartSession(ctx context.Context, o StartOpts) (store.Session, err
 	})
 	if err != nil {
 		return sess, err
+	}
+	if o.prompt != nil {
+		o.Prompt = o.prompt(sess, o.Prompt)
+	}
+	if o.done != nil {
+		return sess, a.launch(sess, o.Prompt, "", func(ctx context.Context, status string) { o.done(ctx, sess, status) })
 	}
 	if skill == nil {
 		return sess, a.launch(sess, o.Prompt, "", nil)
@@ -625,6 +640,11 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		bg := context.Background()
 		req := agent.Request{Agent: sess.Agent, Prompt: prompt, Workdir: sess.Workdir, Mode: sess.Mode, Model: sess.Model, ResumeID: resumeID,
 			SystemPrompt: system}
+		// A bot's session, the user's turns in it too, has only report_findings
+		// of the app's tools.
+		if IsBotSession(sess) {
+			req.DisallowedTools = a.BotDisallowedTools
+		}
 		failed := false
 		var wait waitSigns
 		var prs openedPRs
@@ -758,10 +778,11 @@ func (a *App) Limits(sessionID int64) agent.RateLimits {
 // afterTurn follows a successful turn: if other tasks build on the task,
 // the session's summary is written, and the task's memories are updated
 // from the session. What runs next on the task is its workflow's business.
-// A review's session only makes the review and answers its questions.
+// A review's session only makes the review and answers its questions; a
+// bot's session only reports findings.
 func (a *App) afterTurn(ctx context.Context, sessionID int64) {
 	sess, err := a.Store.Session(ctx, sessionID)
-	if err != nil || sess.Trigger == ReviewTrigger {
+	if err != nil || sess.Trigger == ReviewTrigger || IsBotSession(sess) {
 		return
 	}
 	a.summarizeForUsers(ctx, sess)
@@ -985,65 +1006,6 @@ func (a *App) turnEnded(ctx context.Context, taskID int64) {
 	}
 }
 
-// SaveSchedule validates the cron expression and computes the next run.
-func (a *App) SaveSchedule(ctx context.Context, x store.Schedule) (store.Schedule, error) {
-	if x.Action != store.ActionAgent && x.Action != store.ActionRemind {
-		return x, ErrBadAction
-	}
-	spec, err := cron.Parse(x.Cron)
-	if err != nil {
-		return x, fmt.Errorf("%w: %v", ErrBadCron, err)
-	}
-	x.NextRunAt = nil
-	if next := spec.Next(a.Now()); !next.IsZero() {
-		x.NextRunAt = &next
-	}
-	return a.Store.SaveSchedule(ctx, x)
-}
-
-// RunDueSchedules fires every schedule due at now. Missed runs collapse into one.
-func (a *App) RunDueSchedules(ctx context.Context) error {
-	now := a.Now()
-	due, err := a.Store.DueSchedules(ctx, now)
-	if err != nil {
-		return err
-	}
-	for _, x := range due {
-		var next *time.Time
-		if spec, err := cron.Parse(x.Cron); err == nil {
-			if n := spec.Next(now); !n.IsZero() {
-				next = &n
-			}
-		}
-		if err := a.Store.MarkScheduleRun(ctx, x.ID, now, next); err != nil {
-			return err
-		}
-		task, err := a.Store.Task(ctx, x.TaskID)
-		if err != nil {
-			continue
-		}
-		taskID := x.TaskID
-		switch x.Action {
-		case store.ActionRemind:
-			msg := x.Prompt
-			if msg == "" {
-				msg = "Reminder: " + task.Title
-			}
-			a.Store.Notify(ctx, &taskID, msg)
-		case store.ActionAgent:
-			prompt, err := renderPrompt(x.Prompt, task, a.TaskBrief(ctx, task))
-			if err == nil {
-				_, err = a.StartSession(ctx, StartOpts{TaskID: taskID, Prompt: prompt, Mode: x.Mode,
-					Trigger: fmt.Sprintf("schedule:%d", x.ID)})
-			}
-			if err != nil {
-				a.Store.Notify(ctx, &taskID, fmt.Sprintf("Scheduled session failed: %v", err))
-			}
-		}
-	}
-	return nil
-}
-
 // RunDueReminders notifies once for every task whose due time has been reached.
 func (a *App) RunDueReminders(ctx context.Context) error {
 	now := a.Now()
@@ -1075,8 +1037,8 @@ func (a *App) RunAutoArchive(ctx context.Context) error {
 	return err
 }
 
-// RunScheduler checks schedules, due reminders and auto-archive every interval until ctx is done.
-// A hub runs none of them: each node runs its own (see DueSchedules, DueTasks).
+// RunScheduler checks bots, due reminders and auto-archive every interval until ctx is done.
+// A hub runs none of them: each node runs its own (see DueBots, DueTasks).
 func (a *App) RunScheduler(ctx context.Context, interval time.Duration) {
 	if a.SyncRole == RoleHub {
 		return
@@ -1084,8 +1046,8 @@ func (a *App) RunScheduler(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		if err := a.RunDueSchedules(ctx); err != nil {
-			log.Printf("scheduler: %v", err)
+		if err := a.RunDueBots(ctx); err != nil {
+			log.Printf("bots: %v", err)
 		}
 		if err := a.RunDueReminders(ctx); err != nil {
 			log.Printf("reminders: %v", err)

@@ -294,8 +294,6 @@ details.tool summary { cursor: pointer; font-family: var(--mono); white-space: n
 details.tool pre { white-space: pre-wrap; word-break: break-word; background: var(--surface-2); padding: 8px; border-radius: 6px; max-height: 400px; overflow: auto; color: var(--text); }
 .link-ref { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 0; }
 .field-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
-.sched { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
-.sched code { font-family: var(--mono); }
 
 /* notifications */
 .notif-panel {
@@ -557,3 +555,4 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .badge.step-fail, .badge.step-rejected { color: var(--danger); border-color: var(--danger); }
 .badge.step-needs_you, .badge.step-fixing { color: var(--warn); border-color: var(--warn); }
 .badge.step-running { color: var(--accent); border-color: var(--accent); }
+.error-text { color: var(--danger); }

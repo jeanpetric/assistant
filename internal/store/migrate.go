@@ -812,6 +812,61 @@ CREATE INDEX tasks_status ON tasks(project_id, status, position);
 UPDATE transition_rules SET enabled = 0;
 UPDATE skill_automations SET enabled = 0;
 `,
+	// Bots: a prompt (or skill) run on a cron in a session without a task,
+	// whose findings the app turns into tasks; their runs and every key they
+	// reported. Bots replace schedules: those are switched off, kept with
+	// their data.
+	`
+CREATE TABLE bots (
+	id INTEGER PRIMARY KEY,
+	name TEXT NOT NULL,
+	prompt TEXT NOT NULL DEFAULT '',
+	skill_id INTEGER REFERENCES skills(id) ON DELETE SET NULL,
+	cron TEXT NOT NULL,
+	model TEXT NOT NULL DEFAULT '',
+	workdir TEXT NOT NULL DEFAULT '',
+	project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL DEFAULT 'task',
+	ready INTEGER NOT NULL DEFAULT 0,
+	timeout_minutes INTEGER NOT NULL DEFAULT 30,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	next_run_at INTEGER,
+	last_error TEXT NOT NULL DEFAULT '',
+	node_id INTEGER NOT NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE bot_runs (
+	id INTEGER PRIMARY KEY,
+	bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+	session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+	status TEXT NOT NULL DEFAULT 'running',
+	error TEXT NOT NULL DEFAULT '',
+	started_at INTEGER NOT NULL,
+	finished_at INTEGER,
+	cost_usd REAL NOT NULL DEFAULT 0,
+	new_count INTEGER NOT NULL DEFAULT 0,
+	resolved_count INTEGER NOT NULL DEFAULT 0,
+	report TEXT
+);
+CREATE INDEX bot_runs_bot ON bot_runs(bot_id, id);
+CREATE INDEX bot_runs_session ON bot_runs(session_id);
+CREATE TABLE bot_findings (
+	id INTEGER PRIMARY KEY,
+	bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+	key TEXT NOT NULL,
+	title TEXT NOT NULL DEFAULT '',
+	link TEXT NOT NULL DEFAULT '',
+	task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+	run_id INTEGER,
+	created_at INTEGER NOT NULL,
+	UNIQUE (bot_id, key)
+);
+CREATE INDEX bot_findings_task ON bot_findings(task_id);
+INSERT OR IGNORE INTO field_defs (key, label, type, position)
+	VALUES ('bot', 'Bot', 'text', (SELECT COALESCE(MAX(position), -1) + 1 FROM field_defs));
+UPDATE schedules SET enabled = 0;
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

@@ -23,7 +23,8 @@ Personal workflow app: Go backend + vanilla JS UI embedded in one binary, SQLite
 - `internal/agent` — runs `claude -p --output-format stream-json`; `ParseLine` maps stream
   events to transcript messages. Tests use a fake CLI script, never the real `claude`.
 - `internal/app` — behaviour: sessions (start / resume / cancel), workflows (`workflow.go`: Ready,
-  steps, the task's status), task statuses after turns, schedules, prompt templates. Lanes,
+  steps, the task's status), task statuses after turns, bots (`bots.go`: runs, findings into
+  tasks), prompt templates. Lanes,
   transition rules and skill automations are kept in the DB, switched off and unused.
 - `internal/cron` — 5-field cron parser.
 - `internal/server` — JSON API (`handlers.go`), MCP endpoint (`mcp.go`: each tool maps to an

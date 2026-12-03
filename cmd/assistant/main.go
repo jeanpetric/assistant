@@ -134,6 +134,9 @@ func main() {
 		if err := a.RecoverWorkflows(ctx); err != nil {
 			log.Printf("workflows: %v", err)
 		}
+		if err := a.RecoverBots(ctx); err != nil {
+			log.Printf("bots: %v", err)
+		}
 	}
 	go a.RunScheduler(ctx, 5*time.Second)
 	if sc, err := slackClient(cfg.SlackTokenFile); err != nil {

@@ -68,6 +68,9 @@ type Request struct {
 	Fork     bool   // with ResumeID: continue in a copy, leaving that session as it was
 	// SystemPrompt is added to the CLI's own system prompt for this turn.
 	SystemPrompt string
+	// DisallowedTools are tools the turn may not use (claude --disallowedTools),
+	// e.g. "mcp__assistant__create_task". Deny rules hold in every permission mode.
+	DisallowedTools []string
 }
 
 type Runner interface {
@@ -139,6 +142,9 @@ func (r ClaudeRunner) Args(req Request) []string {
 	}
 	if req.SystemPrompt != "" {
 		args = append(args, "--append-system-prompt", req.SystemPrompt)
+	}
+	if len(req.DisallowedTools) > 0 {
+		args = append(args, "--disallowedTools", strings.Join(req.DisallowedTools, ","))
 	}
 	args = append(args, r.ExtraArgs...)
 	// After ExtraArgs so a per-session model beats one from the config.

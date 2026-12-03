@@ -486,11 +486,6 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, sessionWithMessages{s.withLimits(sessions[i]), msgs})
 	}
-	schedules, err := s.app.Store.Schedules(ctx, id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
 	builds, err := s.taskRefs(ctx, t.ContextFrom)
 	if err != nil {
 		writeErr(w, err)
@@ -541,7 +536,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.app.WithSlack(&t)
-	writeJSON(w, 200, map[string]any{"task": t, "sessions": out, "schedules": schedules, "builds_on": builds, "used_by": usedBy,
+	writeJSON(w, 200, map[string]any{"task": t, "sessions": out, "builds_on": builds, "used_by": usedBy,
 		"artifacts": artifacts, "reviews": reviews, "activity": activity, "memories": memories, "agent_status": agentStatus, "workflow": wf})
 }
 
@@ -1538,97 +1533,6 @@ func (s *Server) postTaskMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, x)
-}
-
-// ---- schedules ----
-
-func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	xs, err := s.app.Store.Schedules(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, xs)
-}
-
-func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if _, err := s.app.Store.Task(r.Context(), id); err != nil {
-		writeErr(w, err)
-		return
-	}
-	var x store.Schedule
-	if err := decode(r, &x); err != nil {
-		writeErr(w, err)
-		return
-	}
-	x.ID, x.TaskID = 0, id
-	s.saveSchedule(w, r, x)
-}
-
-func (s *Server) updateSchedule(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	cur, err := s.app.Store.Schedule(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	var x store.Schedule
-	if err := decode(r, &x); err != nil {
-		writeErr(w, err)
-		return
-	}
-	x.ID, x.TaskID = cur.ID, cur.TaskID
-	s.saveSchedule(w, r, x)
-}
-
-func (s *Server) saveSchedule(w http.ResponseWriter, r *http.Request, x store.Schedule) {
-	if !validMode(x.Mode) {
-		writeErr(w, badRequest{"unknown mode"})
-		return
-	}
-	if x.Action == store.ActionAgent {
-		if strings.TrimSpace(x.Prompt) == "" {
-			writeErr(w, badRequest{"prompt is required for agent schedules"})
-			return
-		}
-		if _, err := app.RenderPrompt(x.Prompt, store.Task{}); err != nil {
-			writeErr(w, badRequest{"prompt template: " + err.Error()})
-			return
-		}
-	}
-	saved, err := s.app.SaveSchedule(r.Context(), x)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, saved)
-}
-
-func (s *Server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.app.Store.DeleteSchedule(r.Context(), id); err != nil {
-		writeErr(w, err)
-		return
-	}
-	w.WriteHeader(204)
 }
 
 // ---- notifications ----

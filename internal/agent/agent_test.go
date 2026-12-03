@@ -109,6 +109,10 @@ func TestArgs(t *testing.T) {
 	if want := []string{"-p", "--output-format", "stream-json", "--verbose", "--resume", "s1", "--append-system-prompt", "You run in the app."}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("system prompt: %v", got)
 	}
+	got = ClaudeRunner{}.Args(Request{DisallowedTools: []string{"mcp__assistant__create_task", "mcp__assistant__get_task"}})
+	if want := []string{"-p", "--output-format", "stream-json", "--verbose", "--disallowedTools", "mcp__assistant__create_task,mcp__assistant__get_task"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("disallowed tools: %v", got)
+	}
 }
 
 // TestClaudeRunnerWithFakeCLI runs a shell script standing in for the claude binary.

@@ -48,7 +48,7 @@ One Go binary, one SQLite file, no JavaScript build step.
   `claude`; modes map to its approval modes (autopilot is `yolo`). Gemini cannot fork a
   conversation, so its sessions' summaries and memory updates are written from the transcript
   by `gemini` (flash); skill models apply to Claude sessions only. With `"agent": "gemini"` in
-  the config, new sessions, rules and schedules default to Gemini and the app needs no `claude`.
+  the config, new sessions default to Gemini (bots always run on Claude).
 - **Quick sessions** (`⌥P`): a new task in the current project, made ready at once: the prompt
   is the first message of its conversation; it starts in the background.
 - **Agent status** on every card and task: running, ✋ *needs you* (the turn ended with a
@@ -64,7 +64,7 @@ One Go binary, one SQLite file, no JavaScript build step.
 - **Working directories**: list the directories agents may run in under *Settings → Working
   directories*; task and rule forms pick from that list (empty means the task's directory, else
   its project's, else the app default `workdir`).
-- **Sessions outside a workflow** (by hand, a schedule, an agent): a task in the backlog shows as
+- **Sessions outside a workflow** (by hand, an agent): a task in the backlog shows as
   *Running* while one works and stays in the backlog; a task for review or done is running during
   the turn, then for review again.
 
@@ -96,7 +96,23 @@ One Go binary, one SQLite file, no JavaScript build step.
   project or only to the projects you tick; a session gets all of its project's, in order.
   Fields: `{{.Project.Name}}`, `{{.Project.ID}}`, `{{.Task.ID}}`, `{{.Task.Title}}`,
   `{{.Session.ID}}`, `{{.Session.Workdir}}`.
-- **Recurring schedules** per task (cron syntax): start an agent session or create a reminder.
+- **Bots** (*Bots* page, `#/bots`): a bot runs its prompt (a template) or a skill on a cron
+  (`0 8 * * 1-5`) in a Claude session without a task, on the computer that made it, and ends the
+  run with one `report_findings` call: new findings (`key`, `title`, `summary`, `link`) and the
+  `resolved_keys` of its open findings. The agent only reports; the app acts: each finding with a
+  key the bot never reported becomes a task of the bot's kind in its project (description: the
+  summary and the link; field `bot`: the bot's name), made ready at once if the bot says so,
+  else left in the backlog with a notification. A resolved key's task is done if nothing ran on
+  it yet; otherwise its thread says the bot sees it resolved. A key once reported never comes
+  back, so a closed task stays closed. The run's session may use no other tool of the app
+  (`--disallowedTools`); other MCP servers (Slack, …) stay available. Prompt fields:
+  `{{.Bot.Name}}`, `{{.Now}}`, `{{.LastRunAt}}` (when the last successful run started, empty
+  before the first), `{{.OpenFindings}}`; the app adds the run's session id, the open findings
+  and how to report anyway. A run fails on a session error, its timeout (default 30 min) or
+  without `report_findings`: a notification, and the bot shows the error until a run succeeds.
+  A run with nothing new is silent. While a run is under way the cron skips; *Run now* works on
+  a disabled bot too. The page lists each bot's runs: time, duration, cost, new and resolved
+  findings, error and session. Recurring schedules on tasks are gone: they are kept, switched off.
 - **Notifications** for reminders, due tasks, agents and workflows that need you — also
   as desktop notifications while the board is open in a browser tab. Clicking one opens the
   task or session.
@@ -204,6 +220,8 @@ Tools cover the whole app:
   `list_archived_tasks`, `delete_task`, `list_kinds`, `add_kind`, `delete_kind`
 - **Workflows**: `list_workflows`, `get_workflow`, `start_workflow` (Ready), `stop_workflow`,
   `report_step`; Approve, Finish conversation and setting a status by hand are the user's alone
+- **Bots**: `list_bots`, `create_bot`, `update_bot`, `delete_bot`, `run_bot`, and
+  `report_findings` (a bot run's session, the only tool it may use)
 - **Projects**: `create_project`, `update_project`, `delete_project`
 - **Sessions**: `start_session`, `list_sessions`, `get_session`, `send_message`,
   `summarize_session`, `dismiss_needs_input`
@@ -219,14 +237,14 @@ app must be running (`make start`).
 
 ## Prompt templates
 
-Schedules and skills use Go `text/template`:
+Skills use Go `text/template`:
 
 - `{{.Context}}` — the task brief: title, description, fields and links, plus what the tasks it
   builds on found out and its linked memories
 - `{{.Task.Title}}`, `{{.Task.Description}}`, `{{.Task.ID}}`
 - `{{.Fields.pull_request}}`, `{{.Fields.productive}}`, … (any custom field key)
 
-Example schedule prompt: `/p-dev:review {{.Fields.pull_request}}`
+Example skill prompt: `/p-dev:review {{.Fields.pull_request}}`
 
 ## Development
 

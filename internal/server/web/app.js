@@ -194,6 +194,7 @@ function route() {
     archive: renderArchive,
     memory: () => parts[1] ? renderMemory(Number(parts[1])) : renderMemories(),
     settings: renderSettings,
+    bots: () => renderBots(),
     review: () => renderReview(Number(parts[1])),
   }[parts[0]] || renderBoard;
   r().catch(err => view.replaceChildren(h('div', { class: 'panel' }, 'Error: ' + err.message)));
@@ -753,8 +754,6 @@ async function taskView(id, { every, leave, reload }) {
           leave();
         },
       }, 'Delete'))));
-
-  side.append(schedulesPanel(id, data.schedules));
 
   // --- sessions ---
   const sessionsEl = h('div');
@@ -1465,39 +1464,122 @@ function summaryChanged(a, b) {
     a.memorizing !== b.memorizing;
 }
 
-function schedulesPanel(taskId, schedules) {
-  const list = h('div');
-  const draw = xs => list.replaceChildren(...xs.map(x => h('div', { class: 'sched' },
-    h('input', {
-      type: 'checkbox', checked: x.enabled, title: 'Enabled',
-      onchange: async e => draw(await reload(await api('PUT', `/api/schedules/${x.id}`, { ...x, enabled: e.target.checked }))),
-    }),
-    h('div', { class: 'grow' },
-      h('code', {}, x.cron), ' ', h('span', { class: 'badge' }, x.action),
-      h('div', { class: 'muted small' }, trunc(x.prompt, 80)),
-      h('div', { class: 'muted small' }, x.enabled && x.next_run_at ? 'Next: ' + fmtTime(x.next_run_at) : 'Paused')),
-    h('button', { class: 'ghost small', onclick: async () => { await api('DELETE', `/api/schedules/${x.id}`); draw(await reload()); } }, '✕'))));
-  const reload = async () => api('GET', `/api/tasks/${taskId}/schedules`);
-  draw(schedules);
+// ---------- bots ----------
 
-  const cron = h('input', { placeholder: '0 9 * * 1-5' });
-  const action = select([['agent', 'Run agent'], ['remind', 'Remind me']], 'agent');
-  const prompt = h('textarea', { rows: 2, placeholder: 'Prompt (agent) or reminder text. Template vars: {{.Context}}, {{.Task.Title}}, {{.Fields.pull_request}}' });
-  const mode = select(modeOptions(true), '');
-  return h('div', { class: 'panel' },
-    h('h3', {}, 'Recurring'),
-    list,
-    h('label', {}, 'Cron (min hour day month weekday) or @daily, @hourly'),
-    cron, h('label', {}, 'Action'), action, h('label', {}, 'Prompt / message'), prompt, h('label', {}, 'Agent mode'), mode,
-    h('div', { class: 'row', style: 'margin-top:8px; justify-content:flex-end' }, h('button', {
-      onclick: async () => {
-        await api('POST', `/api/tasks/${taskId}/schedules`, {
-          cron: cron.value, action: action.value, prompt: prompt.value, mode: mode.value, enabled: true,
-        });
-        cron.value = prompt.value = '';
-        draw(await reload());
-      },
-    }, 'Add schedule')));
+// Bots run a prompt on a cron in a session without a task; the app makes a
+// task of each new finding. The page lists them; picking one shows its
+// form and its runs.
+async function renderBots(selectedId) {
+  if (!state.board) await loadBoard();
+  const [bots, skills] = await Promise.all([api('GET', '/api/bots'), api('GET', '/api/skills')]);
+  const detail = h('div');
+  const rerender = id => renderBots(id).catch(err => toast(err.message));
+  const open = async b => {
+    const runs = b.id ? await api('GET', `/api/bots/${b.id}/runs`) : [];
+    detail.replaceChildren(
+      botForm(b, skills, state.board.projects, state.meta.kinds, saved => rerender(saved.id), () => detail.replaceChildren()),
+      b.id ? botRunsPanel(runs) : null);
+  };
+  const actions = {
+    open,
+    toggle: async (b, enabled) => { await api('PATCH', `/api/bots/${b.id}`, { enabled }); rerender(selectedId); },
+    run: async b => { await api('POST', `/api/bots/${b.id}/run`); rerender(b.id); },
+    remove: async b => {
+      if (!confirm(`Delete bot ${b.name} with its runs? The tasks it made stay.`)) return;
+      await api('DELETE', `/api/bots/${b.id}`);
+      rerender();
+    },
+  };
+  view.replaceChildren(h('div', { class: 'panel', style: 'max-width:1000px' },
+    h('div', { class: 'toolbar' }, h('h2', { class: 'grow', style: 'flex:1' }, 'Bots'),
+      h('button', { onclick: () => open({ enabled: true, timeout_minutes: 30, kind: 'task', project_id: state.projectId }) }, '+ New bot')),
+    h('p', { class: 'muted small' }, 'A bot runs its prompt on a cron in a session without a task and reports what it found. ' +
+      'Each finding with a key it never reported becomes a task of its kind in its project; a key it reports resolved closes a task nothing ran on yet.'),
+    botsTable(bots, actions)),
+    detail);
+  const sel = bots.find(b => b.id === selectedId);
+  if (sel) await open(sel);
+}
+
+// botsTable lists the bots: name, cron, enabled, last run and error, with Run now and Delete.
+function botsTable(bots, actions) {
+  if (!bots.length) return h('p', { class: 'muted' }, 'No bots yet.');
+  const lastRun = r => !r ? 'never' : r.status === 'running' ? 'running…' : `${r.status} · ${ago(r.started_at)}`;
+  return h('table', {},
+    h('thead', {}, h('tr', {}, ['Bot', 'Cron', 'Enabled', 'Last run', 'Error', ''].map(x => h('th', {}, x)))),
+    h('tbody', {}, bots.map(b => h('tr', { class: 'clickable', onclick: () => actions.open(b) },
+      h('td', {}, b.name, b.enabled && b.next_run_at ? h('div', { class: 'muted small' }, 'Next: ' + fmtTime(b.next_run_at)) : null),
+      h('td', {}, h('code', {}, b.cron)),
+      h('td', {}, h('input', {
+        type: 'checkbox', checked: b.enabled, title: 'Runs on its cron',
+        onclick: e => e.stopPropagation(), onchange: e => actions.toggle(b, e.target.checked),
+      })),
+      h('td', { class: 'muted small' }, lastRun(b.last_run)),
+      h('td', { class: 'small error-text' }, b.last_error || ''),
+      h('td', { class: 'row' },
+        h('button', { class: 'small', disabled: b.last_run && b.last_run.status === 'running', onclick: e => { e.stopPropagation(); actions.run(b); } }, 'Run now'),
+        h('button', { class: 'ghost small', title: 'Delete', onclick: e => { e.stopPropagation(); actions.remove(b); } }, '✕'))))));
+}
+
+// botForm edits bot b (a new one without id); onSaved gets the saved bot.
+function botForm(b, skills, projects, kinds, onSaved, onCancel) {
+  const name = h('input', { value: b.name || '', placeholder: 'e.g. Budgeting in #productive-next-closed-beta' });
+  const skill = select([['', 'Prompt below'], ...skills.map(sk => [sk.id, 'Skill: ' + sk.name])], b.skill_id || '');
+  const prompt = h('textarea', { rows: 6, value: b.prompt || '',
+    placeholder: 'What a run does. Template vars: {{.Bot.Name}}, {{.Now}}, {{.LastRunAt}} (start of the last good run, empty before the first), {{.OpenFindings}}' });
+  const cron = h('input', { value: b.cron || '', placeholder: '0 8 * * 1-5' });
+  const [model, models] = modelInput(b.model);
+  const workdir = h('input', { value: b.workdir || '', placeholder: "Working directory — the project's, else the app's" });
+  const project = select(projects.map(p => [p.id, p.name]), b.project_id);
+  const kind = select(kinds.map(k => [k, k]), b.kind || 'task');
+  const ready = h('input', { type: 'checkbox', checked: !!b.ready });
+  const timeout = h('input', { type: 'number', min: 1, value: b.timeout_minutes || 30 });
+  const enabled = h('input', { type: 'checkbox', checked: b.enabled !== false });
+  const save = async () => {
+    const body = {
+      name: name.value, prompt: skill.value ? '' : prompt.value, skill_id: skill.value ? Number(skill.value) : null, cron: cron.value,
+      model: model.value, workdir: workdir.value, project_id: Number(project.value), kind: kind.value, ready: ready.checked,
+      timeout_minutes: Number(timeout.value) || 30, enabled: enabled.checked,
+    };
+    onSaved(b.id ? await api('PATCH', `/api/bots/${b.id}`, body) : await api('POST', '/api/bots', body));
+  };
+  return h('div', { class: 'panel', style: 'max-width:1000px' },
+    h('h3', {}, b.id ? 'Edit ' + b.name : 'New bot'),
+    h('label', {}, 'Name'), name,
+    h('label', {}, 'What it runs'), skill, prompt,
+    h('label', {}, 'Cron (min hour day month weekday) or @daily, @hourly'), cron,
+    h('label', {}, 'Model'), model, models,
+    h('label', {}, 'Working directory'), workdir,
+    h('label', {}, 'Tasks go to project'), project,
+    h('label', {}, 'Task kind'), kind,
+    h('label', { class: 'row' }, ready, ' Make its tasks ready at once (else backlog and a notification)'),
+    h('label', {}, 'Timeout (minutes)'), timeout,
+    h('label', { class: 'row' }, enabled, ' Runs on its cron'),
+    h('div', { class: 'row', style: 'margin-top:8px; justify-content:flex-end' },
+      h('button', { class: 'ghost', onclick: onCancel }, 'Cancel'),
+      h('button', { onclick: save }, 'Save')));
+}
+
+// botRunsPanel is a bot's run history, newest first.
+function botRunsPanel(runs) {
+  const duration = r => {
+    if (!r.finished_at) return r.status === 'running' ? 'running…' : '';
+    const s = Math.round((new Date(r.finished_at) - new Date(r.started_at)) / 1000);
+    return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+  };
+  return h('div', { class: 'panel', style: 'max-width:1000px' },
+    h('h3', {}, 'Runs'),
+    runs.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['Started', 'Duration', 'Cost', 'New', 'Resolved', 'Result', 'Session'].map(x => h('th', {}, x)))),
+      h('tbody', {}, runs.map(r => h('tr', {},
+        h('td', {}, fmtTime(r.started_at)),
+        h('td', { class: 'muted small' }, duration(r)),
+        h('td', { class: 'muted small' }, '$' + (r.cost_usd || 0).toFixed(2)),
+        h('td', {}, String(r.new_count)),
+        h('td', {}, String(r.resolved_count)),
+        h('td', { class: r.status === 'failed' ? 'small error-text' : 'small' }, r.status === 'failed' ? 'failed: ' + r.error : r.status),
+        h('td', {}, r.session_id ? h('a', { href: `#/session/${r.session_id}` }, '#' + r.session_id) : ''))))) :
+      h('p', { class: 'muted' }, 'No runs yet.'));
 }
 
 // ---------- sessions overview ----------

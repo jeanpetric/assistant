@@ -30,6 +30,7 @@ type Server struct {
 func New(a *app.App) http.Handler {
 	s := &Server{app: a, mux: http.NewServeMux()}
 	s.routes()
+	a.BotDisallowedTools = s.botDisallowedTools()
 	return guard(s.mux)
 }
 
@@ -67,8 +68,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/tasks/{id}/archive", s.archiveTask)
 	m.HandleFunc("POST /api/tasks/{id}/unarchive", s.unarchiveTask)
 	m.HandleFunc("POST /api/tasks/{id}/sessions", s.startSession)
-	m.HandleFunc("GET /api/tasks/{id}/schedules", s.listSchedules)
-	m.HandleFunc("POST /api/tasks/{id}/schedules", s.createSchedule)
 	m.HandleFunc("GET /api/tasks/{id}/artifacts", s.listArtifacts)
 	m.HandleFunc("GET /api/tasks/{id}/reviews", s.listReviews)
 	m.HandleFunc("POST /api/tasks/{id}/reviews", s.generateReview)
@@ -94,6 +93,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/sessions/{id}/handoff", s.handoffSession)
 	m.HandleFunc("POST /api/sessions/{id}/skill", s.runSkill)
 	m.HandleFunc("POST /api/sessions/{id}/report-step", s.reportStep)
+	m.HandleFunc("POST /api/sessions/{id}/report-findings", s.reportFindings)
 	m.HandleFunc("POST /api/sessions/{id}/summary", s.summarizeSession)
 	m.HandleFunc("POST /api/sessions/{id}/memory", s.memorizeSession)
 	m.HandleFunc("DELETE /api/queued-messages/{id}", s.deleteQueuedMessage)
@@ -122,8 +122,13 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/memory-revisions/{id}", s.getMemoryRevision)
 	m.HandleFunc("POST /api/memory-revisions/{id}/restore", s.restoreMemoryRevision)
 
-	m.HandleFunc("PUT /api/schedules/{id}", s.updateSchedule)
-	m.HandleFunc("DELETE /api/schedules/{id}", s.deleteSchedule)
+	m.HandleFunc("GET /api/bots", s.listBots)
+	m.HandleFunc("POST /api/bots", s.createBot)
+	m.HandleFunc("GET /api/bots/{id}", s.getBot)
+	m.HandleFunc("PATCH /api/bots/{id}", s.updateBot)
+	m.HandleFunc("DELETE /api/bots/{id}", s.deleteBot)
+	m.HandleFunc("POST /api/bots/{id}/run", s.runBot)
+	m.HandleFunc("GET /api/bots/{id}/runs", s.listBotRuns)
 
 	m.HandleFunc("GET /api/notifications", s.listNotifications)
 	m.HandleFunc("POST /api/notifications/{id}/read", s.readNotification)
@@ -188,13 +193,14 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, store.ErrKindExists), errors.Is(err, store.ErrKindBuiltIn), errors.Is(err, store.ErrKindInUse),
 		errors.Is(err, app.ErrReviewNotReady), errors.Is(err, app.ErrNoWorkflow), errors.Is(err, app.ErrWorkflowActive),
 		errors.Is(err, app.ErrNoActiveRun), errors.Is(err, app.ErrWorkflowState), errors.Is(err, app.ErrNotStepSession),
-		errors.Is(err, app.ErrNotInReview), errors.Is(err, store.ErrNotInBacklog):
+		errors.Is(err, app.ErrNotInReview), errors.Is(err, store.ErrNotInBacklog),
+		errors.Is(err, store.ErrBotRunning), errors.Is(err, app.ErrNotBotRun):
 		status = http.StatusConflict
-	case errors.As(err, new(badRequest)), errors.Is(err, app.ErrBadAction), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
+	case errors.As(err, new(badRequest)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
 		errors.Is(err, app.ErrNotOnTask), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
 		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),
-		errors.Is(err, app.ErrBadStatus):
+		errors.Is(err, app.ErrBadStatus), errors.Is(err, app.ErrBadFindings):
 		status = http.StatusBadRequest
 	case errors.Is(err, app.ErrGitHub):
 		status = http.StatusBadGateway

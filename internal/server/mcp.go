@@ -126,7 +126,7 @@ var (
 		"Use search_memories to find the memories on the task's topic."}
 	pMemoryID          = prop("integer", "Memory id (see list_memories)")
 	pMemoryDescription = prop("string", "What the memory is about; it tells agents what belongs in it")
-	pContextFrom       = map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Ids of earlier tasks this task builds on, e.g. the research it follows from. Summaries of their agent sessions (or the final replies, where a session has no up-to-date summary) go into the context of this task's agents (include_context, workflows and schedules using {{.Context}}). Empty: the task starts from scratch."}
+	pContextFrom       = map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Ids of earlier tasks this task builds on, e.g. the research it follows from. Summaries of their agent sessions (or the final replies, where a session has no up-to-date summary) go into the context of this task's agents (include_context and workflows using {{.Context}}). Empty: the task starts from scratch."}
 )
 
 func (s *Server) mcpTools() []mcpTool {
@@ -170,7 +170,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name: "get_task",
-			Description: "One task with its schedules and agent sessions (without transcripts; use get_session for those), the tasks it builds on (builds_on), the tasks that build on it (used_by), its memories, its PR reviews (reviews, newest first, with status; see get_review), " +
+			Description: "One task with its agent sessions (without transcripts; use get_session for those), the tasks it builds on (builds_on), the tasks that build on it (used_by), its memories, its PR reviews (reviews, newest first, with status; see get_review), " +
 				"its activity thread (activity: short messages from its sessions, session_id, and the user, session_id null, oldest first; a question is open while answered_at is null), " +
 				"agent_status (null if none; " + agentStatusDoc + ") " +
 				"and, in task, slack: its Slack channel here (channel_id, channel_name, session_id the orchestrator, url, last_sync_at, error), null if none.",
@@ -212,7 +212,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name:        "delete_task",
-			Description: "Delete a task for good, with its sessions and schedules; running agents are stopped. Prefer archive_task unless asked to delete.",
+			Description: "Delete a task for good, with its sessions; running agents are stopped. Prefer archive_task unless asked to delete.",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
 			call:        byID("DELETE", "/api/tasks/%d", "task_id", false),
 		},
@@ -268,7 +268,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name: "sync_status",
-			Description: "How this computer takes part in syncing the assistant's database between computers: role is off (not synced), hub (the shared database the others sync with; it runs no schedules or reminders) " +
+			Description: "How this computer takes part in syncing the assistant's database between computers: role is off (not synced), hub (the shared database the others sync with; it runs no bots or reminders) " +
 				"or client (syncs with the hub). A client also gives server, online (the hub answered the latest request), pending (changed rows not pushed yet), synced_at (last exchange) and error (why the latest request failed).",
 			InputSchema: schema(nil, map[string]any{}),
 			call:        fixed("GET", "/api/sync/status", false),
@@ -631,7 +631,81 @@ func (s *Server) mcpTools() []mcpTool {
 			}),
 			call: byID("POST", "/api/sessions/%d/report-step", "session_id", true),
 		},
+		{
+			Name: "list_bots",
+			Description: "The user's bots: each runs its prompt (or skill) on a cron in a session without a task and reports findings; the app turns each finding " +
+				"with a key the bot never reported into a task of its kind in its project (ready at once if ready is set, else in the backlog with a notification). " +
+				"Per bot its settings, next_run_at, last_error (the last failed run's, until one succeeds) and last_run.",
+			InputSchema: schema(nil, map[string]any{}),
+			call:        fixed("GET", "/api/bots", false),
+		},
+		{
+			Name:        "create_bot",
+			Description: "Add a bot. Exactly one of prompt and skill_id. Only when the user asked for it.",
+			InputSchema: schema([]string{"name", "cron", "project_id"}, botProps(false)),
+			call:        fixed("POST", "/api/bots", true),
+		},
+		{
+			Name:        "update_bot",
+			Description: "Change a bot; only the given keys change (skill_id null clears the skill, to switch to a prompt). A new project or kind applies to new findings only.",
+			InputSchema: schema([]string{"bot_id"}, botProps(true)),
+			call:        byID("PATCH", "/api/bots/%d", "bot_id", true),
+		},
+		{
+			Name:        "delete_bot",
+			Description: "Delete a bot with its runs and findings; a run under way is cancelled. The tasks it made and its sessions stay. Only when the user asked for it.",
+			InputSchema: schema([]string{"bot_id"}, map[string]any{"bot_id": pBotID}),
+			call:        byID("DELETE", "/api/bots/%d", "bot_id", false),
+		},
+		{
+			Name:        "run_bot",
+			Description: "Run a bot now, enabled or not (Run now); an error while a run of it is under way. The run's session_id shows how it goes.",
+			InputSchema: schema([]string{"bot_id"}, map[string]any{"bot_id": pBotID}),
+			call:        byID("POST", "/api/bots/%d/run", "bot_id", false),
+		},
+		{
+			Name: "report_findings",
+			Description: "End a bot run: report what it found, once, with your session's id. findings are new findings, each with a key (it names the finding in every later run), " +
+				"title, summary and link; resolved_keys are keys of the run's open findings that are resolved now. A key reported before is never reported again. " +
+				"It counts when your turn ends; the latest report of a turn wins. Only a bot run's session can report.",
+			InputSchema: schema([]string{"session_id", "findings"}, map[string]any{
+				"session_id": prop("integer", "Your session's id"),
+				"findings": map[string]any{"type": "array", "description": "New findings", "items": schema([]string{"key", "title"}, map[string]any{
+					"key":     prop("string", "Names the finding across runs, e.g. the message's link"),
+					"title":   prop("string", "The task's title"),
+					"summary": prop("string", "What it is about; the task's description"),
+					"link":    prop("string", "Where it is"),
+				})},
+				"resolved_keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys of open findings that are resolved now"},
+			}),
+			call: byID("POST", "/api/sessions/%d/report-findings", "session_id", true),
+		},
 	}
+}
+
+var pBotID = prop("integer", "Bot id (see list_bots)")
+
+// botProps are a bot's settings as tool arguments; withID adds bot_id.
+func botProps(withID bool) map[string]any {
+	p := map[string]any{
+		"name": prop("string", "The bot's name; its tasks carry it in the bot field"),
+		"prompt": prop("string", "What a run does, a template: {{.Bot.Name}}, {{.Now}}, {{.LastRunAt}} (when the last successful run started, empty if none, "+
+			"e.g. {{if .LastRunAt}}since {{.LastRunAt}}{{else}}the last 7 days{{end}}), {{.OpenFindings}} (one per line: key | title | link | task). "+
+			"The app adds how to report anyway. Empty when skill_id is set"),
+		"skill_id":        prop("integer", "A skill whose instructions are the prompt, instead of prompt (see list_skills)"),
+		"cron":            prop("string", "When it runs: 5-field cron, e.g. 0 8 * * 1-5"),
+		"model":           prop("string", "Claude model of its runs, e.g. sonnet; empty: the default"),
+		"workdir":         prop("string", "Working directory of its runs; empty: the project's, else the app's"),
+		"project_id":      prop("integer", "Project its tasks go to (see get_board)"),
+		"kind":            pKind,
+		"ready":           prop("boolean", "Make its tasks ready at once: their kind's workflow starts (default false: backlog and a notification)"),
+		"timeout_minutes": prop("integer", "A run still going after this many minutes is cancelled and fails (default 30)"),
+		"enabled":         prop("boolean", "Runs on its cron (default true); Run now works either way"),
+	}
+	if withID {
+		p["bot_id"] = pBotID
+	}
+	return p
 }
 
 // mcpNoStream answers GET (server stream) and DELETE (end session): neither is offered.
@@ -799,7 +873,6 @@ func taskWithoutTranscripts(raw []byte) ([]byte, error) {
 	var t struct {
 		Task      json.RawMessage              `json:"task"`
 		Sessions  []map[string]json.RawMessage `json:"sessions"`
-		Schedules json.RawMessage              `json:"schedules"`
 		BuildsOn  json.RawMessage              `json:"builds_on"`
 		UsedBy    json.RawMessage              `json:"used_by"`
 		Artifacts json.RawMessage              `json:"artifacts"`
