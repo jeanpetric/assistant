@@ -192,8 +192,24 @@ func TestBotRunMakesTasks(t *testing.T) {
 		t.Fatalf("run = %+v", run)
 	}
 	req := r.requests()[0]
-	if req.Agent != agent.Claude || req.Model != "sonnet" || req.Workdir != "/next" || !slices.Equal(req.DisallowedTools, a.BotDisallowedTools) {
+	denied := append(slices.Clone(BotDeniedBuiltins), a.BotDisallowedTools...)
+	if req.Agent != agent.Claude || req.Model != "sonnet" || req.Workdir != "/next" || !slices.Equal(req.DisallowedTools, denied) {
 		t.Fatalf("req = %+v", req)
+	}
+	// No shell: it could call the app's API past the denied tools.
+	args := agent.ClaudeRunner{}.Args(req)
+	i := slices.Index(args, "--disallowedTools")
+	if i < 0 || i+1 >= len(args) {
+		t.Fatalf("args = %v", args)
+	}
+	got := strings.Split(args[i+1], ",")
+	for _, want := range []string{"Bash", "Write", "Edit", "NotebookEdit", "mcp__assistant__create_task", "mcp__assistant__get_task"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("--disallowedTools lacks %s: %v", want, got)
+		}
+	}
+	if slices.Contains(got, "mcp__assistant__report_findings") {
+		t.Errorf("report_findings denied: %v", got)
 	}
 	if !strings.HasPrefix(req.Prompt, "Read Budgeting the last 7 days.\nOpen:\n(none)\n\n---\n\n## Bot run") ||
 		!strings.Contains(req.Prompt, fmt.Sprintf("Session id: %d", *run.SessionID)) {
@@ -578,7 +594,7 @@ func TestBotSessionAfterTurn(t *testing.T) {
 	}
 	a.Wait()
 	reqs := r.requests()
-	if last := reqs[len(reqs)-1]; last.Prompt != "why?" || !slices.Equal(last.DisallowedTools, a.BotDisallowedTools) {
+	if last := reqs[len(reqs)-1]; last.Prompt != "why?" || !slices.Equal(last.DisallowedTools, append(slices.Clone(BotDeniedBuiltins), a.BotDisallowedTools...)) {
 		t.Fatalf("follow-up = %+v", last)
 	}
 	if got, _ := a.Store.BotRun(ctx, run.ID); got.Status != store.BotRunOK || got.FinishedAt == nil || !got.FinishedAt.Equal(*run.FinishedAt) {

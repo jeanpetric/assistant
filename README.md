@@ -104,14 +104,15 @@ One Go binary, one SQLite file, no JavaScript build step.
   summary and the link; field `bot`: the bot's name), made ready at once if the bot says so,
   else left in the backlog with a notification. A resolved key's task is done if nothing ran on
   it yet; otherwise its thread says the bot sees it resolved. A key once reported never comes
-  back, so a closed task stays closed. The run's session may use no other tool of the app
-  (`--disallowedTools`); other MCP servers (Slack, …) stay available. Prompt fields:
+  back, so a closed task stays closed. The run's session may use no other tool of the app, and
+  no Bash, Write, Edit or NotebookEdit (`--disallowedTools`: a shell could reach the app's API on
+  localhost); other MCP servers (Slack, …) stay available. Prompt fields:
   `{{.Bot.Name}}`, `{{.Now}}`, `{{.LastRunAt}}` (when the last successful run started, empty
   before the first), `{{.OpenFindings}}`; the app adds the run's session id, the open findings
   and how to report anyway. A run fails on a session error, its timeout (default 30 min) or
   without `report_findings`: a notification, and the bot shows the error until a run succeeds.
   A run with nothing new is silent. While a run is under way the cron skips; *Run now* works on
-  a disabled bot too. The page lists each bot's runs: time, duration, cost, new and resolved
+  a disabled bot too, but only on the computer that made it. The page lists each bot's runs: time, duration, cost, new and resolved
   findings, error and session. Recurring schedules on tasks are gone: they are kept, switched off.
 - **Notifications** for reminders, due tasks, agents and workflows that need you — also
   as desktop notifications while the board is open in a browser tab. Clicking one opens the

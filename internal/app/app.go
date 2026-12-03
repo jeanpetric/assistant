@@ -41,6 +41,21 @@ func (e ForeignSessionError) Error() string { return "session runs on " + e.Node
 
 func (e ForeignSessionError) Is(target error) bool { return target == ErrForeignSession }
 
+// BotDeniedBuiltins are claude's tools a bot's session may not use: a shell
+// could reach the app's API on localhost past the denied MCP tools, and a bot
+// only reads and reports.
+var BotDeniedBuiltins = []string{"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"}
+
+// ForeignBotError refuses to run another node's bot: its session and MCP
+// servers live there. It is an ErrForeignSession.
+type ForeignBotError struct{ NodeID int64 }
+
+func (e ForeignBotError) Error() string {
+	return fmt.Sprintf("the bot runs on node %d; run it there", e.NodeID)
+}
+
+func (e ForeignBotError) Is(target error) bool { return target == ErrForeignSession }
+
 // own refuses a session another node runs: its agent and conversation live there.
 func own(sess store.Session) error {
 	if !sess.Owned {
@@ -100,8 +115,9 @@ type App struct {
 	// nil runs gh on the PATH (see App.gh).
 	GH func(ctx context.Context, args ...string) ([]byte, error)
 
-	// BotDisallowedTools are the tools a bot's session may not use: every
+	// BotDisallowedTools are the MCP tools a bot's session may not use: every
 	// tool of the app's MCP server but report_findings (the server sets it).
+	// BotDeniedBuiltins are denied as well.
 	BotDisallowedTools []string
 	botMinute          time.Duration  // a bot's timeout unit; tests shorten it
 	botTimedOut        map[int64]bool // bot runs' sessions cancelled for their timeout; under mu
@@ -641,9 +657,10 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		req := agent.Request{Agent: sess.Agent, Prompt: prompt, Workdir: sess.Workdir, Mode: sess.Mode, Model: sess.Model, ResumeID: resumeID,
 			SystemPrompt: system}
 		// A bot's session, the user's turns in it too, has only report_findings
-		// of the app's tools.
+		// of the app's tools, and no shell or file edits: it reads untrusted
+		// text, and a shell could call the app's API on localhost.
 		if IsBotSession(sess) {
-			req.DisallowedTools = a.BotDisallowedTools
+			req.DisallowedTools = append(slices.Clone(BotDeniedBuiltins), a.BotDisallowedTools...)
 		}
 		failed := false
 		var wait waitSigns

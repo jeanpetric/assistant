@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -59,6 +60,18 @@ func TestForeignBotNotRun(t *testing.T) {
 	got, _ := a.Store.Bot(ctx, theirs.ID)
 	if got.NodeID != 2 || got.LastRun != nil || !got.NextRunAt.Equal(*theirs.NextRunAt) {
 		t.Fatalf("theirs = %+v", got)
+	}
+
+	// Run now is refused too: no run, no session here.
+	if _, err := a.RunBot(ctx, theirs.ID); !errors.Is(err, ErrForeignSession) || err.Error() != "the bot runs on node 2; run it there" {
+		t.Fatalf("RunBot(theirs) = %v", err)
+	}
+	a.Wait()
+	if runs, _ := a.Store.BotRuns(ctx, theirs.ID); len(runs) != 0 {
+		t.Fatalf("runs of theirs = %+v", runs)
+	}
+	if reqs := r.requests(); len(reqs) != 1 {
+		t.Fatalf("reqs = %+v", reqs)
 	}
 }
 

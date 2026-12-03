@@ -647,7 +647,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name:        "update_bot",
-			Description: "Change a bot; only the given keys change (skill_id null clears the skill, to switch to a prompt). A new project or kind applies to new findings only.",
+			Description: "Change a bot; only the given keys change (to switch to a prompt pass skill_id null, to a skill pass an empty prompt). A new project or kind applies to new findings only.",
 			InputSchema: schema([]string{"bot_id"}, botProps(true)),
 			call:        byID("PATCH", "/api/bots/%d", "bot_id", true),
 		},

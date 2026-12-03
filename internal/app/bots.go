@@ -126,11 +126,18 @@ func (a *App) DeleteBot(ctx context.Context, id int64) error {
 }
 
 // RunBot runs the bot now, enabled or not; store.ErrBotRunning while a run
-// is under way.
+// is under way, ForeignBotError for another node's bot.
 func (a *App) RunBot(ctx context.Context, id int64) (store.BotRun, error) {
 	b, err := a.Store.Bot(ctx, id)
 	if err != nil {
 		return store.BotRun{}, err
+	}
+	node, err := a.Store.NodeID(ctx)
+	if err != nil {
+		return store.BotRun{}, err
+	}
+	if b.NodeID != node {
+		return store.BotRun{}, ForeignBotError{NodeID: b.NodeID}
 	}
 	return a.startBotRun(ctx, b)
 }
