@@ -121,6 +121,7 @@ func TestSaveBotValidates(t *testing.T) {
 		"no skill":           {Name: "B", SkillID: ptr(int64(99)), Cron: "0 8 * * *", ProjectID: 1},
 		"no name":            {Prompt: "p", Cron: "0 8 * * *", ProjectID: 1},
 		"bad template":       {Name: "B", Prompt: "{{.Bot", Cron: "0 8 * * *", ProjectID: 1},
+		"unknown field":      {Name: "B", Prompt: "{{.Foo}}", Cron: "0 8 * * *", ProjectID: 1},
 	} {
 		if _, err := a.SaveBot(ctx, b); !errors.Is(err, ErrBadBot) && !errors.Is(err, ErrBadCron) {
 			t.Errorf("%s: %v", name, err)
@@ -398,6 +399,33 @@ func TestBotRunFailures(t *testing.T) {
 	}
 	if got, _ := a.Store.Bot(ctx, b.ID); got.LastError != "" {
 		t.Fatalf("error kept: %q", got.LastError)
+	}
+}
+
+// A bot whose skill was deleted has nothing to run: its run fails, it is not ok.
+func TestBotRunWithoutSkillFails(t *testing.T) {
+	a, r := newApp(t)
+	ctx := context.Background()
+	reporting(t, a, r, func() *FindingsReport { return &FindingsReport{} })
+	sk, _ := a.Store.SaveSkill(ctx, store.Skill{Name: "Digest", Body: "Do it"})
+	b := saveBot(t, a, store.Bot{SkillID: &sk.ID})
+	if err := a.Store.DeleteSkill(ctx, sk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.RunBot(ctx, b.ID); err == nil {
+		t.Fatal("run started without a prompt or skill")
+	}
+	a.Wait()
+	runs, _ := a.Store.BotRuns(ctx, b.ID)
+	const want = "neither a prompt nor a skill"
+	if len(runs) != 1 || runs[0].Status != store.BotRunFailed || !strings.Contains(runs[0].Error, want) {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if got, _ := a.Store.Bot(ctx, b.ID); !strings.Contains(got.LastError, want) {
+		t.Fatalf("bot error = %q", got.LastError)
+	}
+	if n := notes(t, a); len(n) == 0 || !strings.Contains(n[len(n)-1], "Bot Budgeting failed: ") {
+		t.Fatalf("notes = %v", n)
 	}
 }
 

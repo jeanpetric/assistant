@@ -68,7 +68,8 @@ func (a *App) SaveBot(ctx context.Context, b store.Bot) (store.Bot, error) {
 		return b, badBot("set either a prompt or a skill")
 	}
 	if hasPrompt {
-		if _, err := template.New("bot").Parse(b.Prompt); err != nil {
+		// A sample render catches unknown fields too, which only fail at run time.
+		if _, err := RenderBotPrompt(b.Prompt, BotPromptData{Bot: b, Now: a.Now().Format(time.RFC3339), OpenFindings: "(none)"}); err != nil {
 			return b, badBot("prompt template: %v", err)
 		}
 	} else {
@@ -349,7 +350,12 @@ func (a *App) botTask(ctx context.Context, b store.Bot, run store.BotRun, f Find
 	}
 	if _, err := a.Store.AddBotFinding(ctx, store.BotFinding{BotID: b.ID, Key: f.Key, Title: f.Title, Link: strings.TrimSpace(f.Link),
 		TaskID: &task.ID, RunID: run.ID}); err != nil {
+		// Without its key the next run would make the task again.
 		log.Printf("bot %d: finding %q: %v", b.ID, f.Key, err)
+		if err := a.Store.DeleteTask(ctx, task.ID); err != nil {
+			log.Printf("bot %d: task %d: %v", b.ID, task.ID, err)
+		}
+		return false
 	}
 	taskID := task.ID
 	if !b.Ready {
@@ -479,6 +485,10 @@ func (a *App) botPrompt(ctx context.Context, b store.Bot) (body string, block fu
 	}
 	findings := FormatOpenFindings(open)
 	model = b.Model
+	if b.SkillID == nil && strings.TrimSpace(b.Prompt) == "" {
+		// Its skill was deleted (ON DELETE SET NULL): a run would have nothing to do.
+		return "", nil, "", errors.New("the bot has neither a prompt nor a skill (its skill was deleted?)")
+	}
 	if b.SkillID != nil {
 		sk, err := a.Store.Skill(ctx, *b.SkillID)
 		if err != nil {
