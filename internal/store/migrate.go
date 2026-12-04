@@ -867,6 +867,13 @@ INSERT OR IGNORE INTO field_defs (key, label, type, position)
 	VALUES ('bot', 'Bot', 'text', (SELECT COALESCE(MAX(position), -1) + 1 FROM field_defs));
 UPDATE schedules SET enabled = 0;
 `,
+	// Bots: tools a bot's session may use past its denials (one per line),
+	// whether its runs may mark tasks done, and how many a run marked done.
+	`
+ALTER TABLE bots ADD COLUMN allowed_tools TEXT NOT NULL DEFAULT '';
+ALTER TABLE bots ADD COLUMN close_tasks INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bot_runs ADD COLUMN done_count INTEGER NOT NULL DEFAULT 0;
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

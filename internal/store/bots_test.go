@@ -71,6 +71,66 @@ func TestBotsMigration(t *testing.T) {
 	}
 }
 
+// The bot tools migration keeps bots and runs as they were: no tools
+// allowed, no closing tasks, nothing marked done.
+func TestBotToolsMigrationKeepsBots(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := migrationWith(t, "ADD COLUMN allowed_tools")
+	for _, m := range migrations[:n] {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		fmt.Sprintf(`PRAGMA user_version = %d`, n),
+		`INSERT INTO bots (id, name, prompt, cron, model, project_id, kind, ready, timeout_minutes, enabled, last_error, node_id, created_at, updated_at)
+			VALUES (3, 'Beta', 'Read Slack', '0 8 * * 1-5', 'sonnet', 1, 'task', 1, 20, 1, 'boom', 1, 0, 0)`,
+		`INSERT INTO bot_runs (id, bot_id, status, started_at, new_count, resolved_count, cost_usd) VALUES (9, 3, 'ok', 1000, 2, 1, 0.5)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	db.Close()
+
+	s := openAt(t, path)
+	ctx := context.Background()
+	b, err := s.Bot(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Name != "Beta" || b.Prompt != "Read Slack" || b.Cron != "0 8 * * 1-5" || b.Model != "sonnet" || !b.Ready || b.TimeoutMinutes != 20 ||
+		!b.Enabled || b.LastError != "boom" || len(b.AllowedTools) != 0 || b.CloseTasks {
+		t.Fatalf("bot = %+v", b)
+	}
+	r, err := s.BotRun(ctx, 9)
+	if err != nil || r.Status != BotRunOK || r.NewCount != 2 || r.ResolvedCount != 1 || r.DoneCount != 0 || r.CostUSD != 0.5 {
+		t.Fatalf("run = %+v, %v", r, err)
+	}
+}
+
+// A bot's allowed tools and close_tasks are saved and read back.
+func TestBotAllowedToolsRoundTrip(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	b, err := s.SaveBot(ctx, Bot{Name: "PRs", Prompt: "p", Cron: "0 8 * * *", ProjectID: 1, Kind: "task", TimeoutMinutes: 30, Enabled: true,
+		AllowedTools: []string{"Bash(gh pr view:*)", "mcp__assistant__get_board"}, CloseTasks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.AllowedTools) != 2 || b.AllowedTools[0] != "Bash(gh pr view:*)" || b.AllowedTools[1] != "mcp__assistant__get_board" || !b.CloseTasks {
+		t.Fatalf("bot = %+v", b)
+	}
+	b.AllowedTools, b.CloseTasks = nil, false
+	if b, err = s.SaveBot(ctx, b); err != nil || len(b.AllowedTools) != 0 || b.CloseTasks {
+		t.Fatalf("bot = %+v, %v", b, err)
+	}
+}
+
 func TestBotTablesSync(t *testing.T) {
 	for _, tbl := range []string{"bots", "bot_runs", "bot_findings"} {
 		if _, ok := syncTables[tbl]; !ok || !idTables[tbl] {

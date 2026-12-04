@@ -134,11 +134,12 @@ func (s *Server) reportFindings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"findings": len(in.Findings), "resolved_keys": len(in.ResolvedKeys),
+	writeJSON(w, 200, map[string]any{"findings": len(in.Findings), "resolved_keys": len(in.ResolvedKeys), "done_tasks": len(in.DoneTasks),
 		"note": "it counts once this turn ends; a later report in the turn replaces it"})
 }
 
-// botMCPTool is the only tool of this server a bot's session may use.
+// botMCPTool is the tool of this server a bot's session may always use;
+// its allowed_tools may lift the denials of others (see app.BotTools).
 const botMCPTool = "report_findings"
 
 // botDisallowedTools are this server's tools as claude names them

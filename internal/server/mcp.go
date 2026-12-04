@@ -667,6 +667,7 @@ func (s *Server) mcpTools() []mcpTool {
 			Name: "report_findings",
 			Description: "End a bot run: report what it found, once, with your session's id. findings are new findings, each with a key (it names the finding in every later run), " +
 				"title, summary and link; resolved_keys are keys of the run's open findings that are resolved now. A key reported before is never reported again. " +
+				"done_tasks (only a bot with close_tasks) are tasks to mark done, each with a reason that goes on the task's thread. " +
 				"It counts when your turn ends; the latest report of a turn wins. Only a bot run's session can report.",
 			InputSchema: schema([]string{"session_id", "findings"}, map[string]any{
 				"session_id": prop("integer", "Your session's id"),
@@ -677,6 +678,10 @@ func (s *Server) mcpTools() []mcpTool {
 					"link":    prop("string", "Where it is"),
 				})},
 				"resolved_keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys of open findings that are resolved now"},
+				"done_tasks": map[string]any{"type": "array", "description": "Tasks to mark done (a bot with close_tasks only)", "items": schema([]string{"task_id", "reason"}, map[string]any{
+					"task_id": pTaskID,
+					"reason":  prop("string", "Why it is done, e.g. its PR was merged; it goes on the task's thread"),
+				})},
 			}),
 			call: byID("POST", "/api/sessions/%d/report-findings", "session_id", true),
 		},
@@ -701,6 +706,11 @@ func botProps(withID bool) map[string]any {
 		"ready":           prop("boolean", "Make its tasks ready at once: their kind's workflow starts (default false: backlog and a notification)"),
 		"timeout_minutes": prop("integer", "A run still going after this many minutes is cancelled and fails (default 30)"),
 		"enabled":         prop("boolean", "Runs on its cron (default true); Run now works either way"),
+		"allowed_tools": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+			"description": "Tools its runs may use past a bot's denials (the app's other tools, Bash, Write, Edit): a tool's name, e.g. mcp__assistant__get_board, " +
+				"or a rule, e.g. Bash(gh pr view:*). With any set, a run uses only read-only tools, these and report_findings (permission mode dontAsk): " +
+				"list the other MCP tools it needs too, e.g. mcp__claude_ai_Slack__slack_read_channel. Empty: as before"},
+		"close_tasks": prop("boolean", "Its runs may mark tasks done (report_findings done_tasks); default false"),
 	}
 	if withID {
 		p["bot_id"] = pBotID

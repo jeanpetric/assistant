@@ -71,6 +71,9 @@ type Request struct {
 	// DisallowedTools are tools the turn may not use (claude --disallowedTools),
 	// e.g. "mcp__assistant__create_task". Deny rules hold in every permission mode.
 	DisallowedTools []string
+	// AllowedTools are tools the turn may use without asking (claude
+	// --allowedTools): a name or a rule, e.g. "Bash(gh pr view:*)".
+	AllowedTools []string
 }
 
 type Runner interface {
@@ -145,6 +148,9 @@ func (r ClaudeRunner) Args(req Request) []string {
 	}
 	if len(req.DisallowedTools) > 0 {
 		args = append(args, "--disallowedTools", strings.Join(req.DisallowedTools, ","))
+	}
+	if len(req.AllowedTools) > 0 {
+		args = append(args, "--allowedTools", strings.Join(req.AllowedTools, ","))
 	}
 	args = append(args, r.ExtraArgs...)
 	// After ExtraArgs so a per-session model beats one from the config.

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -49,11 +51,19 @@ type Finding struct {
 	Link    string `json:"link"`
 }
 
-// FindingsReport is what a bot run reports: new findings and the keys of
-// open findings that are resolved now.
+// DoneTask is a task a bot run marks done, and why.
+type DoneTask struct {
+	TaskID int64  `json:"task_id"`
+	Reason string `json:"reason"`
+}
+
+// FindingsReport is what a bot run reports: new findings, the keys of open
+// findings that are resolved now and, from a bot that may close tasks, the
+// tasks to mark done.
 type FindingsReport struct {
-	Findings     []Finding `json:"findings"`
-	ResolvedKeys []string  `json:"resolved_keys"`
+	Findings     []Finding  `json:"findings"`
+	ResolvedKeys []string   `json:"resolved_keys"`
+	DoneTasks    []DoneTask `json:"done_tasks"`
 }
 
 // SaveBot validates a bot and saves it with its next run from its cron.
@@ -84,6 +94,9 @@ func (a *App) SaveBot(ctx context.Context, b store.Bot) (store.Bot, error) {
 	if err != nil {
 		return b, fmt.Errorf("%w: %v", ErrBadCron, err)
 	}
+	if b.AllowedTools, err = cleanAllowedTools(b.AllowedTools); err != nil {
+		return b, err
+	}
 	if b.Kind == "" {
 		b.Kind = "task"
 	}
@@ -106,6 +119,76 @@ func (a *App) SaveBot(ctx context.Context, b store.Bot) (store.Bot, error) {
 	}
 	return a.Store.SaveBot(ctx, b)
 }
+
+// cleanAllowedTools trims a bot's allowed tools and drops empty and repeated
+// ones; a tool is a name or a rule such as Bash(gh pr view:*), with no comma
+// (claude reads the list comma-separated) or line break.
+func cleanAllowedTools(tools []string) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, t := range tools {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			continue
+		}
+		if strings.ContainsAny(t, ",\n\r") {
+			return nil, badBot("allowed tool %q has a comma or a line break", t)
+		}
+		if open := strings.Index(t, "("); open == 0 || (open > 0 && !strings.HasSuffix(t, ")")) {
+			return nil, badBot("allowed tool %q: a rule is Tool(pattern)", t)
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// BotAllowMode is the permission mode of a bot's turns once it allows tools:
+// what nobody allowed is denied, nothing asks.
+const BotAllowMode = "dontAsk"
+
+// BotTools sets what a bot's turn may use. By default it is denied the
+// app's tools but report_findings and BotDeniedBuiltins. A bot's allowed
+// tools lift those denials (a rule like Bash(gh pr view:*) lifts Bash's)
+// and its turns run in BotAllowMode with only them and report_findings
+// allowed, so a rule allows no more than it says.
+func BotTools(denied, allowed []string, reportTool string) (disallowed, allow []string, mode string) {
+	if len(allowed) == 0 {
+		return slices.Clone(denied), nil, ""
+	}
+	lifted := map[string]bool{}
+	for _, t := range allowed {
+		name, _, _ := strings.Cut(t, "(")
+		lifted[name] = true
+	}
+	for _, t := range denied {
+		if !lifted[t] {
+			disallowed = append(disallowed, t)
+		}
+	}
+	allow = append(slices.Clone(allowed), reportTool)
+	return disallowed, allow, BotAllowMode
+}
+
+// botTools sets the tools of a bot session's turn from its bot (see BotTools);
+// without its bot (deleted) the turn gets the default denials.
+func (a *App) botTools(ctx context.Context, sess store.Session, req *agent.Request) {
+	denied := append(slices.Clone(BotDeniedBuiltins), a.BotDisallowedTools...)
+	var allowed []string
+	if id, err := strconv.ParseInt(strings.TrimPrefix(sess.Trigger, BotTriggerPrefix), 10, 64); err == nil {
+		if b, err := a.Store.Bot(ctx, id); err == nil {
+			allowed = b.AllowedTools
+		}
+	}
+	var mode string
+	req.DisallowedTools, req.AllowedTools, mode = BotTools(denied, allowed, BotReportTool)
+	if mode != "" {
+		req.Mode = mode
+	}
+}
+
+// BotReportTool is report_findings as claude names it.
+const BotReportTool = "mcp__assistant__report_findings"
 
 // DeleteBot deletes the bot with its runs and findings, cancelling a run
 // under way; the tasks and sessions it made stay.
@@ -330,6 +413,13 @@ func (a *App) applyFindings(ctx context.Context, b store.Bot, run store.BotRun, 
 			run.ResolvedCount++
 		}
 	}
+	if b.CloseTasks {
+		for _, d := range rep.DoneTasks {
+			if a.closeBotTask(ctx, b, d, sess) {
+				run.DoneCount++
+			}
+		}
+	}
 	run.Status = store.BotRunOK
 	if err := a.Store.FinishBotRun(ctx, run); err != nil {
 		log.Printf("bot run %d: %v", run.ID, err)
@@ -365,6 +455,32 @@ func (a *App) botTask(ctx context.Context, b store.Bot, run store.BotRun, f Find
 	// Its workflow tells the user when it needs them.
 	if _, err := a.Ready(ctx, task.ID, ""); err != nil {
 		a.Store.Notify(ctx, &taskID, fmt.Sprintf("Bot %s: %s (could not make it ready: %v)", b.Name, f.Title, err))
+	}
+	return true
+}
+
+// BotDoneNote is posted on the thread of a task a bot marked done; %s are
+// the bot's name and its reason.
+const BotDoneNote = "Bot %s marked this done: %s"
+
+// closeBotTask marks a task done for a bot, as the user would by hand, and
+// says why on its thread. An archived, done or deleted task is left as it is.
+func (a *App) closeBotTask(ctx context.Context, b store.Bot, d DoneTask, sess store.Session) bool {
+	t, err := a.Store.Task(ctx, d.TaskID)
+	if err != nil {
+		log.Printf("bot %d: task %d: %v", b.ID, d.TaskID, err)
+		return false
+	}
+	if t.ArchivedAt != nil || t.Status == store.TaskDone {
+		return false
+	}
+	if err := a.SetStatus(ctx, t.ID, store.TaskDone); err != nil {
+		log.Printf("bot %d: task %d: %v", b.ID, t.ID, err)
+		return false
+	}
+	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: t.ID, SessionID: &sess.ID,
+		Body: fmt.Sprintf(BotDoneNote, b.Name, d.Reason)}); err != nil {
+		log.Printf("bot %d: task %d: %v", b.ID, t.ID, err)
 	}
 	return true
 }
@@ -415,7 +531,26 @@ func (a *App) ReportFindings(ctx context.Context, sessionID int64, rep FindingsR
 	} else if err != nil {
 		return err
 	}
-	clean := FindingsReport{Findings: []Finding{}, ResolvedKeys: []string{}}
+	b, err := a.Store.Bot(ctx, run.BotID)
+	if err != nil {
+		return err
+	}
+	clean := FindingsReport{Findings: []Finding{}, ResolvedKeys: []string{}, DoneTasks: []DoneTask{}}
+	if len(rep.DoneTasks) > 0 && !b.CloseTasks {
+		return fmt.Errorf("%w: this bot may not mark tasks done (its close_tasks is off)", ErrBadFindings)
+	}
+	done := map[int64]bool{}
+	for i, d := range rep.DoneTasks {
+		d.Reason = strings.TrimSpace(d.Reason)
+		if d.TaskID <= 0 || d.Reason == "" {
+			return fmt.Errorf("%w: done task %d needs a task_id and a reason", ErrBadFindings, i+1)
+		}
+		if done[d.TaskID] {
+			continue
+		}
+		done[d.TaskID] = true
+		clean.DoneTasks = append(clean.DoneTasks, d)
+	}
 	found := map[string]bool{}
 	for i, f := range rep.Findings {
 		f.Key, f.Title, f.Summary, f.Link = strings.TrimSpace(f.Key), strings.TrimSpace(f.Title), strings.TrimSpace(f.Summary), strings.TrimSpace(f.Link)
@@ -502,7 +637,7 @@ func (a *App) botPrompt(ctx context.Context, b store.Bot) (body string, block fu
 		OpenFindings: findings}); err != nil {
 		return "", nil, "", fmt.Errorf("prompt template: %w", err)
 	}
-	return body, func(id int64) string { return BotRunBlock(id, last, findings) }, model, nil
+	return body, func(id int64) string { return BotRunBlock(id, last, findings, b.CloseTasks) }, model, nil
 }
 
 // FormatOpenFindings lists findings a line each: - key | title | link | task #id.
@@ -521,10 +656,15 @@ func FormatOpenFindings(open []store.BotFinding) string {
 	return strings.Join(lines, "\n")
 }
 
-// BotRunBlock ends every run's prompt: what the run needs to report.
-func BotRunBlock(sessionID int64, lastRunAt, openFindings string) string {
+// BotRunBlock ends every run's prompt: what the run needs to report;
+// closeTasks adds done_tasks.
+func BotRunBlock(sessionID int64, lastRunAt, openFindings string, closeTasks bool) string {
 	if lastRunAt == "" {
 		lastRunAt = "none"
+	}
+	done := ""
+	if closeTasks {
+		done = "\n- done_tasks: tasks to mark done, each with its task_id and a short reason (it goes on the task's thread)."
 	}
 	return fmt.Sprintf(`---
 
@@ -538,6 +678,6 @@ Open findings, reported earlier and not resolved yet (key | title | link | task)
 
 End this run with exactly one call to the report_findings tool with session_id %d:
 - findings: what you found that is new, each with a key (it names the finding in every later run), title, summary and link;
-- resolved_keys: the keys of open findings above that are resolved now.
-A key reported before is never reported again. Your text reply is ignored.`, sessionID, lastRunAt, openFindings, sessionID)
+- resolved_keys: the keys of open findings above that are resolved now.%s
+A key reported before is never reported again. Your text reply is ignored.`, sessionID, lastRunAt, openFindings, sessionID, done)
 }

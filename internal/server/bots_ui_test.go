@@ -105,34 +105,36 @@ const ui = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; ({ 
   const form = ui.botForm({ enabled: true, timeout_minutes: 30, kind: 'task', project_id: 1 }, [{ id: 4, name: 'Digest' }],
     [{ id: 1, name: 'Assistant' }, { id: 2, name: 'Next' }], ['task', 'support'], b => { saved = b; }, () => {});
   const inputs = findAll(form, e => e.tag === 'input' || e.tag === 'textarea' || e.tag === 'select');
-  const [name, skill, prompt, cron, model, workdir, project, kind, ready, timeout, enabled] = inputs;
+  const [name, skill, prompt, cron, model, workdir, project, kind, ready, allowed, closeTasks, timeout, enabled] = inputs;
   name.value = 'Budgeting'; prompt.value = 'Read {{.Bot.Name}}'; cron.value = '0 8 * * 1-5'; project.value = '2'; kind.value = 'support';
-  ready.checked = true; timeout.value = '15';
+  ready.checked = true; timeout.value = '15'; allowed.value = ' Bash(gh pr view:*)\n\nmcp__assistant__get_board '; closeTasks.checked = true;
   await findAll(form, e => e.tag === 'button' && e.text === 'Save')[0].fire('click');
   const want = { name: 'Budgeting', prompt: 'Read {{.Bot.Name}}', skill_id: null, cron: '0 8 * * 1-5', model: '', workdir: '',
-    project_id: 2, kind: 'support', ready: true, timeout_minutes: 15, enabled: true };
+    project_id: 2, kind: 'support', ready: true, timeout_minutes: 15, enabled: true,
+    allowed_tools: ['Bash(gh pr view:*)', 'mcp__assistant__get_board'], close_tasks: true };
   if (JSON.stringify(calls.at(-1)) !== JSON.stringify(['POST', '/api/bots', want])) fail('create ' + JSON.stringify(calls.at(-1)));
   if (!saved || saved.id !== 9) fail('saved ' + JSON.stringify(saved));
-  const edit = ui.botForm({ id: 7, name: 'B', prompt: 'old', cron: '@daily', enabled: true, project_id: 1, kind: 'task' }, [{ id: 4, name: 'Digest' }],
+  const edit = ui.botForm({ id: 7, name: 'B', prompt: 'old', cron: '@daily', enabled: true, project_id: 1, kind: 'task', allowed_tools: ['Read', 'Bash(gh pr view:*)'], close_tasks: true }, [{ id: 4, name: 'Digest' }],
     [{ id: 1, name: 'Assistant' }], ['task'], () => {}, () => {});
   const e = findAll(edit, e => e.tag === 'input' || e.tag === 'textarea' || e.tag === 'select');
   e[1].value = '4';
   await findAll(edit, e => e.tag === 'button' && e.text === 'Save')[0].fire('click');
   const [m, p, body] = calls.at(-1);
-  if (m !== 'PATCH' || p !== '/api/bots/7' || body.skill_id !== 4 || body.prompt !== '') fail('edit ' + JSON.stringify(calls.at(-1)));
+  if (m !== 'PATCH' || p !== '/api/bots/7' || body.skill_id !== 4 || body.prompt !== '' || body.allowed_tools.join() !== 'Read,Bash(gh pr view:*)' || !body.close_tasks)
+    fail('edit ' + JSON.stringify(calls.at(-1)));
 
   // Runs: newest first as given, with duration, cost, counts, the error and the session link.
   const runs = ui.botRunsPanel([
     { status: 'failed', error: 'no report_findings', started_at: '2026-12-03T08:00:00Z', finished_at: '2026-12-03T08:01:05Z', cost_usd: 0.25,
-      new_count: 0, resolved_count: 0, session_id: 12 },
-    { status: 'ok', started_at: '2026-12-02T08:00:00Z', finished_at: '2026-12-02T08:00:30Z', cost_usd: 0.1, new_count: 2, resolved_count: 1, session_id: 11 },
+      new_count: 0, resolved_count: 0, done_count: 0, session_id: 12 },
+    { status: 'ok', started_at: '2026-12-02T08:00:00Z', finished_at: '2026-12-02T08:00:30Z', cost_usd: 0.1, new_count: 2, resolved_count: 1, done_count: 3, session_id: 11 },
     { status: 'running', started_at: '2026-12-04T08:00:00Z', cost_usd: 0, new_count: 0, resolved_count: 0, session_id: null },
   ]);
   const runRows = findAll(runs, e => e.tag === 'tr').slice(1).map(r => r.children.map(c => c.text).join('|'));
   const wantRows = [
-    'time(2026-12-03T08:00:00Z)|1m 5s|$0.25|0|0|failed: no report_findings|#12',
-    'time(2026-12-02T08:00:00Z)|30s|$0.10|2|1|ok|#11',
-    'time(2026-12-04T08:00:00Z)|running…|$0.00|0|0|running|',
+    'time(2026-12-03T08:00:00Z)|1m 5s|$0.25|0|0|0|failed: no report_findings|#12',
+    'time(2026-12-02T08:00:00Z)|30s|$0.10|2|1|3|ok|#11',
+    'time(2026-12-04T08:00:00Z)|running…|$0.00|0|0|0|running|',
   ];
   if (runRows.join('\n') !== wantRows.join('\n')) fail('runs\n' + runRows.join('\n'));
   const link = findAll(runs, e => e.tag === 'a')[0];

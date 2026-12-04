@@ -159,7 +159,13 @@ func TestRenderBotPrompt(t *testing.T) {
 	if lines != "- k1 | T1 | https://l/1 | task #7" {
 		t.Fatalf("lines = %q", lines)
 	}
-	block := BotRunBlock(12, "", "(none)")
+	if strings.Contains(BotRunBlock(12, "", "(none)", false), "done_tasks") {
+		t.Error("block offers done_tasks to a bot that may not close tasks")
+	}
+	if !strings.Contains(BotRunBlock(12, "", "(none)", true), "done_tasks") {
+		t.Error("block lacks done_tasks")
+	}
+	block := BotRunBlock(12, "", "(none)", false)
 	for _, want := range []string{"## Bot run", "Session id: 12", "Last successful run started: none", "(none)", "report_findings tool with session_id 12"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
@@ -627,5 +633,118 @@ func TestBotSessionAfterTurn(t *testing.T) {
 	}
 	if got, _ := a.Store.BotRun(ctx, run.ID); got.Status != store.BotRunOK || got.FinishedAt == nil || !got.FinishedAt.Equal(*run.FinishedAt) {
 		t.Fatalf("run = %+v", got)
+	}
+}
+
+func TestSaveBotAllowedTools(t *testing.T) {
+	a, _ := newApp(t)
+	ctx := context.Background()
+	b, err := a.SaveBot(ctx, store.Bot{Name: "PRs", Prompt: "p", Cron: "0 8 * * *", ProjectID: 1,
+		AllowedTools: []string{" Bash(gh pr view:*) ", "", "mcp__assistant__get_board", "Bash(gh pr view:*)"}})
+	if err != nil || !slices.Equal(b.AllowedTools, []string{"Bash(gh pr view:*)", "mcp__assistant__get_board"}) {
+		t.Fatalf("bot = %+v, %v", b, err)
+	}
+	for _, bad := range []string{"Bash,Write", "Bash(gh", "(gh pr view)", "a\nb"} {
+		if _, err := a.SaveBot(ctx, store.Bot{Name: "PRs", Prompt: "p", Cron: "0 8 * * *", ProjectID: 1, AllowedTools: []string{bad}}); !errors.Is(err, ErrBadBot) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}
+
+func TestBotTools(t *testing.T) {
+	denied := []string{"Bash", "Write", "mcp__assistant__get_board", "mcp__assistant__create_task"}
+	dis, allow, mode := BotTools(denied, nil, BotReportTool)
+	if !slices.Equal(dis, denied) || allow != nil || mode != "" {
+		t.Fatalf("default: %v %v %q", dis, allow, mode)
+	}
+	dis, allow, mode = BotTools(denied, []string{"Bash(gh pr view:*)", "mcp__assistant__get_board"}, BotReportTool)
+	if !slices.Equal(dis, []string{"Write", "mcp__assistant__create_task"}) || mode != BotAllowMode ||
+		!slices.Equal(allow, []string{"Bash(gh pr view:*)", "mcp__assistant__get_board", BotReportTool}) {
+		t.Fatalf("allowed: %v %v %q", dis, allow, mode)
+	}
+}
+
+// A bot's allowed tools reach its turns: their denials lifted, only they
+// (and report_findings) allowed, in dontAsk.
+func TestBotRunAllowedTools(t *testing.T) {
+	a, r := newApp(t)
+	a.BotDisallowedTools = []string{"mcp__assistant__get_board", "mcp__assistant__create_task"}
+	b := saveBot(t, a, store.Bot{Name: "PRs", AllowedTools: []string{"Bash(gh pr view:*)", "mcp__assistant__get_board"}})
+	reporting(t, a, r, func() *FindingsReport { return &FindingsReport{} })
+	if run := runBot(t, a, b.ID); run.Status != store.BotRunOK {
+		t.Fatalf("run = %+v", run)
+	}
+	req := r.requests()[0]
+	if req.Mode != BotAllowMode || slices.Contains(req.DisallowedTools, "Bash") || slices.Contains(req.DisallowedTools, "mcp__assistant__get_board") ||
+		!slices.Contains(req.DisallowedTools, "Write") || !slices.Contains(req.DisallowedTools, "mcp__assistant__create_task") ||
+		!slices.Equal(req.AllowedTools, []string{"Bash(gh pr view:*)", "mcp__assistant__get_board", BotReportTool}) {
+		t.Fatalf("req = %+v", req)
+	}
+}
+
+// A bot that may close tasks marks the reported ones done with its reason on
+// their threads; done, archived and unknown tasks are left alone.
+func TestBotRunMarksTasksDone(t *testing.T) {
+	a, r := newApp(t)
+	ctx := context.Background()
+	open, _ := a.Store.CreateTask(ctx, store.Task{Title: "Merged one", ProjectID: 1, Fields: map[string]string{"pull_request": "https://github.com/o/r/pull/1"}})
+	a.Store.SetTaskStatus(ctx, open.ID, store.TaskReview)
+	done, _ := a.Store.CreateTask(ctx, store.Task{Title: "Done already", ProjectID: 1})
+	a.Store.SetTaskStatus(ctx, done.ID, store.TaskDone)
+	archived, _ := a.Store.CreateTask(ctx, store.Task{Title: "Archived", ProjectID: 1})
+	a.Store.ArchiveTask(ctx, archived.ID)
+	b := saveBot(t, a, store.Bot{Name: "PRs", CloseTasks: true})
+	reporting(t, a, r, func() *FindingsReport {
+		return &FindingsReport{DoneTasks: []DoneTask{{TaskID: open.ID, Reason: "PR merged"}, {TaskID: open.ID, Reason: "twice"},
+			{TaskID: done.ID, Reason: "x"}, {TaskID: archived.ID, Reason: "x"}, {TaskID: 9999, Reason: "x"}}}
+	})
+	run := runBot(t, a, b.ID)
+	if run.Status != store.BotRunOK || run.DoneCount != 1 {
+		t.Fatalf("run = %+v", run)
+	}
+	if !strings.Contains(r.requests()[0].Prompt, "done_tasks") {
+		t.Error("prompt does not offer done_tasks")
+	}
+	got, _ := a.Store.Task(ctx, open.ID)
+	if got.Status != store.TaskDone {
+		t.Fatalf("task = %+v", got)
+	}
+	msgs, _ := a.Store.TaskMessages(ctx, open.ID)
+	if len(msgs) != 1 || msgs[0].Body != fmt.Sprintf(BotDoneNote, "PRs", "PR merged") || msgs[0].SessionID == nil || *msgs[0].SessionID != *run.SessionID {
+		t.Fatalf("thread = %+v", msgs)
+	}
+	if got, _ := a.Store.Task(ctx, archived.ID); got.Status == store.TaskDone {
+		t.Fatalf("archived task marked done: %+v", got)
+	}
+}
+
+// A bot that may not close tasks can't report done_tasks; a done task needs
+// an id and a reason.
+func TestReportDoneTasksNeedsCloseTasks(t *testing.T) {
+	a, r := newApp(t)
+	ctx := context.Background()
+	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", ProjectID: 1})
+	var errs []error
+	report := func(rep FindingsReport) {
+		r.mu.Lock()
+		r.fail = func(req agent.Request) error {
+			if strings.Contains(req.Prompt, "## Bot run") {
+				errs = append(errs, a.ReportFindings(context.Background(), botSession(t, req), rep))
+			}
+			return nil
+		}
+		r.mu.Unlock()
+	}
+	b := saveBot(t, a, store.Bot{Name: "Slack"})
+	report(FindingsReport{DoneTasks: []DoneTask{{TaskID: task.ID, Reason: "r"}}})
+	runBot(t, a, b.ID)
+	c := saveBot(t, a, store.Bot{Name: "PRs", CloseTasks: true})
+	report(FindingsReport{DoneTasks: []DoneTask{{TaskID: task.ID}}})
+	runBot(t, a, c.ID)
+	if len(errs) != 2 || !errors.Is(errs[0], ErrBadFindings) || !errors.Is(errs[1], ErrBadFindings) {
+		t.Fatalf("errs = %v", errs)
+	}
+	if got, _ := a.Store.Task(ctx, task.ID); got.Status == store.TaskDone {
+		t.Fatalf("task marked done: %+v", got)
 	}
 }

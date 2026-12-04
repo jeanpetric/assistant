@@ -106,14 +106,22 @@ One Go binary, one SQLite file, no JavaScript build step.
   it yet; otherwise its thread says the bot sees it resolved. A key once reported never comes
   back, so a closed task stays closed. The run's session may use no other tool of the app, and
   no Bash, Write, Edit or NotebookEdit (`--disallowedTools`: a shell could reach the app's API on
-  localhost); other MCP servers (Slack, …) stay available. Prompt fields:
+  localhost); other MCP servers (Slack, …) stay available. A bot's *allowed tools* lift those
+  denials one by one: a tool's name (`mcp__assistant__get_board`) or a rule
+  (`Bash(gh pr view:*)` lifts Bash's for that command only). With any set, its runs use permission
+  mode `dontAsk`: read-only tools, the allowed ones and `report_findings`, nothing else, so list
+  every MCP tool it needs (Slack's too). A bot with *close tasks* may also report `done_tasks`
+  (`task_id`, `reason`): once the run succeeds, the app marks each done, as you would by hand
+  (a workflow under way stops), and its thread gets the reason; done, archived and unknown tasks
+  are left alone. E.g. a daily bot that closes tasks whose PR was merged: allowed tools
+  `mcp__assistant__get_board` and `Bash(gh pr view:*)`, close tasks on. Prompt fields:
   `{{.Bot.Name}}`, `{{.Now}}`, `{{.LastRunAt}}` (when the last successful run started, empty
   before the first), `{{.OpenFindings}}`; the app adds the run's session id, the open findings
   and how to report anyway. A run fails on a session error, its timeout (default 30 min) or
   without `report_findings`: a notification, and the bot shows the error until a run succeeds.
   A run with nothing new is silent. While a run is under way the cron skips; *Run now* works on
   a disabled bot too, but only on the computer that made it. The page lists each bot's runs: time, duration, cost, new and resolved
-  findings, error and session. Recurring schedules on tasks are gone: they are kept, switched off.
+  findings, tasks marked done, error and session. Recurring schedules on tasks are gone: they are kept, switched off.
 - **Notifications** for reminders, due tasks, agents and workflows that need you — also
   as desktop notifications while the board is open in a browser tab. Clicking one opens the
   task or session.
@@ -222,7 +230,8 @@ Tools cover the whole app:
 - **Workflows**: `list_workflows`, `get_workflow`, `start_workflow` (Ready), `stop_workflow`,
   `report_step`; Approve, Finish conversation and setting a status by hand are the user's alone
 - **Bots**: `list_bots`, `create_bot`, `update_bot`, `delete_bot`, `run_bot`, and
-  `report_findings` (a bot run's session, the only tool it may use)
+  `report_findings` (a bot run's session; the only tool it may use unless its allowed tools say
+  otherwise)
 - **Projects**: `create_project`, `update_project`, `delete_project`
 - **Sessions**: `start_session`, `list_sessions`, `get_session`, `send_message`,
   `summarize_session`, `dismiss_needs_input`

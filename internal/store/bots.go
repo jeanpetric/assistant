@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -12,23 +13,28 @@ import (
 // reported before into a task of Kind in ProjectID. A bot runs only on the
 // node that made it: its session and MCP servers live there.
 type Bot struct {
-	ID             int64      `json:"id"`
-	Name           string     `json:"name"`
-	Prompt         string     `json:"prompt"`   // a template; empty when SkillID is set
-	SkillID        *int64     `json:"skill_id"` // nil when Prompt is set
-	Cron           string     `json:"cron"`
-	Model          string     `json:"model"`
-	Workdir        string     `json:"workdir"`
-	ProjectID      int64      `json:"project_id"`
-	Kind           string     `json:"kind"`
-	Ready          bool       `json:"ready"` // its tasks are made ready at once
-	TimeoutMinutes int        `json:"timeout_minutes"`
-	Enabled        bool       `json:"enabled"`
-	NextRunAt      *time.Time `json:"next_run_at"`
-	LastError      string     `json:"last_error"` // the last failed run's, until a run succeeds
-	NodeID         int64      `json:"node_id"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID             int64  `json:"id"`
+	Name           string `json:"name"`
+	Prompt         string `json:"prompt"`   // a template; empty when SkillID is set
+	SkillID        *int64 `json:"skill_id"` // nil when Prompt is set
+	Cron           string `json:"cron"`
+	Model          string `json:"model"`
+	Workdir        string `json:"workdir"`
+	ProjectID      int64  `json:"project_id"`
+	Kind           string `json:"kind"`
+	Ready          bool   `json:"ready"` // its tasks are made ready at once
+	TimeoutMinutes int    `json:"timeout_minutes"`
+	Enabled        bool   `json:"enabled"`
+	// AllowedTools are tools its session may use past the bot's denials: a
+	// tool's name (mcp__assistant__get_board) or a rule (Bash(gh pr view:*)).
+	AllowedTools []string `json:"allowed_tools"`
+	// CloseTasks lets its runs mark tasks done (report_findings done_tasks).
+	CloseTasks bool       `json:"close_tasks"`
+	NextRunAt  *time.Time `json:"next_run_at"`
+	LastError  string     `json:"last_error"` // the last failed run's, until a run succeeds
+	NodeID     int64      `json:"node_id"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 	// LastRun is its latest run, nil if it never ran.
 	LastRun *BotRun `json:"last_run"`
 }
@@ -54,6 +60,7 @@ type BotRun struct {
 	CostUSD       float64    `json:"cost_usd"` // the session's, while it runs
 	NewCount      int        `json:"new_count"`
 	ResolvedCount int        `json:"resolved_count"`
+	DoneCount     int        `json:"done_count"` // tasks it marked done
 	// Report is the JSON of the run's latest report_findings call, empty if none.
 	Report string `json:"-"`
 }
@@ -77,14 +84,19 @@ var ErrBotRunning = errors.New("the bot is running")
 // ---- bots ----
 
 const botCols = `id, name, prompt, skill_id, cron, model, workdir, project_id, kind, ready, timeout_minutes, enabled,
-	next_run_at, last_error, node_id, created_at, updated_at`
+	allowed_tools, close_tasks, next_run_at, last_error, node_id, created_at, updated_at`
 
 func scanBot(sc interface{ Scan(...any) error }) (Bot, error) {
 	var b Bot
 	var skill, next sql.NullInt64
 	var created, updated int64
+	var allowed string
 	err := sc.Scan(&b.ID, &b.Name, &b.Prompt, &skill, &b.Cron, &b.Model, &b.Workdir, &b.ProjectID, &b.Kind, &b.Ready,
-		&b.TimeoutMinutes, &b.Enabled, &next, &b.LastError, &b.NodeID, &created, &updated)
+		&b.TimeoutMinutes, &b.Enabled, &allowed, &b.CloseTasks, &next, &b.LastError, &b.NodeID, &created, &updated)
+	b.AllowedTools = []string{}
+	if allowed != "" {
+		b.AllowedTools = strings.Split(allowed, "\n")
+	}
 	b.SkillID, b.NextRunAt = fromNullID(skill), fromNullMillis(next)
 	b.CreatedAt, b.UpdatedAt = fromMillis(created), fromMillis(updated)
 	return b, err
@@ -159,19 +171,20 @@ func (s *Store) SaveBot(ctx context.Context, b Bot) (Bot, error) {
 	now := s.ts()
 	if b.ID == 0 {
 		id, err := s.insert(ctx, "bots", `INSERT INTO bots (id, name, prompt, skill_id, cron, model, workdir, project_id, kind, ready,
-			timeout_minutes, enabled, next_run_at, node_id, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT node_id FROM sync_node WHERE id = 1), ?, ?)`,
+			timeout_minutes, enabled, allowed_tools, close_tasks, next_run_at, node_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT node_id FROM sync_node WHERE id = 1), ?, ?)`,
 			b.Name, b.Prompt, b.SkillID, b.Cron, b.Model, b.Workdir, b.ProjectID, b.Kind, boolInt(b.Ready), b.TimeoutMinutes,
-			boolInt(b.Enabled), toNullMillis(b.NextRunAt), now, now)
+			boolInt(b.Enabled), strings.Join(b.AllowedTools, "\n"), boolInt(b.CloseTasks), toNullMillis(b.NextRunAt), now, now)
 		if err != nil {
 			return b, err
 		}
 		b.ID = id
 	} else {
 		err := affected(s.db.ExecContext(ctx, `UPDATE bots SET name = ?, prompt = ?, skill_id = ?, cron = ?, model = ?, workdir = ?,
-			project_id = ?, kind = ?, ready = ?, timeout_minutes = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
+			project_id = ?, kind = ?, ready = ?, timeout_minutes = ?, enabled = ?, allowed_tools = ?, close_tasks = ?, next_run_at = ?,
+			updated_at = ? WHERE id = ?`,
 			b.Name, b.Prompt, b.SkillID, b.Cron, b.Model, b.Workdir, b.ProjectID, b.Kind, boolInt(b.Ready), b.TimeoutMinutes,
-			boolInt(b.Enabled), toNullMillis(b.NextRunAt), now, b.ID))
+			boolInt(b.Enabled), strings.Join(b.AllowedTools, "\n"), boolInt(b.CloseTasks), toNullMillis(b.NextRunAt), now, b.ID))
 		if err != nil {
 			return b, err
 		}
@@ -198,14 +211,15 @@ func (s *Store) DeleteBot(ctx context.Context, id int64) error {
 // ---- runs ----
 
 const botRunCols = `r.id, r.bot_id, r.session_id, r.status, r.error, r.started_at, r.finished_at,
-	CASE WHEN r.status = 'running' THEN COALESCE(s.cost_usd, 0) ELSE r.cost_usd END, r.new_count, r.resolved_count, COALESCE(r.report, '')
+	CASE WHEN r.status = 'running' THEN COALESCE(s.cost_usd, 0) ELSE r.cost_usd END, r.new_count, r.resolved_count, r.done_count,
+	COALESCE(r.report, '')
 	FROM bot_runs r LEFT JOIN sessions s ON s.id = r.session_id `
 
 func scanBotRun(sc interface{ Scan(...any) error }) (BotRun, error) {
 	var r BotRun
 	var sess, finished sql.NullInt64
 	var started int64
-	err := sc.Scan(&r.ID, &r.BotID, &sess, &r.Status, &r.Error, &started, &finished, &r.CostUSD, &r.NewCount, &r.ResolvedCount, &r.Report)
+	err := sc.Scan(&r.ID, &r.BotID, &sess, &r.Status, &r.Error, &started, &finished, &r.CostUSD, &r.NewCount, &r.ResolvedCount, &r.DoneCount, &r.Report)
 	r.SessionID, r.StartedAt, r.FinishedAt = fromNullID(sess), fromMillis(started), fromNullMillis(finished)
 	return r, err
 }
@@ -289,9 +303,9 @@ func (s *Store) SetBotRunReport(ctx context.Context, runID int64, report string)
 // FinishBotRun ends a running run with status, error and counts; its cost
 // is its session's.
 func (s *Store) FinishBotRun(ctx context.Context, r BotRun) error {
-	return affected(s.db.ExecContext(ctx, `UPDATE bot_runs SET status = ?, error = ?, new_count = ?, resolved_count = ?, finished_at = ?,
+	return affected(s.db.ExecContext(ctx, `UPDATE bot_runs SET status = ?, error = ?, new_count = ?, resolved_count = ?, done_count = ?, finished_at = ?,
 		cost_usd = COALESCE((SELECT cost_usd FROM sessions WHERE id = bot_runs.session_id), 0) WHERE id = ? AND status = 'running'`,
-		r.Status, r.Error, r.NewCount, r.ResolvedCount, s.ts(), r.ID))
+		r.Status, r.Error, r.NewCount, r.ResolvedCount, r.DoneCount, s.ts(), r.ID))
 }
 
 // LastOKBotRunStart is when the bot's latest successful run started, nil if none.

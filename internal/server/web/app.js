@@ -1535,11 +1535,15 @@ function botForm(b, skills, projects, kinds, onSaved, onCancel) {
   const ready = h('input', { type: 'checkbox', checked: !!b.ready });
   const timeout = h('input', { type: 'number', min: 1, value: b.timeout_minutes || 30 });
   const enabled = h('input', { type: 'checkbox', checked: b.enabled !== false });
+  const allowed = h('textarea', { rows: 3, value: (b.allowed_tools || []).join('\n'),
+    placeholder: 'One per line, e.g. Bash(gh pr view:*) or mcp__assistant__get_board. Empty: no shell, no edits, no app tools but report_findings' });
+  const closeTasks = h('input', { type: 'checkbox', checked: !!b.close_tasks });
   const save = async () => {
     const body = {
       name: name.value, prompt: skill.value ? '' : prompt.value, skill_id: skill.value ? Number(skill.value) : null, cron: cron.value,
       model: model.value, workdir: workdir.value, project_id: Number(project.value), kind: kind.value, ready: ready.checked,
       timeout_minutes: Number(timeout.value) || 30, enabled: enabled.checked,
+      allowed_tools: allowed.value.split('\n').map(x => x.trim()).filter(Boolean), close_tasks: closeTasks.checked,
     };
     onSaved(b.id ? await api('PATCH', `/api/bots/${b.id}`, body) : await api('POST', '/api/bots', body));
   };
@@ -1553,6 +1557,8 @@ function botForm(b, skills, projects, kinds, onSaved, onCancel) {
     h('label', {}, 'Tasks go to project'), project,
     h('label', {}, 'Task kind'), kind,
     h('label', { class: 'row' }, ready, ' Make its tasks ready at once (else backlog and a notification)'),
+    h('label', {}, 'Allowed tools (with any, a run may use only read-only tools, these and report_findings: list every MCP tool it needs)'), allowed,
+    h('label', { class: 'row' }, closeTasks, ' May mark tasks done (report_findings done_tasks; the reason goes on the task\'s thread)'),
     h('label', {}, 'Timeout (minutes)'), timeout,
     h('label', { class: 'row' }, enabled, ' Runs on its cron'),
     h('div', { class: 'row', style: 'margin-top:8px; justify-content:flex-end' },
@@ -1570,13 +1576,14 @@ function botRunsPanel(runs) {
   return h('div', { class: 'panel', style: 'max-width:1000px' },
     h('h3', {}, 'Runs'),
     runs.length ? h('table', {},
-      h('thead', {}, h('tr', {}, ['Started', 'Duration', 'Cost', 'New', 'Resolved', 'Result', 'Session'].map(x => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['Started', 'Duration', 'Cost', 'New', 'Resolved', 'Done', 'Result', 'Session'].map(x => h('th', {}, x)))),
       h('tbody', {}, runs.map(r => h('tr', {},
         h('td', {}, fmtTime(r.started_at)),
         h('td', { class: 'muted small' }, duration(r)),
         h('td', { class: 'muted small' }, '$' + (r.cost_usd || 0).toFixed(2)),
         h('td', {}, String(r.new_count)),
         h('td', {}, String(r.resolved_count)),
+        h('td', {}, String(r.done_count || 0)),
         h('td', { class: r.status === 'failed' ? 'small error-text' : 'small' }, r.status === 'failed' ? 'failed: ' + r.error : r.status),
         h('td', {}, r.session_id ? h('a', { href: `#/session/${r.session_id}` }, '#' + r.session_id) : ''))))) :
       h('p', { class: 'muted' }, 'No runs yet.'));

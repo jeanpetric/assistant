@@ -660,7 +660,7 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		// of the app's tools, and no shell or file edits: it reads untrusted
 		// text, and a shell could call the app's API on localhost.
 		if IsBotSession(sess) {
-			req.DisallowedTools = append(slices.Clone(BotDeniedBuiltins), a.BotDisallowedTools...)
+			a.botTools(bg, sess, &req)
 		}
 		failed := false
 		var wait waitSigns

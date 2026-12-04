@@ -136,6 +136,18 @@ func TestBotMCPTools(t *testing.T) {
 		"findings": []any{map[string]any{"key": "", "title": "T"}}}); !isErr || !strings.HasPrefix(text, "400") {
 		t.Fatalf("empty key: %s", text)
 	}
+	// done_tasks only from a bot with close_tasks.
+	done := map[string]any{"session_id": sess.ID, "findings": []any{}, "done_tasks": []any{map[string]any{"task_id": 1, "reason": "PR merged"}}}
+	if text, isErr := c.tool("report_findings", done); !isErr || !strings.HasPrefix(text, "400") {
+		t.Fatalf("done_tasks without close_tasks: %s", text)
+	}
+	if text, isErr := c.tool("update_bot", map[string]any{"bot_id": b.ID, "close_tasks": true, "allowed_tools": []string{"Bash(gh pr view:*)"}}); isErr ||
+		!strings.Contains(text, `"close_tasks":true`) || !strings.Contains(text, `"allowed_tools":["Bash(gh pr view:*)"]`) {
+		t.Fatalf("update_bot close_tasks: %s", text)
+	}
+	if text, isErr := c.tool("report_findings", done); isErr || !strings.Contains(text, `"done_tasks":1`) {
+		t.Fatalf("done_tasks: %s", text)
+	}
 	if text, isErr := c.tool("delete_bot", map[string]any{"bot_id": b.ID}); isErr {
 		t.Fatalf("delete_bot: %s", text)
 	}
