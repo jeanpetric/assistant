@@ -37,8 +37,11 @@ type Session struct {
 	ReportTo        *int64  `json:"report_to"` // the session told how each of this one's turns ends
 	ClaudeSessionID string  `json:"claude_session_id"`
 	CostUSD         float64 `json:"cost_usd"`
-	Error           string  `json:"error"`
-	LastMessage     string  `json:"last_message,omitempty"`
+	// DurationMS is how long the agent worked in the session: its finished
+	// turns' durations summed, the waits for the user between them left out.
+	DurationMS  int64  `json:"duration_ms"`
+	Error       string `json:"error"`
+	LastMessage string `json:"last_message,omitempty"`
 	// NeedsInput says why the agent is waiting for the user, e.g. it asked a
 	// question; empty when it is not. Cleared when the user continues the session.
 	NeedsInput string `json:"needs_input"`
@@ -82,7 +85,7 @@ type Message struct {
 }
 
 const sessionCols = `s.id, COALESCE(s.task_id, 0), COALESCE(t.title, ''), COALESCE(t.project_id, s.project_id, 0), s.title, s.status, s.mode, s.agent, s.model, s.workdir, s.trigger, s.done_lane_id, s.parent_id,
-	(SELECT MAX(c.id) FROM sessions c WHERE c.parent_id = s.id), s.claude_session_id, s.cost_usd, s.error, s.created_at, s.updated_at,
+	(SELECT MAX(c.id) FROM sessions c WHERE c.parent_id = s.id), s.claude_session_id, s.cost_usd, s.duration_ms, s.error, s.created_at, s.updated_at,
 	COALESCE((SELECT content FROM messages m WHERE m.session_id = s.id AND m.kind IN ('text', 'result', 'error') ORDER BY m.id DESC LIMIT 1), ''),
 	s.summary, s.summary_upto, s.summary_at, COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.session_id = s.id), 0), s.needs_input, s.seen,
 	s.context_tokens, s.context_window,
@@ -97,7 +100,7 @@ func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	var lastID int64
 	var queued string
 	err := sc.Scan(&x.ID, &x.TaskID, &x.TaskTitle, &x.ProjectID, &x.Title, &x.Status, &x.Mode, &x.Agent, &x.Model, &x.Workdir, &x.Trigger,
-		&doneLane, &parent, &child, &x.ClaudeSessionID, &x.CostUSD, &x.Error, &created, &updated, &x.LastMessage,
+		&doneLane, &parent, &child, &x.ClaudeSessionID, &x.CostUSD, &x.DurationMS, &x.Error, &created, &updated, &x.LastMessage,
 		&x.Summary, &x.SummaryUpto, &summaryAt, &lastID, &x.NeedsInput, &x.Seen,
 		&x.ContextTokens, &x.ContextWindow, &queued, &x.NodeID, &x.NodeName, &x.Owned, &reportTo)
 	if err == nil {
@@ -334,6 +337,12 @@ func (s *Store) SetClaudeSessionID(ctx context.Context, id int64, claudeID strin
 func (s *Store) AddSessionCost(ctx context.Context, id int64, usd float64) error {
 	return affected(s.db.ExecContext(ctx,
 		`UPDATE sessions SET cost_usd = cost_usd + ?, updated_at = ? WHERE id = ?`, usd, s.ts(), id))
+}
+
+// AddSessionDuration adds a finished turn's duration to the session's. Like
+// a summary, it is not activity in the session.
+func (s *Store) AddSessionDuration(ctx context.Context, id int64, d time.Duration) error {
+	return affected(s.db.ExecContext(ctx, `UPDATE sessions SET duration_ms = duration_ms + ? WHERE id = ?`, d.Milliseconds(), id))
 }
 
 // SetSessionContext records how full the session's context is; a zero

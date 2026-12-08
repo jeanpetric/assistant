@@ -1421,3 +1421,27 @@ func TestSessionsRunInLocalWorkdirs(t *testing.T) {
 		t.Fatalf("agent ran in %q", last.Workdir)
 	}
 }
+
+func TestSessionDurationSumsTurns(t *testing.T) {
+	a, r := newApp(t)
+	ctx := context.Background()
+	r.fail = func(agent.Request) error { time.Sleep(20 * time.Millisecond); return nil }
+	sess, err := a.StartSession(ctx, StartOpts{Prompt: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	got, _ := a.Store.Session(ctx, sess.ID)
+	if got.DurationMS < 20 {
+		t.Fatalf("one turn: duration %dms", got.DurationMS)
+	}
+	time.Sleep(50 * time.Millisecond) // the wait between turns is not counted
+	if _, err := a.SendMessage(ctx, sess.ID, "second"); err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	got, _ = a.Store.Session(ctx, sess.ID)
+	if got.DurationMS < 40 || got.DurationMS >= 90 {
+		t.Fatalf("two turns: duration %dms", got.DurationMS)
+	}
+}

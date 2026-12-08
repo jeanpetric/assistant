@@ -60,6 +60,14 @@ function fmtTime(ts) {
   return ts ? new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
 }
 
+// fmtDuration shows milliseconds as 42s, 12m 5s or 1h 3m.
+function fmtDuration(ms) {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+  return Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm';
+}
+
 // <input type="datetime-local"> works in local time without a zone.
 function toLocalInput(ts) {
   if (!ts) return '';
@@ -1347,6 +1355,8 @@ function sessionComponent(session, messages, task) {
       s.child_id ? h('a', { class: 'small', href: sessionHref({ task_id: s.task_id, id: s.child_id }) }, `continued in #${s.child_id} →`) : null,
       s.report_to ? h('a', { class: 'small', href: `#/session/${s.report_to}`, title: 'This session reports how each turn ends to that one' }, `reports to #${s.report_to}`) : null,
       s.cost_usd ? h('span', { class: 'muted small' }, '$' + s.cost_usd.toFixed(2)) : null,
+      s.duration_ms ? h('span', { class: 'muted small', title: 'How long the agent worked: its finished turns summed, waits for you left out' },
+        '⏱ ' + fmtDuration(s.duration_ms)) : null,
       h('span', { class: 'muted small' }, fmtTime(s.created_at)),
       s.memorizing ? h('span', { class: 'badge' }, h('span', { class: 'pulse' }), 'updating memory') : null,
     ].filter(Boolean));
@@ -1570,8 +1580,7 @@ function botForm(b, skills, projects, kinds, onSaved, onCancel) {
 function botRunsPanel(runs) {
   const duration = r => {
     if (!r.finished_at) return r.status === 'running' ? 'running…' : '';
-    const s = Math.round((new Date(r.finished_at) - new Date(r.started_at)) / 1000);
-    return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+    return fmtDuration(new Date(r.finished_at) - new Date(r.started_at));
   };
   return h('div', { class: 'panel', style: 'max-width:1000px' },
     h('h3', {}, 'Runs'),

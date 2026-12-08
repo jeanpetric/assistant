@@ -874,6 +874,23 @@ ALTER TABLE bots ADD COLUMN allowed_tools TEXT NOT NULL DEFAULT '';
 ALTER TABLE bots ADD COLUMN close_tasks INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE bot_runs ADD COLUMN done_count INTEGER NOT NULL DEFAULT 0;
 `,
+	// How long the agent worked in a session: its turns' durations summed.
+	// Existing sessions get it from their transcripts: a turn runs from its
+	// prompt (a user text message) to the last message before the next one.
+	`
+ALTER TABLE sessions ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0;
+WITH numbered AS (
+	SELECT session_id, created_at,
+		SUM(CASE WHEN role = 'user' AND kind = 'text' THEN 1 ELSE 0 END) OVER (PARTITION BY session_id ORDER BY id) AS turn
+	FROM messages
+), turns AS (
+	SELECT session_id, MAX(created_at) - MIN(created_at) AS ms FROM numbered WHERE turn > 0 GROUP BY session_id, turn
+), totals AS (
+	SELECT session_id, SUM(ms) AS ms FROM turns GROUP BY session_id
+)
+UPDATE sessions SET duration_ms = (SELECT ms FROM totals WHERE totals.session_id = sessions.id)
+	WHERE id IN (SELECT session_id FROM totals);
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

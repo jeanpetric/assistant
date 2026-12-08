@@ -651,6 +651,7 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		log.Printf("session %d: session prompt: %v", sess.ID, err)
 	}
 
+	started := time.Now()
 	go func() {
 		defer a.wg.Done()
 		bg := context.Background()
@@ -711,6 +712,7 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		case failed:
 			status = store.StatusError
 		}
+		a.Store.AddSessionDuration(bg, sess.ID, time.Since(started))
 		a.Store.SetSessionStatus(bg, sess.ID, status, msg)
 		a.recordPR(bg, sess.TaskID, prs)
 		if answersQuestion(sess, prompt) {

@@ -1546,3 +1546,59 @@ func TestQueuedMessagesMigrationKeepsSessions(t *testing.T) {
 		t.Fatalf("%d queued messages left", left)
 	}
 }
+
+func TestSessionDurationMigrationSumsTurns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(migrations) - 1 // before durations
+	for _, m := range migrations[:n] {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		fmt.Sprintf(`PRAGMA user_version = %d`, n),
+		`INSERT INTO sessions (id, title, status, mode, workdir, trigger, claude_session_id, cost_usd, created_at, updated_at)
+			VALUES (1, 'work', 'idle', 'plan', '/repo', 'manual', 'c-1', 1.5, 0, 0),
+			(2, 'empty', 'idle', 'plan', '/repo', 'manual', '', 0, 0, 0)`,
+		// Turn 1 takes 5s, then the user waits 100s, turn 2 takes 7s.
+		`INSERT INTO messages (session_id, role, kind, content, created_at) VALUES
+			(1, 'user', 'text', 'hello', 1000),
+			(1, 'assistant', 'tool_use', 'Read', 3000),
+			(1, 'tool', 'tool_result', 'x', 4000),
+			(1, 'system', 'result', 'done', 6000),
+			(1, 'user', 'text', 'more', 106000),
+			(1, 'system', 'result', 'done', 113000)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	sess, err := s.Session(ctx, 1)
+	if err != nil || sess.DurationMS != 12000 || sess.Title != "work" || sess.CostUSD != 1.5 {
+		t.Fatalf("session = %+v, %v", sess, err)
+	}
+	if msgs, _ := s.Messages(ctx, 1, 0); len(msgs) != 6 {
+		t.Fatalf("messages = %+v", msgs)
+	}
+	if empty, _ := s.Session(ctx, 2); empty.DurationMS != 0 {
+		t.Fatalf("empty session duration = %d", empty.DurationMS)
+	}
+	if err := s.AddSessionDuration(ctx, 1, 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if sess, _ := s.Session(ctx, 1); sess.DurationMS != 15000 {
+		t.Fatalf("after a turn: %d", sess.DurationMS)
+	}
+}

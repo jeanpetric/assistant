@@ -23,6 +23,13 @@ func TestBotsPage(t *testing.T) {
 		t.Fatal("app.js lacks the bots section")
 	}
 	code := js[start:end]
+	// The page uses fmtDuration from the shared helpers.
+	fs := bytes.Index(js, []byte("function fmtDuration("))
+	if fs < 0 {
+		t.Fatal("app.js lacks fmtDuration")
+	}
+	fe := fs + bytes.Index(js[fs:], []byte("\n}\n")) + 3
+	code = append(append([]byte{}, js[fs:fe]...), code...)
 	if bytes.Contains(code, []byte("innerHTML")) {
 		t.Fatal("the bots page uses innerHTML")
 	}
