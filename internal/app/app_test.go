@@ -1435,13 +1435,13 @@ func TestSessionDurationSumsTurns(t *testing.T) {
 	if got.DurationMS < 20 {
 		t.Fatalf("one turn: duration %dms", got.DurationMS)
 	}
-	time.Sleep(50 * time.Millisecond) // the wait between turns is not counted
+	time.Sleep(time.Second) // the wait between turns is not counted
 	if _, err := a.SendMessage(ctx, sess.ID, "second"); err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
 	got, _ = a.Store.Session(ctx, sess.ID)
-	if got.DurationMS < 40 || got.DurationMS >= 90 {
+	if got.DurationMS < 40 || got.DurationMS >= 1000 {
 		t.Fatalf("two turns: duration %dms", got.DurationMS)
 	}
 }

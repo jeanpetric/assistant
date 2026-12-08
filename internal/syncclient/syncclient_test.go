@@ -289,7 +289,6 @@ func TestOfflineChangesWaitAndArrive(t *testing.T) {
 			has(t, shared, "shared", b.st)
 
 			h.f.mode.Store(mode)
-			before := time.Now()
 			var offline []int64
 			for i := range 5 {
 				offline = append(offline, create(t, a.st, fmt.Sprint("a offline ", i)))
@@ -297,12 +296,20 @@ func TestOfflineChangesWaitAndArrive(t *testing.T) {
 			}
 			rename(t, b.st, shared, "renamed offline")
 			eventually(t, "a offline", func() bool { s := a.status(t); return !s.Online && s.Error != "" })
-			if s := a.status(t); s.Pending != 5 || s.SyncedAt == nil || s.SyncedAt.After(before) {
-				t.Fatalf("offline status %+v", s)
+			// A long-poll pull that got past the hub before it went down
+			// may still end well, so SyncedAt is taken once that settled.
+			time.Sleep(1500 * time.Millisecond)
+			eventually(t, "a offline", func() bool { s := a.status(t); return !s.Online && s.Error != "" })
+			offlineAt := a.status(t)
+			if offlineAt.Pending != 5 || offlineAt.SyncedAt == nil {
+				t.Fatalf("offline status %+v", offlineAt)
 			}
 			// The app goes on: more changes, ids from the blocks in hand.
 			rename(t, a.st, offline[0], "a offline 0, edited")
 			time.Sleep(100 * time.Millisecond)
+			if s := a.status(t); s.Online || !s.SyncedAt.Equal(*offlineAt.SyncedAt) {
+				t.Fatalf("synced while the hub was down: %+v, before %+v", s, offlineAt)
+			}
 
 			h.f.mode.Store(up)
 			all := []*store.Store{h.st, a.st, b.st}
