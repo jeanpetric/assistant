@@ -260,6 +260,9 @@ type WorkflowRunStep struct {
 	ExitCode       *int       `json:"exit_code"`
 	StartedAt      *time.Time `json:"started_at"`
 	FinishedAt     *time.Time `json:"finished_at"`
+	// SessionDurationMS is how long the step's session worked (its
+	// duration_ms), read with the step; 0 without a session.
+	SessionDurationMS int64 `json:"session_duration_ms"`
 }
 
 // Passed tells whether the step counts as passed.
@@ -458,14 +461,15 @@ func setRunTaskStatus(ctx context.Context, tx *sql.Tx, runID int64, runStatus st
 	return err
 }
 
-const stepCols = `id, run_id, phase, step_id, status, session_id, fixer_session_id, verdict, summary, findings, output, exit_code, started_at, finished_at
+const stepCols = `id, run_id, phase, step_id, status, session_id, fixer_session_id, verdict, summary, findings, output, exit_code, started_at, finished_at,
+	COALESCE((SELECT duration_ms FROM sessions WHERE sessions.id = workflow_steps.session_id), 0)
 	FROM workflow_steps`
 
 func scanRunStep(row interface{ Scan(...any) error }) (WorkflowRunStep, error) {
 	var st WorkflowRunStep
 	var sess, fixer, exit, started, finished sql.NullInt64
 	if err := row.Scan(&st.ID, &st.RunID, &st.Phase, &st.StepID, &st.Status, &sess, &fixer, &st.Verdict, &st.Summary, &st.Findings,
-		&st.Output, &exit, &started, &finished); err != nil {
+		&st.Output, &exit, &started, &finished, &st.SessionDurationMS); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrNotFound
 		}

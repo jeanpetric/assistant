@@ -599,7 +599,7 @@ func (s *Server) mcpTools() []mcpTool {
 		{
 			Name: "get_workflow",
 			Description: "A task's workflow: run, its latest run (status running, needs_you with reason, done, stopped or rejected; phase, round, " +
-				"its copy of the workflow and per step status, session_id, fixer_session_id, summary, findings, a command's output and exit_code), " +
+				"its copy of the workflow and per step status, session_id, session_duration_ms (how long its session worked, finished turns summed; 0 without one), fixer_session_id, summary, findings, a command's output and exit_code), " +
 				"null if it never ran one; workflow, the name of the one start_workflow starts (the kind's, else the built-in Conversation).",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
 			call:        byID("GET", "/api/tasks/%d/workflow", "task_id", false),

@@ -80,7 +80,9 @@ One Go binary, one SQLite file, no JavaScript build step.
   findings), then the phase again, up to its rounds. The workflow sets the task's status: *Running*, *Needs
   you* when it waits for you (a conversation's turn, a gate, a step that failed without a fix),
   *For review* once done; *Stop* or *Reject* put the task back in the backlog with the reason on
-  its thread. Transition rules and skill automations from before workflows are kept, switched off.
+  its thread. The task's workflow panel shows next to each step's session how long it worked (⏱, its
+  finished turns summed; fixers, commands and gates have none) and in its head the steps' sum.
+  Transition rules and skill automations from before workflows are kept, switched off.
 - **Skills**: prompt templates an agent applies, as a workflow's step or by hand with *Run
   skill…* (*Settings → Skills*). A skill can use its own model for its turn and keep the reply as
   an **artifact** shown on the task. Ships with a *Research summary* skill.

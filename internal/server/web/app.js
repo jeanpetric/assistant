@@ -2129,7 +2129,9 @@ function workflowPanel(taskId, initial, { openSession, changed }) {
               h('span', { class: 'badge step-' + st.status }, stepStatusText[st.status] || st.status),
               h('span', { class: 'grow' }, def.name, h('span', { class: 'muted small' }, ' · ' + def.type),
                 def.fixer_skill_id && i === run.phase ? h('span', { class: 'muted small' }, ` · rounds ${run.round}/${def.max_rounds}`) : null),
-              sessionLink(st.session_id, 'session'), sessionLink(st.fixer_session_id, 'fixer'),
+              sessionLink(st.session_id, 'session'),
+              st.session_id && st.session_duration_ms ? h('span', { class: 'muted small', title: 'How long the step\'s session worked: its finished turns summed' }, '⏱ ' + fmtDuration(st.session_duration_ms)) : null,
+              sessionLink(st.fixer_session_id, 'fixer'),
               gateWaits ? h('button', { class: 'small', onclick: () => act('POST', `/api/workflow-steps/${st.id}/approve`, {}) }, 'Approve') : null,
               gateWaits ? h('button', {
                 class: 'ghost small', onclick: () => {
@@ -2145,8 +2147,10 @@ function workflowPanel(taskId, initial, { openSession, changed }) {
         }));
     });
     const status = run.status === 'needs_you' ? '✋ needs you' : run.status;
+    const worked = run.steps.reduce((sum, st) => sum + (st.session_id ? st.session_duration_ms || 0 : 0), 0);
     el.replaceChildren(
-      h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Workflow ${run.workflow.name}`, h('span', { class: 'muted small' }, ` · phase ${Math.min(run.phase + 1, run.workflow.phases.length)}/${run.workflow.phases.length} · ${status}`)), controls),
+      h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Workflow ${run.workflow.name}`, h('span', { class: 'muted small' }, ` · phase ${Math.min(run.phase + 1, run.workflow.phases.length)}/${run.workflow.phases.length} · ${status}`),
+        worked ? h('span', { class: 'muted small', title: 'How long the steps\' sessions worked, summed (fixers left out)' }, ` · ⏱ ${fmtDuration(worked)}`) : null), controls),
       ...[run.reason ? h('p', { class: run.status === 'needs_you' ? 'wf-reason needs' : 'wf-reason muted small' }, run.reason) : null].filter(Boolean),
       ...phases);
   };
