@@ -672,8 +672,8 @@ func stepOfSession(run store.WorkflowRun, sessionID int64) (store.WorkflowRunSte
 	return store.WorkflowRunStep{}, false
 }
 
-// RecoverWorkflows picks up this node's runs after a restart: a step whose
-// session or command died with the app needs the user (commands don't run
+// RecoverWorkflows picks up this node's runs after a restart (after
+// RecoverTerminals): a step whose session or command died with the app needs the user (commands don't run
 // again by themselves: one may count a round); a gate keeps waiting; a run
 // between steps goes on.
 func (a *App) RecoverWorkflows(ctx context.Context) error {
@@ -694,6 +694,8 @@ func (a *App) RecoverWorkflows(ctx context.Context) error {
 			for _, st := range run.PhaseSteps(run.Phase) {
 				def, _ := run.Workflow.Step(st.Phase, st.StepID)
 				switch {
+				case st.Status == store.StepRunning && st.SessionID != nil && a.isRunning(*st.SessionID):
+					// Its turn ran on in tmux and is read again (RecoverTerminals).
 				case st.Status == store.StepRunning && def.Type == store.StepConversation:
 					st.Status, st.Summary = store.StepWaiting, "the app restarted during the agent's turn"
 					a.saveStep(ctx, st)

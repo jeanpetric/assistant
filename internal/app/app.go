@@ -73,7 +73,7 @@ type App struct {
 	Now            func() time.Time
 
 	mu       sync.Mutex
-	running  map[int64]context.CancelFunc
+	running  map[int64]context.CancelCauseFunc
 	turns    map[int64]int64 // per session, how many turns this process started (see report)
 	stopping bool            // set by Shutdown: cancelled turns end as interrupted, not cancelled
 	wg       sync.WaitGroup
@@ -121,6 +121,13 @@ type App struct {
 	BotDisallowedTools []string
 	botMinute          time.Duration  // a bot's timeout unit; tests shorten it
 	botTimedOut        map[int64]bool // bot runs' sessions cancelled for their timeout; under mu
+
+	// Terminals, when set, runs the turns of claude sessions on tasks in
+	// tmux sessions (see terminal.go); IdleTimeout stops a CLI that long
+	// without a turn, OpenCommand opens a shell command in a terminal window.
+	Terminals   Terminals
+	IdleTimeout time.Duration
+	OpenCommand func(command string) error
 }
 
 const (
@@ -167,7 +174,7 @@ func (a *App) SyncStatus(ctx context.Context) (SyncStatus, error) {
 
 func New(s *store.Store, r agent.Runner, workdir, mode string) *App {
 	return &App{Store: s, Runner: r, DefaultWorkdir: workdir, DefaultMode: mode, Now: time.Now,
-		running: map[int64]context.CancelFunc{}, turns: map[int64]int64{}, limits: map[int64]agent.RateLimits{}, summarizing: map[int64]context.CancelFunc{},
+		running: map[int64]context.CancelCauseFunc{}, turns: map[int64]int64{}, limits: map[int64]agent.RateLimits{}, summarizing: map[int64]context.CancelFunc{},
 		memorizing: map[int64]context.CancelFunc{}, memorizeAgain: map[int64]bool{}, memoryLocks: map[int64]*sync.Mutex{},
 		filling: map[int64]context.CancelFunc{}, slackKick: make(chan struct{}, 1), slackStatus: map[int64]SlackStatus{},
 		botMinute: time.Minute, botTimedOut: map[int64]bool{}}
@@ -181,8 +188,9 @@ func (a *App) Wait() { a.wg.Wait() }
 func (a *App) Shutdown() {
 	a.mu.Lock()
 	a.stopping = true
+	// A turn in a tmux session runs on there; the next start picks it up.
 	for _, cancel := range a.running {
-		cancel()
+		cancel(agent.ErrDetach)
 	}
 	for _, cancel := range a.summarizing {
 		cancel()
@@ -589,7 +597,7 @@ func (a *App) Cancel(ctx context.Context, sessionID int64) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if cancel, ok := a.running[sessionID]; ok {
-		cancel()
+		cancel(nil)
 	}
 	return nil
 }
@@ -613,16 +621,23 @@ func (a *App) DeleteQueuedMessage(ctx context.Context, id int64) error {
 // launch runs one turn in the background. done, if set, runs after the turn
 // with its final status instead of the usual move to the done lane.
 func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx context.Context, status string)) error {
-	ctx, cancel := context.WithCancel(context.Background())
+	return a.launchTurn(sess, prompt, resumeID, false, done)
+}
+
+// launchTurn is launch; with observe, the turn is under way in the session's
+// tmux session already (see agent.Request.Observe), and an empty prompt is
+// not recorded: the turn's prompt was.
+func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bool, done func(ctx context.Context, status string)) error {
+	ctx, cancel := context.WithCancelCause(context.Background())
 	a.mu.Lock()
 	if _, busy := a.running[sess.ID]; busy {
 		a.mu.Unlock()
-		cancel()
+		cancel(nil)
 		return ErrBusy
 	}
 	if a.stopping {
 		a.mu.Unlock()
-		cancel()
+		cancel(nil)
 		return ErrStopping
 	}
 	a.running[sess.ID] = cancel
@@ -642,8 +657,10 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 	if err := a.Store.SetSessionStatus(ctx, sess.ID, store.StatusRunning, ""); err != nil {
 		log.Printf("session %d: %v", sess.ID, err)
 	}
-	if _, err := a.Store.AddMessage(ctx, store.Message{SessionID: sess.ID, Role: "user", Kind: "text", Content: prompt}); err != nil {
-		log.Printf("session %d: %v", sess.ID, err)
+	if !observe || prompt != "" {
+		if _, err := a.Store.AddMessage(ctx, store.Message{SessionID: sess.ID, Role: "user", Kind: "text", Content: prompt}); err != nil {
+			log.Printf("session %d: %v", sess.ID, err)
+		}
 	}
 
 	system, err := a.sessionPrompt(ctx, sess)
@@ -656,7 +673,7 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		defer a.wg.Done()
 		bg := context.Background()
 		req := agent.Request{Agent: sess.Agent, Prompt: prompt, Workdir: sess.Workdir, Mode: sess.Mode, Model: sess.Model, ResumeID: resumeID,
-			SystemPrompt: system}
+			SystemPrompt: system, Tmux: a.tmuxName(sess), Observe: observe}
 		// A bot's session, the user's turns in it too, has only report_findings
 		// of the app's tools, and no shell or file edits: it reads untrusted
 		// text, and a shell could call the app's API on localhost.
@@ -667,7 +684,17 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		var wait waitSigns
 		var prs openedPRs
 		var model string // as the CLI names it
+		waiting := false // the CLI waits in its terminal for the user's permission
 		err := a.Runner.Run(ctx, req, func(ev agent.Event) {
+			if ev.Kind == "waiting" {
+				waiting = true
+				a.needsInput(bg, sess, "waits for your permission in its terminal")
+				return
+			}
+			if waiting {
+				waiting = false
+				a.Store.SetSessionNeedsInput(bg, sess.ID, "")
+			}
 			wait.see(ev)
 			prs.see(ev)
 			if ev.ClaudeSessionID != "" && ev.ClaudeSessionID != sess.ClaudeSessionID {
@@ -727,7 +754,7 @@ func (a *App) launch(sess store.Session, prompt, resumeID string, done func(ctx 
 		a.mu.Lock()
 		delete(a.running, sess.ID)
 		a.mu.Unlock()
-		cancel()
+		cancel(nil)
 		// A message the user queued meanwhile goes next, before the skills and
 		// moves that follow a turn: those wait for the turn it starts. A
 		// stopped turn keeps the queue until a later one ends.
@@ -1056,7 +1083,7 @@ func (a *App) RunAutoArchive(ctx context.Context) error {
 	return err
 }
 
-// RunScheduler checks bots, due reminders and auto-archive every interval until ctx is done.
+// RunScheduler checks bots, due reminders, auto-archive and the tmux sessions every interval until ctx is done.
 // A hub runs none of them: each node runs its own (see DueBots, DueTasks).
 func (a *App) RunScheduler(ctx context.Context, interval time.Duration) {
 	if a.SyncRole == RoleHub {
@@ -1073,6 +1100,9 @@ func (a *App) RunScheduler(ctx context.Context, interval time.Duration) {
 		}
 		if err := a.RunAutoArchive(ctx); err != nil {
 			log.Printf("archive: %v", err)
+		}
+		if err := a.RunTerminals(ctx); err != nil {
+			log.Printf("tmux: %v", err)
 		}
 		select {
 		case <-ctx.Done():

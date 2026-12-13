@@ -44,6 +44,23 @@ One Go binary, one SQLite file, no JavaScript build step.
   Reply to continue a session (`claude --resume`), stop it, resume one interrupted by a restart,
   or copy the resume command to continue in a terminal. Messages render as Markdown, tool calls
   fold into one collapsed group per run, and a *Working…* line shows the turn's elapsed time.
+- **Sessions in tmux**: a Claude session on a task (not a bot's) runs the interactive `claude`
+  in its own tmux session, `asst-t<task>-s<session>`. The app pastes each message into it,
+  reads the transcript from the JSONL claude writes (`~/.claude/projects/…`) and learns from
+  claude's hooks (passed with `--settings`; they append to `~/.assistant/tmux/<name>.events`
+  through `assistant hook`) when it is up, when a turn ends and when it waits for a permission
+  (the session then *needs you*: approve it in the terminal). *Open in terminal* on the session
+  head (API `POST /api/sessions/{id}/terminal`, MCP `open_terminal`) opens it in the `terminal`
+  app, or copies `tmux attach -t …` when it can't. What you type there shows in the app as
+  your message and the agent's turn. *Stop* interrupts the turn (Escape); restarting the app
+  doesn't: the turn runs on and is read again on the next start. A claude idle for
+  `idle_minutes` is stopped, the tmux session stays, and the next message or *Open in terminal*
+  resumes it (`--resume`). Once the task is done or archived (or the session gone) its tmux
+  sessions are killed. `AskUserQuestion` is off in tmux: the agent asks in its reply. claude's question whether to
+  trust a new folder is answered yes (print mode skips it too): you chose the directory. Rate
+  limits aren't in the transcript, so a tmux session shows none; sessions without a task,
+  bots', Gemini's and the forks that write summaries and memories still run with `claude -p`,
+  and so does everything with `"tmux": ""`.
 - **Gemini sessions**: pick *Gemini CLI* as a session's agent to run it on `gemini` instead of
   `claude`; modes map to its approval modes (autopilot is `yolo`). Gemini cannot fork a
   conversation, so its sessions' summaries and memory updates are written from the transcript
@@ -177,16 +194,25 @@ Settings live in `~/.assistant/config.json` (created with defaults on first run)
   "sync_listen": "",
   "sync_server": "",
   "sync_key": "~/.assistant/sync_ed25519",
-  "slack_token_file": "~/.assistant/slack_token"
+  "slack_token_file": "~/.assistant/slack_token",
+  "tmux": "tmux",
+  "idle_minutes": 30,
+  "terminal": "Terminal"
 }
 ```
 
 Every key also has a flag that overrides the file for one run: `-port`, `-db`, `-claude`,
-`-claude-args`, `-gemini`, `-gemini-args`, `-workdir`, `-agent`, `-mode`, `-sync-listen`, `-sync-server`, `-sync-key`, `-slack-token-file`, plus `-config` to point at another file. Avoid ports
+`-claude-args`, `-gemini`, `-gemini-args`, `-workdir`, `-agent`, `-mode`, `-sync-listen`, `-sync-server`, `-sync-key`, `-slack-token-file`,
+`-tmux`, `-idle-minutes`, `-terminal`, plus `-config` to point at another file. Avoid ports
 6665–6669: browsers refuse them.
 
 Agents run with your user's permissions. The server only binds to 127.0.0.1 and rejects
 non-JSON writes, foreign `Origin`s and foreign `Host` headers so that web pages can't drive it.
+
+`tmux` is the tmux binary Claude sessions on tasks run in (see *Sessions in tmux*); `""`
+runs them with `claude -p` as before, as does a tmux not found. `idle_minutes` stops a tmux
+session's idle claude (0: never). `terminal` is the app *Open in terminal* uses: `Terminal`,
+`iTerm` or `Ghostty`.
 
 `sync_listen` (e.g. `127.0.0.1:6768`) makes this node the sync hub: a second listener serves
 only `/sync/*` (push, pull, lease, snapshot, hello), and only to requests signed by a key in

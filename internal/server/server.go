@@ -88,6 +88,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/sessions/{id}", s.getSession)
 	m.HandleFunc("POST /api/sessions/{id}/messages", s.sendMessage)
 	m.HandleFunc("POST /api/sessions/{id}/cancel", s.cancelSession)
+	m.HandleFunc("POST /api/sessions/{id}/terminal", s.openTerminal)
 	m.HandleFunc("DELETE /api/sessions/{id}/needs-input", s.dismissNeedsInput)
 	m.HandleFunc("POST /api/sessions/{id}/resume", s.resumeSession)
 	m.HandleFunc("POST /api/sessions/{id}/handoff", s.handoffSession)
@@ -200,7 +201,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
 		errors.Is(err, app.ErrNotOnTask), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
 		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),
-		errors.Is(err, app.ErrBadStatus), errors.Is(err, app.ErrBadFindings):
+		errors.Is(err, app.ErrBadStatus), errors.Is(err, app.ErrBadFindings), errors.Is(err, app.ErrNoTerminal):
 		status = http.StatusBadRequest
 	case errors.Is(err, app.ErrGitHub):
 		status = http.StatusBadGateway

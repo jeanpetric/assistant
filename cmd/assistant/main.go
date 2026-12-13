@@ -43,11 +43,22 @@ func main() {
 	flag.StringVar(&f.SyncServer, "sync-server", "", "sync hub to keep this node in sync with, e.g. https://assistant.example.com; empty: no sync (config: sync_server)")
 	flag.StringVar(&f.SyncKey, "sync-key", "", "Ed25519 key signing sync requests, created if missing (config: sync_key)")
 	flag.StringVar(&f.SlackTokenFile, "slack-token-file", "", "file holding the Slack bot token; missing or empty: Slack off (config: slack_token_file)")
+	flag.StringVar(&f.Tmux, "tmux", "", "tmux binary claude sessions on tasks run in, each in its own tmux session; \"\" (config only) runs them with claude -p (config: tmux)")
+	flag.IntVar(&f.IdleMinutes, "idle-minutes", 0, "stop a tmux session's claude after this many minutes without a turn; 0 never (config: idle_minutes, default 30)")
+	flag.StringVar(&f.Terminal, "terminal", "", "terminal app \"Open in terminal\" uses: Terminal, iTerm or Ghostty (config: terminal)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: assistant [flags]\n       assistant [flags] sync <command> (assistant sync for the commands)\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	// A claude hook in a tmux session: its input goes to the events file.
+	if flag.Arg(0) == "hook" && flag.NArg() == 2 {
+		if err := agent.AppendHook(flag.Arg(1), os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, "assistant hook:", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	cfg, err := config.Load(*configPath, home)
 	if err != nil {
@@ -82,6 +93,12 @@ func main() {
 			cfg.SyncKey = f.SyncKey
 		case "slack-token-file":
 			cfg.SlackTokenFile = f.SlackTokenFile
+		case "tmux":
+			cfg.Tmux = f.Tmux
+		case "idle-minutes":
+			cfg.IdleMinutes = f.IdleMinutes
+		case "terminal":
+			cfg.Terminal = f.Terminal
 		}
 	})
 	if flag.Arg(0) == "sync" {
@@ -112,8 +129,15 @@ func main() {
 		log.Fatal(err)
 	}
 
+	claude := agent.Runner(agent.ClaudeRunner{Command: cfg.Claude, ExtraArgs: strings.Fields(cfg.ClaudeArgs)})
+	tmux, err := tmuxRunner(cfg, claude)
+	if err != nil {
+		log.Printf("tmux off, sessions run with claude -p: %v", err)
+	} else if tmux != nil {
+		claude = tmux
+	}
 	runner := agent.Runners{
-		agent.Claude: agent.ClaudeRunner{Command: cfg.Claude, ExtraArgs: strings.Fields(cfg.ClaudeArgs)},
+		agent.Claude: claude,
 		agent.Gemini: agent.GeminiRunner{Command: cfg.Gemini, ExtraArgs: strings.Fields(cfg.GeminiArgs)},
 	}
 	if cfg.Agent != "" && !slices.Contains(agent.Agents, cfg.Agent) {
@@ -124,6 +148,11 @@ func main() {
 	}
 	a := app.New(st, runner, cfg.Workdir, cfg.Mode)
 	a.DefaultAgent = cfg.Agent
+	if tmux != nil {
+		a.Terminals = tmux
+		a.IdleTimeout = time.Duration(cfg.IdleMinutes) * time.Minute
+		a.OpenCommand = terminalOpener(cfg.Terminal)
+	}
 	switch {
 	case cfg.SyncListen != "":
 		a.SyncRole = app.RoleHub
@@ -131,6 +160,8 @@ func main() {
 		a.SyncRole, a.SyncServer = app.RoleClient, cfg.SyncServer
 	}
 	if a.SyncRole != app.RoleHub { // a hub is only the shared database
+		// First: a workflow step whose turn is picked up goes on.
+		a.RecoverTerminals(ctx)
 		if err := a.RecoverWorkflows(ctx); err != nil {
 			log.Printf("workflows: %v", err)
 		}

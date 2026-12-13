@@ -1096,10 +1096,27 @@ type sessionOut struct {
 	Limits      agent.RateLimits `json:"limits"`
 	Summarizing bool             `json:"summarizing"`
 	Memorizing  bool             `json:"memorizing"` // its task's memories are being updated
+	// Terminal is the shell command that opens the session's tmux session;
+	// empty if it runs in none.
+	Terminal string `json:"terminal,omitempty"`
 }
 
 func (s *Server) withLimits(x store.Session) sessionOut {
-	return sessionOut{x, s.app.Limits(x.ID), s.app.Summarizing(x.ID), s.app.Memorizing(x.ID)}
+	return sessionOut{x, s.app.Limits(x.ID), s.app.Summarizing(x.ID), s.app.Memorizing(x.ID), s.app.TerminalCommand(x)}
+}
+
+func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := s.app.OpenTerminal(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {

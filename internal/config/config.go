@@ -31,6 +31,15 @@ type Config struct {
 	// SlackTokenFile holds the Slack bot token (xoxb-…); a missing or empty
 	// file leaves Slack off.
 	SlackTokenFile string `json:"slack_token_file"`
+	// Tmux is the tmux binary that runs claude sessions on tasks, each in its
+	// own tmux session; empty runs them in print mode (claude -p).
+	Tmux string `json:"tmux"`
+	// IdleMinutes stops a tmux session's claude after that long without a
+	// turn (the session stays; the next message resumes it); 0 never does.
+	IdleMinutes int `json:"idle_minutes"`
+	// Terminal is the app "Open in terminal" opens a tmux session in:
+	// Terminal, iTerm or Ghostty.
+	Terminal string `json:"terminal"`
 }
 
 func Defaults(home string) Config {
@@ -44,6 +53,9 @@ func Defaults(home string) Config {
 		Mode:           "bypassPermissions",
 		SyncKey:        filepath.Join(home, ".assistant", "sync_ed25519"),
 		SlackTokenFile: filepath.Join(home, ".assistant", "slack_token"),
+		Tmux:           "tmux",
+		IdleMinutes:    30,
+		Terminal:       "Terminal",
 	}
 }
 

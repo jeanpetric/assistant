@@ -74,6 +74,13 @@ type Request struct {
 	// AllowedTools are tools the turn may use without asking (claude
 	// --allowedTools): a name or a rule, e.g. "Bash(gh pr view:*)".
 	AllowedTools []string
+	// Tmux names the tmux session the turn runs in (see TmuxRunner); empty
+	// runs it in print mode.
+	Tmux string
+	// Observe: the turn is already under way in the tmux session (the user
+	// typed Prompt in its terminal, or it ran on while the app was away, with
+	// no Prompt); the runner only reads it.
+	Observe bool
 }
 
 type Runner interface {

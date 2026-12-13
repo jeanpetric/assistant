@@ -41,6 +41,15 @@ async function api(method, path, body) {
   return data;
 }
 
+// openTerminal opens a session's tmux session in a terminal window; if the
+// terminal app could not, its command goes to the clipboard to run by hand.
+async function openTerminal(s) {
+  const out = await api('POST', `/api/sessions/${s.id}/terminal`);
+  if (out.opened) return toast('Opened in the terminal');
+  await navigator.clipboard.writeText(out.command).catch(() => {});
+  toast(`Could not open the terminal (${out.error}); copied: ${out.command}`);
+}
+
 function toast(msg) {
   const el = h('div', { class: 'toast' }, msg);
   document.body.append(el);
@@ -1363,6 +1372,9 @@ function sessionComponent(session, messages, task) {
     const actions = h('div', { class: 'session-actions' }, ...[
       running && owned ? h('button', { class: 'danger small', onclick: () => api('POST', `/api/sessions/${s.id}/cancel`) }, 'Stop') : null,
       resumable ? h('button', { class: 'small', title: 'Continue this session where it stopped', onclick: doResume }, 'Resume') : null,
+      s.terminal && s.claude_session_id ? h('button', {
+        class: 'ghost small', title: 'Open the session\'s tmux session in a terminal: ' + s.terminal, onclick: () => openTerminal(s),
+      }, 'Open in terminal') : null,
       !running && !s.memorizing && task?.memories.length && s.claude_session_id ? h('button', {
         class: 'ghost small', title: 'Update the task\'s memories with what this session found out (it also happens after every turn)',
         onclick: async () => {
