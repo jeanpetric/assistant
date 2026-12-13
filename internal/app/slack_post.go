@@ -22,16 +22,18 @@ type SlackSent struct {
 // SlackFromUser marks the user's messages in Slack, where the bot posts them.
 const SlackFromUser = "_(iz assistenta)_"
 
-// slackTo is where in Slack a task message goes: the channel, and the
-// thread's root ts ("": top level).
+// slackTo is where in Slack a task message goes: the connection's
+// channel, and the thread's root ts ("": top level).
 type slackTo struct {
-	c      store.SlackChannel
+	c      store.SlackConnection
 	thread string
 }
 
-// slackTarget is where in the task's Slack channel m goes (see PostOpts);
-// nil if it goes nowhere: Slack is off, the task has no channel, or m came
-// from Slack.
+// slackTarget is where in Slack m goes (see PostOpts): a session's message
+// to its own connection, any other to the task's only one, a reply to the
+// connection the message replied to came from; nil if it goes nowhere:
+// Slack is off, m came from Slack, or none of the task's connections is
+// m's.
 func (a *App) slackTarget(ctx context.Context, m store.TaskMessage, o PostOpts) (*slackTo, error) {
 	if o.ReplyTo != 0 && o.TopLevel {
 		return nil, fmt.Errorf("%w: reply_to and top_level don't go together", ErrBadMessage)
@@ -39,36 +41,81 @@ func (a *App) slackTarget(ctx context.Context, m store.TaskMessage, o PostOpts) 
 	if a.Slack == nil || m.Author != "" {
 		return nil, nil
 	}
-	c, err := a.Store.SlackChannel(ctx, m.TaskID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil
-	} else if err != nil {
+	conns, err := a.Store.SlackConnections(ctx, m.TaskID)
+	if err != nil || len(conns) == 0 {
 		return nil, err
 	}
-	to := &slackTo{c: c}
-	switch {
-	case o.TopLevel:
-	case o.ReplyTo != 0:
+	var own *store.SlackConnection
+	if m.SessionID != nil {
+		for i := range conns {
+			if conns[i].SessionID != nil && *conns[i].SessionID == *m.SessionID {
+				own = &conns[i]
+			}
+		}
+	}
+	if o.ReplyTo != 0 {
+		var to *slackTo
 		r, err := a.Store.TaskMessage(ctx, o.ReplyTo)
-		var channel string
 		if err == nil && r.TaskID == m.TaskID {
-			channel, to.thread, err = a.Store.SlackThreadOf(ctx, r.ID)
+			var channel, thread string
+			channel, thread, err = a.Store.SlackThreadOf(ctx, r.ID)
+			if err == nil {
+				to = replyTarget(conns, channel, thread)
+			}
 		}
-		if err == nil && (r.TaskID != m.TaskID || channel != c.ChannelID) {
-			err = store.ErrNotFound
-		}
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, fmt.Errorf("%w: reply_to is not a message of the task's Slack channel", ErrBadMessage)
-		} else if err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
-	case m.SessionID != nil:
+		if to == nil {
+			return nil, fmt.Errorf("%w: reply_to is not a message of the task's Slack connections", ErrBadMessage)
+		}
+		if own != nil && to.c.ID != own.ID {
+			return nil, fmt.Errorf("%w: reply_to is not a message of your Slack connection", ErrBadMessage)
+		}
+		return to, nil
+	}
+	c := own
+	if c == nil {
+		if len(conns) != 1 {
+			return nil, nil // which one is not for us to guess
+		}
+		c = &conns[0]
+	}
+	if c.Scope == store.SlackThread {
+		if o.TopLevel {
+			return nil, fmt.Errorf("%w: a thread's connection posts only in its thread", ErrBadMessage)
+		}
+		return &slackTo{c: *c, thread: c.ThreadTS}, nil
+	}
+	to := &slackTo{c: *c}
+	if !o.TopLevel && m.SessionID != nil {
 		to.thread, err = a.Store.SlackLastThread(ctx, c.ChannelID, *m.SessionID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
 	}
 	return to, nil
+}
+
+// replyTarget is the connection of conns a reply in the channel's thread
+// goes to: the thread's own, else the channel's; nil if none.
+func replyTarget(conns []store.SlackConnection, channel, thread string) *slackTo {
+	var whole *store.SlackConnection
+	for i, c := range conns {
+		if c.ChannelID != channel {
+			continue
+		}
+		if c.Scope == store.SlackThread && c.ThreadTS == thread {
+			return &slackTo{c: conns[i], thread: thread}
+		}
+		if c.Scope == store.SlackChannel {
+			whole = &conns[i]
+		}
+	}
+	if whole == nil {
+		return nil
+	}
+	return &slackTo{c: *whole, thread: thread}
 }
 
 // postSlack posts the task message to Slack, in parts if it is long: the
@@ -106,20 +153,20 @@ func (a *App) postSlack(ctx context.Context, to slackTo, x store.TaskMessage) *S
 	return out
 }
 
-// setSlackPostStatus records how posting to the task's channel last went,
+// setSlackPostStatus records how posting to the connection last went,
 // notifying of the first failure in a row.
-func (a *App) setSlackPostStatus(ctx context.Context, c store.SlackChannel, err error) {
+func (a *App) setSlackPostStatus(ctx context.Context, c store.SlackConnection, err error) {
 	a.mu.Lock()
-	st := a.slackStatus[c.TaskID]
+	st := a.slackStatus[c.ID]
 	prev := st.PostError
 	st.PostError = ""
 	if err != nil {
 		st.PostError = err.Error()
 	}
-	a.slackStatus[c.TaskID] = st
+	a.slackStatus[c.ID] = st
 	a.mu.Unlock()
 	if err != nil && prev == "" {
-		a.Store.Notify(ctx, &c.TaskID, fmt.Sprintf("Posting to Slack #%s failed: %v", c.ChannelName, err))
+		a.Store.Notify(ctx, &c.TaskID, fmt.Sprintf("Posting to Slack %s failed: %v", slackName(c), err))
 	}
 }
 

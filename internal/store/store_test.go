@@ -1553,7 +1553,7 @@ func TestSessionDurationMigrationSumsTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := len(migrations) - 1 // before durations
+	n := migrationWith(t, "ADD COLUMN duration_ms") // before durations
 	for _, m := range migrations[:n] {
 		if _, err := db.Exec(m); err != nil {
 			t.Fatal(err)

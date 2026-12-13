@@ -540,10 +540,34 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		"artifacts": artifacts, "reviews": reviews, "activity": activity, "memories": memories, "agent_status": agentStatus, "workflow": wf})
 }
 
-// connectSlack connects the task to a Slack channel (its id or archive URL):
-// the channel's messages come to the task's thread and go to the
-// orchestrator, session_id or else this computer's latest session of the task;
-// a task without one gets a new orchestrator session.
+// taskSlack is the task's Slack connections as the task shows them.
+func (s *Server) taskSlack(ctx context.Context, taskID int64) ([]store.TaskSlack, error) {
+	t, err := s.app.Store.Task(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	s.app.WithSlack(&t)
+	return t.Slack, nil
+}
+
+// listSlack answers with the task's Slack connections.
+func (s *Server) listSlack(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	conns, err := s.taskSlack(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"slack": conns})
+}
+
+// connectSlack connects the task to a Slack channel or a thread of it (see
+// app.ConnectSlack), its session session_id, one of the task's here, or a
+// new one. It answers with the connection and all the task's.
 func (s *Server) connectSlack(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, err := pathID(r)
@@ -553,14 +577,17 @@ func (s *Server) connectSlack(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Channel   string `json:"channel"`
+		Scope     string `json:"scope"`
+		Thread    string `json:"thread"`
+		Text      string `json:"text"`
 		SessionID *int64 `json:"session_id"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	if strings.TrimSpace(in.Channel) == "" {
-		writeErr(w, badRequest{"channel is required: its id or link"})
+	if strings.TrimSpace(in.Channel) == "" && strings.TrimSpace(in.Thread) == "" {
+		writeErr(w, badRequest{"channel is required: its id or link (or a thread's link)"})
 		return
 	}
 	if _, err := s.app.Store.Task(ctx, id); err != nil {
@@ -571,27 +598,7 @@ func (s *Server) connectSlack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, app.ErrSlackOff)
 		return
 	}
-	if in.SessionID == nil {
-		sessions, err := s.app.Store.Sessions(ctx, id, "")
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		for _, x := range sessions { // the latest first
-			if x.Owned {
-				in.SessionID = &x.ID
-				break
-			}
-		}
-		if in.SessionID == nil {
-			if _, _, err := s.app.ConnectSlackStarting(ctx, id, in.Channel); err != nil {
-				writeErr(w, err)
-				return
-			}
-			s.slackTask(w, r, id)
-			return
-		}
-	} else {
+	if in.SessionID != nil {
 		x, err := s.app.Store.Session(ctx, *in.SessionID)
 		if errors.Is(err, store.ErrNotFound) {
 			err = badRequest{"no such session"}
@@ -605,22 +612,35 @@ func (s *Server) connectSlack(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := s.app.ConnectSlack(ctx, id, in.Channel, in.SessionID); err != nil {
+	c, err := s.app.ConnectSlack(ctx, app.SlackConnect{TaskID: id, Channel: in.Channel, Scope: in.Scope, Thread: in.Thread, Text: in.Text, SessionID: in.SessionID})
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	s.slackTask(w, r, id)
+	conns, err := s.taskSlack(ctx, id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := map[string]any{"slack": conns}
+	for _, x := range conns {
+		if x.ID == c.ID {
+			out["connection"] = x
+		}
+	}
+	writeJSON(w, 200, out)
 }
 
-// disconnectSlack ends the task's connection to its channel; the session and
-// the thread stay.
+// disconnectSlack ends a Slack connection; its session and the task's
+// thread stay. It answers with the task's connections left.
 func (s *Server) disconnectSlack(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if _, err := s.app.Store.Task(r.Context(), id); err != nil {
+	c, err := s.app.Store.SlackConnection(r.Context(), id)
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -628,18 +648,12 @@ func (s *Server) disconnectSlack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	s.slackTask(w, r, id)
-}
-
-// slackTask answers with the task, its slack as it is now.
-func (s *Server) slackTask(w http.ResponseWriter, r *http.Request, id int64) {
-	t, err := s.app.Store.Task(r.Context(), id)
+	conns, err := s.taskSlack(r.Context(), c.TaskID)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	s.app.WithSlack(&t)
-	writeJSON(w, 200, t)
+	writeJSON(w, 200, map[string]any{"task_id": c.TaskID, "slack": conns})
 }
 
 // taskRef names a related task for the task page.

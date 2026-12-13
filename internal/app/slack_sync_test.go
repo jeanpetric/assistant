@@ -190,11 +190,12 @@ type slackSetup struct {
 	f     *fakeSlack
 	task  store.Task
 	sess  store.Session
+	conn  store.SlackConnection
 	clock time.Time
 }
 
-// newSlackApp has a task with an orchestrator session that has run a turn,
-// connected to channel C1 at a time before the fake's first message.
+// newSlackApp has a task with a session that has run a turn, connected to
+// the whole channel C1 at a time before the fake's first message.
 func newSlackApp(t *testing.T) slackSetup {
 	t.Helper()
 	a, r := newApp(t)
@@ -209,10 +210,12 @@ func newSlackApp(t *testing.T) slackSetup {
 		t.Fatal(err)
 	}
 	a.Wait()
-	if _, err := a.ConnectSlack(ctx, task.ID, "https://x.slack.com/archives/C1", &sess.ID); err != nil {
+	conn, err := a.ConnectSlack(ctx, SlackConnect{TaskID: task.ID, Channel: "https://x.slack.com/archives/C1", Scope: store.SlackChannel, SessionID: &sess.ID})
+	if err != nil {
 		t.Fatal(err)
 	}
-	return slackSetup{a: a, r: r, f: f, task: task, sess: sess, clock: clock}
+	a.Wait()
+	return slackSetup{a: a, r: r, f: f, task: task, sess: sess, conn: conn, clock: clock}
 }
 
 func (s slackSetup) sync(t *testing.T) {
@@ -223,10 +226,23 @@ func (s slackSetup) sync(t *testing.T) {
 	s.a.Wait()
 }
 
+// setSession gives the connection the session (nil: none).
+func (s slackSetup) setSession(t *testing.T, id *int64) {
+	t.Helper()
+	if err := s.a.Store.SetSlackSession(context.Background(), s.conn.ID, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // thread lists the task's thread as "author: body".
 func (s slackSetup) thread(t *testing.T) []string {
 	t.Helper()
-	xs, err := s.a.Store.TaskMessages(context.Background(), s.task.ID)
+	return taskThread(t, s.a, s.task.ID)
+}
+
+func taskThread(t *testing.T, a *App, taskID int64) []string {
+	t.Helper()
+	xs, err := a.Store.TaskMessages(context.Background(), taskID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,11 +253,26 @@ func (s slackSetup) thread(t *testing.T) []string {
 	return out
 }
 
-// prompts are what the orchestrator got after its first prompt.
+// prompts are what the session got after its first prompt and being
+// connected.
 func (s slackSetup) prompts() []string {
+	return sessionPrompts(s.r, s.sess.ID)
+}
+
+// sessionPrompts are the prompts of the session's turns, but for its first
+// and the one telling it it is connected.
+func sessionPrompts(r *fakeRunner, id int64) []string {
+	mine := fmt.Sprintf("session_id %d)", id)
 	var out []string
-	for _, q := range s.r.requests()[1:] {
-		out = append(out, q.Prompt)
+	first := true
+	for _, q := range r.requests() {
+		if !strings.Contains(q.SystemPrompt, mine) {
+			continue
+		}
+		if !first && !strings.HasPrefix(q.Prompt, "You are now connected") {
+			out = append(out, q.Prompt)
+		}
+		first = false
 	}
 	return out
 }
@@ -261,7 +292,7 @@ func notifications(t *testing.T, a *App) []string {
 }
 
 // A new top-level message comes to the task's thread under its author and
-// goes to the orchestrator naming its task message, ts and thread; the
+// goes to the channel's session naming its task message, ts and thread; the
 // channel's history from before connecting does not.
 func TestSlackNewMessage(t *testing.T) {
 	a, r := newApp(t)
@@ -273,23 +304,28 @@ func TestSlackNewMessage(t *testing.T) {
 	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Support"})
 	sess, _ := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "orchestrate"})
 	a.Wait()
-	ch, err := a.ConnectSlack(ctx, task.ID, "C1", &sess.ID)
-	if err != nil || ch.ChannelName != "help" || ch.Cursor != fmt.Sprintf("%d.000500", f.next) {
+	ch, err := a.ConnectSlack(ctx, SlackConnect{TaskID: task.ID, Channel: "C1", Scope: store.SlackChannel, SessionID: &sess.ID})
+	if err != nil || ch.ChannelName != "help" || ch.Scope != store.SlackChannel || ch.Cursor != fmt.Sprintf("%d.000500", f.next) || *ch.SessionID != sess.ID {
 		t.Fatalf("connected = %+v, %v", ch, err)
 	}
-	s := slackSetup{a: a, r: r, f: f, task: task, sess: sess}
+	a.Wait()
+	// The session is told it is connected.
+	if reqs := r.requests(); len(reqs) != 2 || reqs[1].Prompt != fmt.Sprintf(SlackChannelStart, "help") {
+		t.Fatalf("requests = %+v", reqs)
+	}
+	s := slackSetup{a: a, r: r, f: f, task: task, sess: sess, conn: ch}
 
-	ts := f.ask("C1", "UANA", "hey <@UIVO>, the export &amp; import fail", "")
+	ts := f.post("C1", "UANA", "hey <@UIVO>, the export &amp; import fail", "")
 	s.sync(t)
 	xs, _ := a.Store.TaskMessages(ctx, task.ID)
-	if len(xs) != 1 || xs[0].Author != "Ana" || xs[0].Body != "@JeanBot hey @Ivo, the export & import fail" || xs[0].SessionID != nil {
+	if len(xs) != 1 || xs[0].Author != "Ana" || xs[0].Body != "hey @Ivo, the export & import fail" || xs[0].SessionID != nil {
 		t.Fatalf("thread = %+v", xs)
 	}
-	want := fmt.Sprintf("[Slack #help] Ana — task_message %d, ts %s, thread %s: @JeanBot hey @Ivo, the export & import fail", xs[0].ID, ts, ts)
+	want := fmt.Sprintf("[Slack #help] Ana — task_message %d, ts %s, thread %s: hey @Ivo, the export & import fail", xs[0].ID, ts, ts)
 	if got := s.prompts(); !slices.Equal(got, []string{want}) {
 		t.Fatalf("prompts = %q, want %q", got, want)
 	}
-	if st := a.SlackStatus(task.ID); st.LastSyncAt == nil || st.Error != "" || st.Undelivered != "" {
+	if st := a.SlackStatus(ch.ID); st.LastSyncAt == nil || st.Error != "" || st.Undelivered != "" {
 		t.Fatalf("status = %+v", st)
 	}
 
@@ -335,12 +371,12 @@ func TestSlackReplyInThread(t *testing.T) {
 	}
 }
 
-// All of a poll's new messages go to the orchestrator as one message, in
-// the order they were written.
+// All of a poll's new messages go to the session as one message, in the
+// order they were written, whether they mention the bot or not.
 func TestSlackOneMessagePerPoll(t *testing.T) {
 	s := newSlackApp(t)
 	f := s.f
-	root := f.ask("C1", "UANA", "one", "")
+	root := f.post("C1", "UANA", "one", "")
 	f.post("C1", "UIVO", "two", root)
 	f.ask("C1", "UIVO", "three", "")
 	s.sync(t)
@@ -355,27 +391,28 @@ func TestSlackOneMessagePerPoll(t *testing.T) {
 	}
 }
 
-// Each message handed to the orchestrator gets the bot's :eyes:, top-level
-// and thread replies alike; one that only waits on the task's thread gets
-// none.
+// A channel's session gets every message, but only those that mention the
+// bot get its :eyes:; one that only waits on the task's thread gets none.
 func TestSlackReactsToDelivered(t *testing.T) {
 	s := newSlackApp(t)
 	f := s.f
 	root := f.ask("C1", "UANA", "export fails", "")
-	reply := f.post("C1", "UIVO", "same here", root)
+	reply := f.ask("C1", "UIVO", "same here", root)
+	chat := f.post("C1", "UIVO", "lunch?", "")
 	s.sync(t)
 	for _, ts := range []string{root, reply} {
 		if got := f.reactions("C1", ts); !slices.Equal(got, []string{"eyes"}) {
 			t.Fatalf("reactions on %s = %q", ts, got)
 		}
 	}
-	if n := f.count("reactions.add"); n != 2 {
+	if n := f.count("reactions.add"); n != 2 || f.reactions("C1", chat) != nil {
 		t.Fatalf("%d reactions.add calls", n)
 	}
-
-	if _, err := s.a.ConnectSlack(context.Background(), s.task.ID, "C1", nil); err != nil {
-		t.Fatal(err)
+	if p := s.prompts(); len(p) != 1 || !strings.Contains(p[0], "lunch?") {
+		t.Fatalf("prompts = %q", p)
 	}
+
+	s.setSession(t, nil)
 	waiting := f.ask("C1", "UANA", "anyone?", "")
 	s.sync(t)
 	if got := f.reactions("C1", waiting); got != nil {
@@ -398,7 +435,7 @@ func TestSlackReactionFailureIsIgnored(t *testing.T) {
 	if n := f.count("reactions.add"); n != 1 {
 		t.Fatalf("%d reactions.add calls, want one a poll", n)
 	}
-	if st := s.a.SlackStatus(s.task.ID); st.Error != "" || st.Undelivered != "" {
+	if st := s.a.SlackStatus(s.conn.ID); st.Error != "" || st.Undelivered != "" {
 		t.Fatalf("status = %+v", st)
 	}
 	if got := notifications(t, s.a); len(got) != 0 {
@@ -415,9 +452,9 @@ func TestSlackReactionFailureIsIgnored(t *testing.T) {
 	}
 }
 
-// While the orchestrator works, the messages wait in its queue and start its
+// While the session works, the messages wait in its queue and start its
 // next turn.
-func TestSlackBusyOrchestratorQueues(t *testing.T) {
+func TestSlackBusySessionQueues(t *testing.T) {
 	s := newSlackApp(t)
 	ctx := context.Background()
 	s.r.block = make(chan struct{})
@@ -527,10 +564,10 @@ func TestSlackDisconnect(t *testing.T) {
 	ctx := context.Background()
 	s.f.ask("C1", "UANA", "first", "")
 	s.sync(t)
-	if err := s.a.DisconnectSlack(ctx, s.task.ID); err != nil {
+	if err := s.a.DisconnectSlack(ctx, s.conn.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.a.DisconnectSlack(ctx, s.task.ID); !errors.Is(err, store.ErrNotFound) {
+	if err := s.a.DisconnectSlack(ctx, s.conn.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("disconnect again: %v", err)
 	}
 	s.f.resetCalls()
@@ -544,12 +581,15 @@ func TestSlackDisconnect(t *testing.T) {
 	}
 }
 
-// A deleted task's channel is no longer polled.
-func TestSlackDeletedTask(t *testing.T) {
+// A deleted task's connections are no longer polled; a task done or
+// archived loses its connections at the next poll, its sessions and thread
+// staying.
+func TestSlackGoesWithTheTask(t *testing.T) {
 	s := newSlackApp(t)
+	ctx := context.Background()
 	s.f.ask("C1", "UANA", "first", "")
 	s.sync(t)
-	if err := s.a.Store.DeleteTask(context.Background(), s.task.ID); err != nil {
+	if err := s.a.Store.DeleteTask(ctx, s.task.ID); err != nil {
 		t.Fatal(err)
 	}
 	s.f.resetCalls()
@@ -558,19 +598,42 @@ func TestSlackDeletedTask(t *testing.T) {
 	if s.f.count("conversations.history") != 0 {
 		t.Fatalf("calls %v", s.f.calls)
 	}
-	if cs, _ := s.a.Store.SlackChannels(context.Background()); len(cs) != 0 {
-		t.Fatalf("channels = %+v", cs)
+	if cs, _ := s.a.Store.SlackConnections(ctx, 0); len(cs) != 0 {
+		t.Fatalf("connections = %+v", cs)
+	}
+
+	for _, end := range []string{"done", "archived"} {
+		s := newSlackApp(t)
+		th, err := s.a.ConnectSlack(ctx, SlackConnect{TaskID: s.task.ID, Channel: "C1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.a.Wait()
+		if end == "done" {
+			_, err = s.a.Store.SetTaskStatus(ctx, s.task.ID, store.TaskDone)
+		} else {
+			err = s.a.Store.ArchiveTask(ctx, s.task.ID)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.f.resetCalls()
+		s.f.ask("C1", "UANA", "still there?", "")
+		s.sync(t)
+		if cs, _ := s.a.Store.SlackConnections(ctx, 0); len(cs) != 0 || s.f.count("conversations.history") != 0 || len(s.thread(t)) != 0 {
+			t.Fatalf("%s: connections = %+v, calls %v", end, cs, s.f.calls)
+		}
+		if _, err := s.a.Store.Session(ctx, *th.SessionID); err != nil {
+			t.Fatalf("%s: %v", end, err)
+		}
 	}
 }
 
-// Without an orchestrator that can take them, the messages wait on the
-// thread and the user hears of it once.
+// Without a session that can take them, the messages wait on the thread and
+// the user hears of it once.
 func TestSlackUndelivered(t *testing.T) {
 	s := newSlackApp(t)
-	ctx := context.Background()
-	if _, err := s.a.ConnectSlack(ctx, s.task.ID, "C1", nil); err != nil {
-		t.Fatal(err)
-	}
+	s.setSession(t, nil)
 	s.f.ask("C1", "UANA", "anyone?", "")
 	s.sync(t)
 	s.f.ask("C1", "UANA", "hello?", "")
@@ -578,24 +641,24 @@ func TestSlackUndelivered(t *testing.T) {
 	if got := s.thread(t); len(got) != 2 || len(s.prompts()) != 0 {
 		t.Fatalf("thread = %v, prompts = %q", got, s.prompts())
 	}
-	want := []string{"Messages from Slack #help wait on the task's thread: the task has no orchestrator session"}
+	want := []string{"Messages from Slack #help wait on the task's thread: the connection has no session"}
 	if got := notifications(t, s.a); !slices.Equal(got, want) {
 		t.Fatalf("notifications = %q", got)
 	}
-	if st := s.a.SlackStatus(s.task.ID); st.Undelivered == "" {
+	if st := s.a.SlackStatus(s.conn.ID); st.Undelivered == "" {
 		t.Fatalf("status = %+v", st)
 	}
 
-	// Another node's session can't take them either.
+	// Another node's session can't take them either: still failing, so no
+	// second notification.
 	makeForeign(t, s.a.Store, s.sess)
-	if _, err := s.a.ConnectSlack(ctx, s.task.ID, "C1", &s.sess.ID); err != nil {
-		t.Fatal(err)
-	}
+	s.setSession(t, &s.sess.ID)
 	s.f.ask("C1", "UANA", "still there?", "")
 	s.sync(t)
 	got := notifications(t, s.a)
-	if len(got) != 2 || !strings.Contains(strings.Join(got, "|"), "session 1 can't take them: session runs on office-mac") || len(s.thread(t)) != 3 || len(s.prompts()) != 0 {
-		t.Fatalf("notifications = %q, thread = %v", got, s.thread(t))
+	if st := s.a.SlackStatus(s.conn.ID); len(got) != 1 || !strings.Contains(st.Undelivered, "session 1 can't take them: session runs on office-mac") ||
+		len(s.thread(t)) != 3 || len(s.prompts()) != 0 {
+		t.Fatalf("notifications = %q, status %+v, thread = %v", got, st, s.thread(t))
 	}
 }
 
@@ -612,35 +675,53 @@ func TestSlackFailureNotifiesOnce(t *testing.T) {
 	if got := notifications(t, s.a); len(got) != 1 || !strings.HasPrefix(got[0], "Slack polling of #help failed") {
 		t.Fatalf("notifications = %q", got)
 	}
-	if st := s.a.SlackStatus(s.task.ID); !strings.Contains(st.Error, "internal_error") {
+	if st := s.a.SlackStatus(s.conn.ID); !strings.Contains(st.Error, "internal_error") {
 		t.Fatalf("status = %+v", st)
 	}
 	delete(s.f.fail, "conversations.history")
 	s.f.ask("C1", "UANA", "back", "")
 	s.sync(t)
-	if st := s.a.SlackStatus(s.task.ID); st.Error != "" || len(s.thread(t)) != 1 {
+	if st := s.a.SlackStatus(s.conn.ID); st.Error != "" || len(s.thread(t)) != 1 {
 		t.Fatalf("status = %+v, thread = %v", st, s.thread(t))
 	}
 }
 
-func TestConnectSlackChecksTheChannel(t *testing.T) {
+func TestConnectSlackChecks(t *testing.T) {
 	s := newSlackApp(t)
 	ctx := context.Background()
 	other, _ := s.a.Store.CreateTask(ctx, store.Task{Title: "other"})
-	if _, err := s.a.ConnectSlack(ctx, other.ID, "C9", nil); !errors.Is(err, slack.ErrNotInChannel) || !strings.Contains(err.Error(), "#random") {
-		t.Fatalf("connect a channel without the bot: %v", err)
+	sessions := func() int {
+		ss, _ := s.a.Store.Sessions(ctx, other.ID, "")
+		return len(ss)
 	}
-	if _, err := s.a.ConnectSlack(ctx, other.ID, "C404", nil); !errors.Is(err, slack.ErrChannelNotFound) {
-		t.Fatalf("connect a missing channel: %v", err)
+	for _, c := range []struct {
+		o    SlackConnect
+		want error
+	}{
+		{SlackConnect{Channel: "C9"}, slack.ErrNotInChannel},
+		{SlackConnect{Channel: "C404"}, slack.ErrChannelNotFound},
+		{SlackConnect{Channel: "C1", Scope: store.SlackChannel}, store.ErrChannelTaken},
+		{SlackConnect{Channel: "C9", SessionID: &s.sess.ID}, ErrNotOnTask},
+		{SlackConnect{Channel: "C1", Scope: "dm"}, ErrBadSlack},
+		{SlackConnect{Channel: "C1", Scope: store.SlackChannel, Thread: "1.0"}, ErrBadSlack},
+		{SlackConnect{Channel: "C1", Thread: "no link"}, ErrBadSlack},
+		{SlackConnect{Channel: "C9", Thread: "https://x.slack.com/archives/C1/p1793351453000100"}, ErrBadSlack},
+		{SlackConnect{}, ErrBadSlack},
+	} {
+		c.o.TaskID = other.ID
+		if _, err := s.a.ConnectSlack(ctx, c.o); !errors.Is(err, c.want) {
+			t.Errorf("%+v: %v, want %v", c.o, err, c.want)
+		}
 	}
-	if _, err := s.a.ConnectSlack(ctx, other.ID, "C1", nil); !errors.Is(err, store.ErrChannelTaken) {
-		t.Fatalf("connect a taken channel: %v", err)
+	if n := sessions(); n != 0 || len(s.f.sent()) != 0 {
+		t.Fatalf("%d sessions, sent %q", n, s.f.sent())
 	}
-	if _, err := s.a.ConnectSlack(ctx, other.ID, "C9", &s.sess.ID); !errors.Is(err, ErrNotOnTask) {
-		t.Fatalf("connect with another task's session: %v", err)
+	// A session is one connection's.
+	if _, err := s.a.ConnectSlack(ctx, SlackConnect{TaskID: s.task.ID, Channel: "C1", SessionID: &s.sess.ID}); !errors.Is(err, store.ErrSessionConnected) {
+		t.Fatalf("connect a connected session: %v", err)
 	}
 	s.a.Slack = nil
-	if _, err := s.a.ConnectSlack(ctx, other.ID, "C1", nil); !errors.Is(err, ErrSlackOff) {
+	if _, err := s.a.ConnectSlack(ctx, SlackConnect{TaskID: other.ID, Channel: "C1"}); !errors.Is(err, ErrSlackOff) {
 		t.Fatalf("connect with Slack off: %v", err)
 	}
 }
@@ -677,10 +758,9 @@ func TestSlackTimestampsAndText(t *testing.T) {
 	}
 }
 
-// Only the orchestrator of a connected task's channel is told how to
-// orchestrate, after the ActivityNote: not another session of the task, nor
-// it once the task is disconnected.
-func TestOrchestratorNote(t *testing.T) {
+// Each connection's session is told what it is, after the ActivityNote:
+// not another session of the task, nor it once disconnected.
+func TestSlackNote(t *testing.T) {
 	s := newSlackApp(t)
 	ctx := context.Background()
 	other, err := s.a.StartSession(ctx, StartOpts{TaskID: s.task.ID, Prompt: "something else"})
@@ -690,31 +770,35 @@ func TestOrchestratorNote(t *testing.T) {
 	s.a.Wait()
 	s.f.ask("C1", "UANA", "export fails", "")
 	s.sync(t)
-	s.a.DisconnectSlack(ctx, s.task.ID)
+	s.a.DisconnectSlack(ctx, s.conn.ID)
 	s.a.SendMessage(ctx, s.sess.ID, "and now?")
 	s.a.Wait()
 
 	activity := func(id int64) string { return fmt.Sprintf(ActivityNote, s.task.ID, id) }
-	note := fmt.Sprintf(OrchestratorNote, "help", s.task.ProjectID, s.task.ID, s.sess.ID)
+	note := fmt.Sprintf(SlackChannelNote, "help", s.task.ProjectID, s.task.ID, s.sess.ID)
 	reqs := s.r.requests()
-	want := []string{activity(s.sess.ID), activity(other.ID), activity(s.sess.ID) + "\n\n" + note, activity(s.sess.ID)}
+	const marker = "member of the team in the Slack channel"
+	want := []string{activity(s.sess.ID), activity(s.sess.ID) + "\n\n" + note, activity(other.ID), activity(s.sess.ID) + "\n\n" + note, activity(s.sess.ID)}
 	if len(reqs) != len(want) {
 		t.Fatalf("requests = %+v", reqs)
 	}
 	for i, w := range want {
-		if !strings.HasSuffix(reqs[i].SystemPrompt, w) || strings.Count(reqs[i].SystemPrompt, "orchestrator of this task's Slack channel") != strings.Count(w, "orchestrator of this task's Slack channel") {
+		if !strings.HasSuffix(reqs[i].SystemPrompt, w) || strings.Count(reqs[i].SystemPrompt, marker) != strings.Count(w, marker) {
 			t.Errorf("turn %d system prompt = %q, want it to end in %q", i, reqs[i].SystemPrompt, w)
 		}
 	}
-	if !strings.Contains(note, "#help") || !strings.Contains(note, fmt.Sprintf("report_to %d", s.sess.ID)) || !strings.Contains(note, fmt.Sprintf("context_from [%d]", s.task.ID)) {
-		t.Errorf("note = %q", note)
+	for _, n := range []string{note, fmt.Sprintf(SlackThreadNote, "help", s.task.ProjectID, s.task.ID, s.sess.ID)} {
+		if !strings.Contains(n, "#help") || !strings.Contains(n, fmt.Sprintf("report_to %d", s.sess.ID)) || !strings.Contains(n, fmt.Sprintf("context_from [%d]", s.task.ID)) ||
+			!strings.Contains(n, fmt.Sprintf("project %d", s.task.ProjectID)) || strings.Contains(n, "%!") {
+			t.Errorf("note = %q", n)
+		}
 	}
 }
 
-// A task connected without a session gets an orchestrator, started with the
-// OrchestratorStart prompt, which takes the channel's messages; a channel it
-// can't have starts none.
-func TestConnectSlackStarting(t *testing.T) {
+// Connecting without a session starts one for the connection, which knows
+// from its first turn that it is the connection's; a channel it can't have
+// starts none.
+func TestConnectSlackStartsASession(t *testing.T) {
 	a, r := newApp(t)
 	f, c := newFakeSlack(t)
 	a.Slack = c
@@ -722,85 +806,171 @@ func TestConnectSlackStarting(t *testing.T) {
 	ctx := context.Background()
 	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Support"})
 
-	if _, _, err := a.ConnectSlackStarting(ctx, task.ID, "C9"); !errors.Is(err, slack.ErrNotInChannel) {
-		t.Fatalf("not in channel: %v", err)
-	}
-	if ss, _ := a.Store.Sessions(ctx, task.ID, ""); len(ss) != 0 {
-		t.Fatalf("sessions = %+v", ss)
-	}
-
-	ch, sess, err := a.ConnectSlackStarting(ctx, task.ID, "C1")
-	if err != nil || ch.SessionID == nil || *ch.SessionID != sess.ID || sess.TaskID != task.ID || sess.Title != "Slack #help" {
-		t.Fatalf("connected = %+v, %+v, %v", ch, sess, err)
+	conn, err := a.ConnectSlack(ctx, SlackConnect{TaskID: task.ID, Channel: "C1", Scope: store.SlackChannel})
+	if err != nil || conn.SessionID == nil {
+		t.Fatalf("connected = %+v, %v", conn, err)
 	}
 	a.Wait()
+	sess, _ := a.Store.Session(ctx, *conn.SessionID)
+	if sess.TaskID != task.ID || sess.Title != "Slack #help" {
+		t.Fatalf("session = %+v", sess)
+	}
 	f.ask("C1", "UANA", "export fails", "")
 	if err := a.SyncSlack(ctx); err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
+	note := fmt.Sprintf(SlackChannelNote, "help", task.ProjectID, task.ID, sess.ID)
 	reqs := r.requests()
-	if len(reqs) != 2 || reqs[0].Prompt != fmt.Sprintf(OrchestratorStart, "help") || !strings.Contains(reqs[1].Prompt, "export fails") ||
-		!strings.HasSuffix(reqs[1].SystemPrompt, fmt.Sprintf(OrchestratorNote, "help", task.ProjectID, task.ID, sess.ID)) {
+	if len(reqs) != 2 || reqs[0].Prompt != fmt.Sprintf(SlackChannelStart, "help") || !strings.HasSuffix(reqs[0].SystemPrompt, note) ||
+		!strings.Contains(reqs[1].Prompt, "export fails") || !strings.HasSuffix(reqs[1].SystemPrompt, note) {
 		t.Fatalf("requests = %+v", reqs)
 	}
 }
 
-// Only messages for the bot go to the orchestrator: one mentioning it, and
-// any in a thread it started or a message of went to it before, also after a
-// restart. The others only come to the task's thread, without :eyes:, and
-// waiting without an orchestrator they are no undelivered work.
-func TestSlackOnlyMessagesForTheBot(t *testing.T) {
+// A thread connection to an existing thread (its link, a reply's too)
+// starts its session with the thread so far; from then on the thread's
+// replies, mentioning the bot or not, go to it alone, with :eyes:, and the
+// channel's session sees neither them nor the channel's other messages'
+// absence: it gets those.
+func TestSlackThreadConnection(t *testing.T) {
 	s := newSlackApp(t)
+	ctx := context.Background()
 	f := s.f
-	chat := f.post("C1", "UANA", "lunch?", "")
-	f.post("C1", "UIVO", "sure", chat)
-	other := f.post("C1", "UIVO", "<@UANA> can you look?", "")
-	s.sync(t)
-	if got := s.thread(t); !slices.Equal(got, []string{"Ana: lunch?", "Ivo: sure", "Ivo: @Ana can you look?"}) {
-		t.Fatalf("thread = %v", got)
+	root := f.post("C1", "UANA", "deploy is stuck", "")
+	f.post("C1", "UIVO", "since <@UANA> pushed", root)
+	s.sync(t) // the channel's session has them
+	other, _ := s.a.Store.CreateTask(ctx, store.Task{Title: "Deploy"})
+	link := "https://x.slack.com/archives/C1/p" + strings.Replace(root, ".", "", 1) + "?thread_ts=" + root + "&cid=C1"
+	th, err := s.a.ConnectSlack(ctx, SlackConnect{TaskID: other.ID, Thread: link})
+	if err != nil || th.Scope != store.SlackThread || th.ThreadTS != root || th.ChannelID != "C1" || th.SessionID == nil {
+		t.Fatalf("connected = %+v, %v", th, err)
 	}
-	if got := s.prompts(); len(got) != 0 {
-		t.Fatalf("prompts = %q", got)
-	}
-	if f.count("reactions.add") != 0 || f.reactions("C1", chat) != nil {
-		t.Fatalf("reacted to chatter")
+	s.a.Wait()
+	sess, _ := s.a.Store.Session(ctx, *th.SessionID)
+	reqs := s.r.requests()
+	first := reqs[len(reqs)-1]
+	if sess.Title != "Slack #help 🧵" ||
+		first.Prompt != fmt.Sprintf(SlackThreadStart, "help", "Ana: deploy is stuck\nIvo: since @Ana pushed") ||
+		!strings.HasSuffix(first.SystemPrompt, fmt.Sprintf(SlackThreadNote, "help", other.ProjectID, other.ID, sess.ID)) {
+		t.Fatalf("session %+v, first turn %+v", sess, first)
 	}
 
-	// A mention in a thread brings the bot in: it and the thread's next
-	// replies go to it, mentioning it or not.
-	ask := f.post("C1", "UANA", "<@UBOT|jeanbot> book a table", chat)
+	in := f.post("C1", "UANA", "any news?", root)
+	top := f.post("C1", "UIVO", "unrelated", "")
 	s.sync(t)
-	if got := s.prompts(); len(got) != 1 || !strings.HasSuffix(got[0], "thread "+chat+": @JeanBot book a table") || strings.Contains(got[0], "lunch?") {
-		t.Fatalf("prompts = %q", got)
+	if got := taskThread(t, s.a, other.ID); !slices.Equal(got, []string{"Ana: any news?"}) {
+		t.Fatalf("thread task's thread = %v", got)
 	}
-	if got := f.reactions("C1", ask); !slices.Equal(got, []string{"eyes"}) {
+	if got := sessionPrompts(s.r, sess.ID); len(got) != 1 || !strings.HasSuffix(got[0], "thread "+root+": any news?") {
+		t.Fatalf("thread session's prompts = %q", got)
+	}
+	if got := f.reactions("C1", in); !slices.Equal(got, []string{"eyes"}) {
 		t.Fatalf("reactions = %q", got)
 	}
-	a2 := New(s.a.Store, s.r, "/default/dir", "bypassPermissions")
-	a2.Slack, a2.Now = s.a.Slack, s.a.Now
-	f.post("C1", "UIVO", "for four", chat)
-	f.post("C1", "UANA", "no, later", other)
-	if err := a2.SyncSlack(context.Background()); err != nil {
-		t.Fatal(err)
+	if got := s.prompts(); len(got) != 2 || strings.Contains(got[1], "any news") || !strings.Contains(got[1], "ts "+top) {
+		t.Fatalf("channel session's prompts = %q", got)
 	}
-	a2.Wait()
-	if got := s.prompts(); len(got) != 2 || !strings.HasSuffix(got[1], "thread "+chat+": for four") {
-		t.Fatalf("prompts = %q", got)
-	}
-	if n := len(s.thread(t)); n != 6 {
-		t.Fatalf("thread = %v", s.thread(t))
+	if got := s.thread(t); slices.Contains(got, "Ana: any news?") {
+		t.Fatalf("channel task's thread = %v", got)
 	}
 
-	// Without an orchestrator, chatter is nothing waiting.
-	if _, err := a2.ConnectSlack(context.Background(), s.task.ID, "C1", nil); err != nil {
+	// Disconnected, the thread is the channel's again.
+	if err := s.a.DisconnectSlack(ctx, th.ID); err != nil {
 		t.Fatal(err)
 	}
-	f.post("C1", "UANA", "anyone for coffee?", "")
-	if err := a2.SyncSlack(context.Background()); err != nil {
+	f.post("C1", "UANA", "hello?", root)
+	s.sync(t)
+	if got := s.prompts(); len(got) != 3 || !strings.HasSuffix(got[2], ": hello?") {
+		t.Fatalf("channel session's prompts = %q", got)
+	}
+}
+
+// Without a thread, a thread connection starts one: the bot posts its first
+// message (the task by default) and the replies to it go to the session.
+func TestSlackNewThread(t *testing.T) {
+	a, r := newApp(t)
+	f, c := newFakeSlack(t)
+	a.Slack = c
+	a.Now = func() time.Time { return time.Unix(1793351400, 0) }
+	ctx := context.Background()
+	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Release 2.0"})
+	th, err := a.ConnectSlack(ctx, SlackConnect{TaskID: task.ID, Channel: "C1"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if st := a2.SlackStatus(s.task.ID); st.Undelivered != "" || len(notifications(t, a2)) != 0 {
-		t.Fatalf("status = %+v, notifications = %q", st, notifications(t, a2))
+	a.Wait()
+	want := fmt.Sprintf("🧵 Task #%d: Release 2.0", task.ID)
+	if sent := f.sent(); len(sent) != 1 || sent[0] != "|"+want || th.ThreadTS == "" || th.Scope != store.SlackThread {
+		t.Fatalf("sent = %q, connection = %+v", sent, th)
+	}
+	if reqs := r.requests(); len(reqs) != 1 || reqs[0].Prompt != fmt.Sprintf(SlackNewThreadStart, "help", want) {
+		t.Fatalf("requests = %+v", reqs)
+	}
+	f.post("C1", "UANA", "what's left?", th.ThreadTS)
+	f.post("C1", "UANA", "not for the thread", "")
+	if err := a.SyncSlack(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	if got := sessionPrompts(r, *th.SessionID); len(got) != 1 || !strings.HasSuffix(got[0], ": what's left?") {
+		t.Fatalf("prompts = %q", got)
+	}
+	if got := taskThread(t, a, task.ID); !slices.Equal(got, []string{"Ana: what's left?"}) {
+		t.Fatalf("thread = %v", got)
+	}
+	// With a first message of its own.
+	other, _ := a.Store.CreateTask(ctx, store.Task{Title: "Other"})
+	if _, err := a.ConnectSlack(ctx, SlackConnect{TaskID: other.ID, Channel: "C1", Text: "Questions about the migration here"}); err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	if sent := f.sent(); len(sent) != 2 || sent[1] != "|Questions about the migration here" {
+		t.Fatalf("sent = %q", sent)
+	}
+}
+
+// A connected thread whose root is too old to be among the channel's latest
+// messages is read now and then.
+func TestSlackOldThread(t *testing.T) {
+	a, r := newApp(t)
+	f, c := newFakeSlack(t)
+	a.Slack = c
+	clock := time.Unix(1793351400, 0)
+	a.Now = func() time.Time { return clock }
+	ctx := context.Background()
+	root := f.post("C1", "UANA", "old question", "")
+	for i := range slackHistory + 5 {
+		f.post("C1", "UIVO", fmt.Sprint("m", i), "")
+	}
+	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "Old"})
+	th, err := a.ConnectSlack(ctx, SlackConnect{TaskID: task.ID, Channel: "C1", Thread: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	f.post("C1", "UANA", "still open?", root)
+	poll := func() {
+		t.Helper()
+		if err := a.SyncSlack(ctx); err != nil {
+			t.Fatal(err)
+		}
+		a.Wait()
+	}
+	poll()
+	if got := sessionPrompts(r, *th.SessionID); len(got) != 1 || !strings.HasSuffix(got[0], ": still open?") {
+		t.Fatalf("prompts = %q", got)
+	}
+	f.post("C1", "UANA", "hello?", root)
+	f.resetCalls()
+	clock = clock.Add(slackOldThreadEvery / 2)
+	poll()
+	if f.count("conversations.replies") != 0 || len(sessionPrompts(r, *th.SessionID)) != 1 {
+		t.Fatalf("calls %v", f.calls)
+	}
+	clock = clock.Add(slackOldThreadEvery)
+	poll()
+	if got := sessionPrompts(r, *th.SessionID); len(got) != 2 || !strings.HasSuffix(got[1], ": hello?") {
+		t.Fatalf("prompts = %q", got)
 	}
 }

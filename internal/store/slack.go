@@ -4,26 +4,43 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
-// ErrChannelTaken: the Slack channel is connected to another task.
-var ErrChannelTaken = errors.New("the Slack channel is connected to another task")
+// ErrChannelTaken: the Slack channel, or the thread, is connected already.
+var ErrChannelTaken = errors.New("the Slack channel or thread is connected already")
 
-// SlackChannel is a task's connection to a Slack channel, whose messages
-// come to the task's thread and go to its orchestrator session. It is this
-// computer's (never synced).
-type SlackChannel struct {
+// ErrSessionConnected: the session is another Slack connection's.
+var ErrSessionConnected = errors.New("the session is another Slack connection's")
+
+// The scopes of a Slack connection.
+const (
+	// SlackThread: one thread of the channel; its session takes all of the
+	// thread's messages and only those.
+	SlackThread = "thread"
+	// SlackChannel: the whole channel, but for the threads connected on
+	// their own; its session takes all of its messages.
+	SlackChannel = "channel"
+)
+
+// SlackConnection is a task's connection to a Slack channel or one thread of
+// it: the messages come to the task's thread and go to the connection's
+// session. It is this computer's (never synced).
+type SlackConnection struct {
+	ID          int64  `json:"id"`
 	TaskID      int64  `json:"task_id"`
 	ChannelID   string `json:"channel_id"`
 	ChannelName string `json:"channel_name"`
-	SessionID   *int64 `json:"session_id"` // the orchestrator; nil: none
-	// Cursor is the ts of the latest top-level message seen.
+	Scope       string `json:"scope"`     // SlackThread or SlackChannel
+	ThreadTS    string `json:"thread_ts"` // the thread's root; "" for a channel
+	SessionID   *int64 `json:"session_id"`
+	// Cursor is the ts of the latest top-level message seen (a channel's).
 	Cursor      string    `json:"cursor"`
 	ConnectedAt time.Time `json:"connected_at"`
 }
 
-// SlackMessage is a message of a connected channel already taken in: on the
+// SlackMessage is a message of a connected channel already taken in: on a
 // task's thread as TaskMessageID (nil: deleted there, or never there, like
 // the bot's own). A top-level message has no ThreadTS and LastReplyTS is its
 // thread's latest reply seen; a reply's ThreadTS is its thread's root.
@@ -35,13 +52,13 @@ type SlackMessage struct {
 	LastReplyTS   string `json:"last_reply_ts"`
 }
 
-const slackChannelCols = `task_id, channel_id, channel_name, session_id, cursor, connected_at FROM slack_channels`
+const slackConnCols = `id, task_id, channel_id, channel_name, scope, thread_ts, session_id, cursor, connected_at FROM slack_connections`
 
-func scanSlackChannel(sc interface{ Scan(...any) error }) (SlackChannel, error) {
-	var c SlackChannel
+func scanSlackConn(sc interface{ Scan(...any) error }) (SlackConnection, error) {
+	var c SlackConnection
 	var sess sql.NullInt64
 	var at int64
-	err := sc.Scan(&c.TaskID, &c.ChannelID, &c.ChannelName, &sess, &c.Cursor, &at)
+	err := sc.Scan(&c.ID, &c.TaskID, &c.ChannelID, &c.ChannelName, &c.Scope, &c.ThreadTS, &sess, &c.Cursor, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -49,61 +66,101 @@ func scanSlackChannel(sc interface{ Scan(...any) error }) (SlackChannel, error) 
 	return c, err
 }
 
-// ConnectSlack connects the task to the channel, in place of any channel it
-// was connected to: a channel is connected to one task at most. Connected
-// to it already, the task only takes c's name and orchestrator: polling goes
-// on from where it was.
-func (s *Store) ConnectSlack(ctx context.Context, c SlackChannel) (SlackChannel, error) {
+// AddSlackConnection connects c.TaskID to the channel, or the thread of it
+// c.ThreadTS for SlackThread. Connected to it already, the task only takes
+// c's name and session: polling goes on from where it was. Another task's
+// connection to it is ErrChannelTaken; a session another connection has,
+// ErrSessionConnected.
+func (s *Store) AddSlackConnection(ctx context.Context, c SlackConnection) (SlackConnection, error) {
+	switch {
+	case c.Scope == SlackChannel && c.ThreadTS == "", c.Scope == SlackThread && c.ThreadTS != "":
+	default:
+		return c, fmt.Errorf("a Slack connection is to a channel, or a thread of it with its ts: scope %q, thread %q", c.Scope, c.ThreadTS)
+	}
 	if _, err := s.Task(ctx, c.TaskID); err != nil {
 		return c, err
 	}
+	var id int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE slack_channels SET channel_name = ?, session_id = ? WHERE task_id = ? AND channel_id = ?`,
-			c.ChannelName, c.SessionID, c.TaskID, c.ChannelID)
+		if c.SessionID != nil {
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM slack_connections WHERE session_id = ? AND NOT (channel_id = ? AND thread_ts = ?)`,
+				*c.SessionID, c.ChannelID, c.ThreadTS).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return ErrSessionConnected
+			}
+		}
+		var task int64
+		err := tx.QueryRowContext(ctx, `SELECT id, task_id FROM slack_connections WHERE channel_id = ? AND thread_ts = ?`,
+			c.ChannelID, c.ThreadTS).Scan(&id, &task)
+		switch {
+		case err == nil && task != c.TaskID:
+			return ErrChannelTaken
+		case err == nil:
+			_, err = tx.ExecContext(ctx, `UPDATE slack_connections SET channel_name = ?, session_id = ? WHERE id = ?`, c.ChannelName, c.SessionID, id)
+			return err
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO slack_connections (task_id, channel_id, channel_name, scope, thread_ts, session_id, cursor, connected_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, c.TaskID, c.ChannelID, c.ChannelName, c.Scope, c.ThreadTS, c.SessionID, c.Cursor, s.ts())
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			return nil
-		}
-		// Another channel's connection goes with the messages seen there.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM slack_channels WHERE task_id = ?`, c.TaskID); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO slack_channels (task_id, channel_id, channel_name, session_id, cursor, connected_at)
-			VALUES (?, ?, ?, ?, ?, ?)`, c.TaskID, c.ChannelID, c.ChannelName, c.SessionID, c.Cursor, s.ts())
-		if err != nil && uniqueFailure(err) == "slack_channels.channel_id" {
-			return ErrChannelTaken
-		}
+		id, err = res.LastInsertId()
 		return err
 	})
 	if err != nil {
 		return c, err
 	}
-	return s.SlackChannel(ctx, c.TaskID)
+	return s.SlackConnection(ctx, id)
 }
 
-// DisconnectSlack ends the task's connection to its channel; ErrNotFound if
-// it has none. The thread keeps the messages taken in.
-func (s *Store) DisconnectSlack(ctx context.Context, taskID int64) error {
-	return affected(s.db.ExecContext(ctx, `DELETE FROM slack_channels WHERE task_id = ?`, taskID))
+// SetSlackSession gives the connection the session (nil: none).
+func (s *Store) SetSlackSession(ctx context.Context, id int64, sessionID *int64) error {
+	if sessionID != nil {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM slack_connections WHERE session_id = ? AND id != ?`, *sessionID, id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrSessionConnected
+		}
+	}
+	return affected(s.db.ExecContext(ctx, `UPDATE slack_connections SET session_id = ? WHERE id = ?`, sessionID, id))
 }
 
-// SlackChannel is the task's connection; ErrNotFound if it has none.
-func (s *Store) SlackChannel(ctx context.Context, taskID int64) (SlackChannel, error) {
-	return scanSlackChannel(s.db.QueryRowContext(ctx, `SELECT `+slackChannelCols+` WHERE task_id = ?`, taskID))
+// DeleteSlackConnection ends the connection; ErrNotFound if there is none.
+// The task's thread keeps the messages taken in; the channel's messages
+// seen go with its last connection.
+func (s *Store) DeleteSlackConnection(ctx context.Context, id int64) error {
+	return affected(s.db.ExecContext(ctx, `DELETE FROM slack_connections WHERE id = ?`, id))
 }
 
-// SlackChannels lists the connections in the order they were made.
-func (s *Store) SlackChannels(ctx context.Context) ([]SlackChannel, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+slackChannelCols+` ORDER BY connected_at, task_id`)
+// SlackConnection is the connection id; ErrNotFound if there is none.
+func (s *Store) SlackConnection(ctx context.Context, id int64) (SlackConnection, error) {
+	return scanSlackConn(s.db.QueryRowContext(ctx, `SELECT `+slackConnCols+` WHERE id = ?`, id))
+}
+
+// SlackConnectionOf is the connection whose session sessionID is;
+// ErrNotFound if none.
+func (s *Store) SlackConnectionOf(ctx context.Context, sessionID int64) (SlackConnection, error) {
+	return scanSlackConn(s.db.QueryRowContext(ctx, `SELECT `+slackConnCols+` WHERE session_id = ? ORDER BY id LIMIT 1`, sessionID))
+}
+
+// SlackConnections lists the connections in the order they were made, all
+// of them for taskID 0, else the task's.
+func (s *Store) SlackConnections(ctx context.Context, taskID int64) ([]SlackConnection, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+slackConnCols+` WHERE ? = 0 OR task_id = ? ORDER BY id`, taskID, taskID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []SlackChannel{}
+	out := []SlackConnection{}
 	for rows.Next() {
-		c, err := scanSlackChannel(rows)
+		c, err := scanSlackConn(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -112,9 +169,9 @@ func (s *Store) SlackChannels(ctx context.Context) ([]SlackChannel, error) {
 	return out, rows.Err()
 }
 
-// SetSlackCursor moves the task's channel past the top-level messages up to ts.
-func (s *Store) SetSlackCursor(ctx context.Context, taskID int64, ts string) error {
-	return affected(s.db.ExecContext(ctx, `UPDATE slack_channels SET cursor = ? WHERE task_id = ?`, ts, taskID))
+// SetSlackCursor moves the connection past the top-level messages up to ts.
+func (s *Store) SetSlackCursor(ctx context.Context, id int64, ts string) error {
+	return affected(s.db.ExecContext(ctx, `UPDATE slack_connections SET cursor = ? WHERE id = ?`, ts, id))
 }
 
 // SlackThreads gives the channel's top-level messages seen, by ts.
@@ -210,26 +267,6 @@ func (s *Store) SetSlackDelivered(ctx context.Context, channelID string, ts []st
 		}
 		return nil
 	})
-}
-
-// SlackEngagedThreads gives the channel's Slack threads (their roots' ts)
-// that a message of went to a session.
-func (s *Store) SlackEngagedThreads(ctx context.Context, channelID string) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT CASE thread_ts WHEN '' THEN ts ELSE thread_ts END FROM slack_messages
-		WHERE channel_id = ? AND delivered_to IS NOT NULL`, channelID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]bool{}
-	for rows.Next() {
-		var thread string
-		if err := rows.Scan(&thread); err != nil {
-			return nil, err
-		}
-		out[thread] = true
-	}
-	return out, rows.Err()
 }
 
 // SlackLastThread gives the Slack thread (its root's ts) of the latest of

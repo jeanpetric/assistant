@@ -26,7 +26,7 @@ const AnswerPrompt = "The user answered your question on the task's activity thr
 
 // PostedMessage is a message added to a task's thread and, for the user's,
 // the question it answered and whether the answer waits in the asking
-// session's queue. Slack is how it went to the task's Slack channel, if
+// session's queue. Slack is how it went to the task's Slack connection, if
 // the task has one.
 type PostedMessage struct {
 	store.TaskMessage
@@ -36,10 +36,11 @@ type PostedMessage struct {
 }
 
 // PostOpts are a task message's options: the question the user's answers
-// (0: the task's latest open one), and where in the task's Slack channel it
-// goes: in the thread of the task message ReplyTo, or TopLevel. Neither: the
-// thread of the latest Slack message that went to the posting session, else
-// top level.
+// (0: the task's latest open one), and where in Slack it goes (see
+// slackTarget for which connection): in the thread of the task message
+// ReplyTo, or TopLevel. Neither: a thread connection's thread; for a
+// channel's, the thread of the latest Slack message that went to the posting
+// session, else top level.
 type PostOpts struct {
 	AnswerTo int64
 	ReplyTo  int64
@@ -55,9 +56,9 @@ type PostOpts struct {
 // the question is answered. With no open question it only stays on the
 // thread.
 //
-// On a task connected to a Slack channel the message goes there too, unless
-// it came from Slack (Author set); see PostOpts for where. Failing to post
-// it leaves it on the thread and shows in the task's Slack status.
+// On a task connected to Slack the message goes there too, unless it came
+// from Slack (Author set); see PostOpts for where. Failing to post it leaves
+// it on the thread and shows in the connection's Slack status.
 func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOpts) (PostedMessage, error) {
 	m.Body = strings.TrimSpace(m.Body)
 	if m.Body == "" {

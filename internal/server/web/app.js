@@ -264,13 +264,17 @@ function fieldLinks(task) {
       : h('span', { class: 'badge', title: f.label }, task.fields[f.key]));
 }
 
-// The Slack channel the task is connected to, a link to it; red while its sync fails.
+// slackLabel names a Slack connection: #channel, and 🧵 for one thread of it.
+const slackLabel = c => '#' + c.channel_name + (c.scope === 'thread' ? ' 🧵' : '');
+
+// The task's Slack connections, a badge each linking to its channel or thread; red while its sync fails.
 function slackBadge(t) {
-  if (!t.slack) return null;
-  return h('a', {
-    class: 'badge slack' + (t.slack.error ? ' failed' : ''), href: t.slack.url, target: '_blank', rel: 'noopener',
-    title: t.slack.error ? `Slack: ${t.slack.error}` : 'Connected to this Slack channel', onclick: e => e.stopPropagation(),
-  }, '#' + t.slack.channel_name);
+  if (!t.slack || !t.slack.length) return null;
+  return t.slack.map(c => h('a', {
+    class: 'badge slack' + (c.error ? ' failed' : ''), href: c.url, target: '_blank', rel: 'noopener',
+    title: c.error ? `Slack: ${c.error}` : c.scope === 'thread' ? 'Connected to this Slack thread' : 'Connected to this Slack channel',
+    onclick: e => e.stopPropagation(),
+  }, slackLabel(c)));
 }
 
 // Kinds with a colour of their own in style.css; any other gets one from
@@ -939,56 +943,67 @@ function activityPanel(taskId, messages, { openSession, onChange }) {
   };
 }
 
-// The task's Slack channel: connect one by id or link, its messages going to an orchestrator session
-// (the latest on this computer unless picked), or see how it syncs and disconnect it.
+// The task's Slack connections, each with its own session: a list of them (the channel or thread as a link, scope,
+// sync status, session, Open in terminal, Disconnect), and a form to connect another: a thread (a link to it, or
+// none: the bot starts one) or the whole channel, its session one of the task's here or a new one.
 function slackEditor(task, sessions) {
   const el = h('div');
   const channel = h('input', { placeholder: 'Channel id or link (https://….slack.com/archives/C…)' });
+  const thread = h('input', { placeholder: 'Thread link (Copy link on a message); empty: the bot starts a new thread' });
+  const scope = select([['thread', 'One thread'], ['channel', 'Whole channel']], 'thread', { onchange: () => draw() });
   const owned = sessions.filter(s => s.owned).reverse(); // newest first
-  const orchestrator = select([['', 'Latest session'], ...owned.map(s => [s.id, s.title || `Session ${s.id}`])], '');
+  const taken = () => new Set(task.slack.map(c => c.session_id));
+  const session = select([['', 'New session'], ...owned.map(s => [s.id, s.title || `Session ${s.id}`])], '');
   const connect = async () => {
-    const body = { channel: channel.value };
-    if (orchestrator.value) body.session_id = Number(orchestrator.value);
-    const t = await api('POST', `/api/tasks/${task.id}/slack`, body);
-    task.slack = t.slack;
-    channel.value = '';
+    const body = { channel: channel.value, scope: scope.value };
+    if (scope.value === 'thread' && thread.value.trim()) body.thread = thread.value.trim();
+    if (session.value) body.session_id = Number(session.value);
+    const out = await api('POST', `/api/tasks/${task.id}/slack`, body);
+    task.slack = out.slack;
+    channel.value = thread.value = '';
+    session.value = '';
     draw();
   };
-  const disconnect = async () => {
-    if (!confirm(`Disconnect #${task.slack.channel_name}? Its messages stop coming here; the sessions and the thread stay.`)) return;
-    const t = await api('DELETE', `/api/tasks/${task.id}/slack`);
-    task.slack = t.slack;
+  const disconnect = async c => {
+    if (!confirm(`Disconnect ${slackLabel(c)}? Its messages stop coming here; its session and the thread stay.`)) return;
+    const out = await api('DELETE', `/api/slack/${c.id}`);
+    task.slack = out.slack;
     draw();
   };
   const sessionTitle = id => {
     const s = sessions.find(x => x.id === id);
     return s ? s.title || `Session ${id}` : `Session ${id}`;
   };
+  const row = c => h('div', { class: 'slack-connection' },
+    h('div', { class: 'field-row' },
+      h('a', { class: 'grow slack-channel', href: c.url, target: '_blank', rel: 'noopener' }, slackLabel(c)),
+      h('span', { class: 'badge', title: c.scope === 'thread' ? 'Its session takes this thread\'s messages only' : 'Its session takes every message of the channel, but for threads connected on their own' },
+        c.scope === 'thread' ? 'thread' : 'channel'),
+      c.session_id ? h('button', { class: 'ghost small', title: 'Open its session\'s tmux session in a terminal', onclick: () => openTerminal({ id: c.session_id }) }, 'Open in terminal') : null,
+      h('button', { class: 'ghost small', onclick: () => disconnect(c) }, 'Disconnect')),
+    h('div', { class: 'small' },
+      c.error ? h('span', { style: 'color:var(--danger)' }, `Sync failed: ${c.error}`)
+        : h('span', { class: 'muted' }, c.last_sync_at ? `Synced ${ago(c.last_sync_at)}` : 'Not synced yet'),
+      c.session_id ? [' · ', h('a', { href: `#/session/${c.session_id}` }, sessionTitle(c.session_id))] : h('span', { class: 'muted' }, ' · no session')));
   const draw = () => {
-    const c = task.slack;
-    el.replaceChildren(...[h('label', {}, 'Slack — the channel\'s messages come to the Activity thread and its orchestrator; the thread goes to the channel'),
-      ...(c ? [
-        h('div', { class: 'field-row' },
-          h('a', { class: 'grow slack-channel', href: c.url, target: '_blank', rel: 'noopener' }, '#' + c.channel_name),
-          h('button', { class: 'ghost small', onclick: disconnect }, 'Disconnect')),
-        h('div', { class: 'small' },
-          c.error ? h('span', { style: 'color:var(--danger)' }, `Sync failed: ${c.error}`)
-            : h('span', { class: 'muted' }, c.last_sync_at ? `Synced ${ago(c.last_sync_at)}` : 'Not synced yet'),
-          c.session_id ? h('span', { class: 'muted' }, ` · orchestrator: ${sessionTitle(c.session_id)}`) : null),
-      ] : [
-        h('div', { class: 'field-row' }, channel, h('button', { class: 'small', onclick: connect }, 'Connect')),
-        owned.length > 1 ? h('div', { class: 'field-row' }, orchestrator) : null,
-        owned.length ? null : h('div', { class: 'small muted' }, 'The task has no session here: connecting starts its orchestrator.'),
-      ])].filter(Boolean));
+    const free = owned.filter(s => !taken().has(s.id));
+    session.replaceChildren(...[['', 'New session'], ...free.map(s => [s.id, s.title || `Session ${s.id}`])].map(([v, label]) => h('option', { value: v }, label)));
+    el.replaceChildren(...[h('label', {}, 'Slack — each connection has its own session; its messages come to the Activity thread too'),
+      ...task.slack.map(row),
+      h('div', { class: 'field-row' }, scope, channel, h('button', { class: 'small', onclick: connect }, 'Connect')),
+      scope.value === 'thread' ? h('div', { class: 'field-row' }, thread) : null,
+      free.length ? h('div', { class: 'field-row' }, h('span', { class: 'small muted' }, 'Session:'), session) : null,
+    ].filter(Boolean));
   };
-  channel.addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
+  for (const input of [channel, thread]) input.addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
+  task.slack = task.slack || [];
   draw();
-  // The status of a connected channel, as polling goes on.
+  // The connections' status, as polling goes on.
   const reload = async () => {
-    if (!task.slack) return;
-    const t = await api('GET', `/api/tasks/${task.id}`).then(d => d.task);
-    if (JSON.stringify(t.slack) === JSON.stringify(task.slack) || document.activeElement === channel) return;
-    task.slack = t.slack;
+    if (!task.slack.length) return;
+    const out = await api('GET', `/api/tasks/${task.id}/slack`);
+    if (JSON.stringify(out.slack) === JSON.stringify(task.slack) || [channel, thread].includes(document.activeElement)) return;
+    task.slack = out.slack;
     draw();
   };
   return { el, reload };

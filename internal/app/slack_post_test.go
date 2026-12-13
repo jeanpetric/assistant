@@ -66,7 +66,7 @@ func TestSlackPostSessionMessage(t *testing.T) {
 	if got := s.thread(t); len(got) != 3 || len(s.prompts()) != 1 {
 		t.Fatalf("thread = %v, prompts = %q", got, s.prompts())
 	}
-	if st := s.a.SlackStatus(s.task.ID); st.PostError != "" || st.Error != "" {
+	if st := s.a.SlackStatus(s.conn.ID); st.PostError != "" || st.Error != "" {
 		t.Fatalf("status = %+v", st)
 	}
 }
@@ -238,11 +238,11 @@ func TestSlackPostFails(t *testing.T) {
 	if got := s.thread(t); len(got) != 2 {
 		t.Fatalf("thread = %v", got)
 	}
-	if st := s.a.SlackStatus(s.task.ID); !strings.Contains(st.PostError, "is_archived") {
+	if st := s.a.SlackStatus(s.conn.ID); !strings.Contains(st.PostError, "is_archived") {
 		t.Fatalf("status = %+v", st)
 	}
 	s.sync(t) // a poll keeps the post's error
-	if st := s.a.SlackStatus(s.task.ID); st.PostError == "" {
+	if st := s.a.SlackStatus(s.conn.ID); st.PostError == "" {
 		t.Fatalf("status = %+v", st)
 	}
 	want := []string{"Posting to Slack #help failed: slack: chat.postMessage: is_archived"}
@@ -255,12 +255,61 @@ func TestSlackPostFails(t *testing.T) {
 
 	delete(s.f.fail, "chat.postMessage")
 	s.post(t, store.TaskMessage{SessionID: &s.sess.ID, Body: "back"}, PostOpts{})
-	if st := s.a.SlackStatus(s.task.ID); st.PostError != "" {
+	if st := s.a.SlackStatus(s.conn.ID); st.PostError != "" {
 		t.Fatalf("status = %+v", st)
 	}
 	s.f.fail["chat.postMessage"] = "is_archived"
 	s.post(t, store.TaskMessage{SessionID: &s.sess.ID, Body: "again"}, PostOpts{})
 	if got := notifications(t, s.a); len(got) != 2 {
 		t.Fatalf("notifications = %q", got)
+	}
+}
+
+// With several connections a session's message goes to its own (a thread's
+// only in its thread), a reply to the connection its message came from, and
+// any other message nowhere: which one is not for the app to guess.
+func TestSlackPostSeveralConnections(t *testing.T) {
+	s := newSlackApp(t)
+	ctx := context.Background()
+	root := s.f.post("C1", "UANA", "deploy is stuck", "")
+	th, err := s.a.ConnectSlack(ctx, SlackConnect{TaskID: s.task.ID, Thread: "https://x.slack.com/archives/C1/p" + strings.Replace(root, ".", "", 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.a.Wait()
+	s.f.post("C1", "UIVO", "still?", root)
+	top := s.f.post("C1", "UIVO", "unrelated", "")
+	s.sync(t)
+	xs, _ := s.a.Store.TaskMessages(ctx, s.task.ID)
+	if len(xs) != 2 {
+		t.Fatalf("thread = %v", s.thread(t))
+	}
+	inThread, inChannel := xs[0], xs[1]
+
+	s.post(t, store.TaskMessage{SessionID: th.SessionID, Body: "Looking."}, PostOpts{})
+	s.post(t, store.TaskMessage{SessionID: th.SessionID, Body: "Fixed."}, PostOpts{ReplyTo: inThread.ID})
+	s.post(t, store.TaskMessage{SessionID: &s.sess.ID, Body: "Hm?"}, PostOpts{})
+	s.post(t, store.TaskMessage{Body: "Done here."}, PostOpts{ReplyTo: inThread.ID})
+	s.post(t, store.TaskMessage{Body: "And there."}, PostOpts{ReplyTo: inChannel.ID})
+	x := s.post(t, store.TaskMessage{Body: "Only here."}, PostOpts{})
+	want := []string{root + "|Looking.", root + "|Fixed.", top + "|Hm?", root + "|" + SlackFromUser + " Done here.", top + "|" + SlackFromUser + " And there."}
+	if sent := s.f.sent(); !slices.Equal(sent, want) || x.Slack != nil {
+		t.Fatalf("sent = %q, want %q; last %+v", sent, want, x.Slack)
+	}
+	for _, c := range []struct {
+		sess *int64
+		o    PostOpts
+	}{{th.SessionID, PostOpts{TopLevel: true}}, {th.SessionID, PostOpts{ReplyTo: inChannel.ID}}, {&s.sess.ID, PostOpts{ReplyTo: inThread.ID}}} {
+		if _, err := s.a.PostTaskMessage(ctx, store.TaskMessage{TaskID: s.task.ID, SessionID: c.sess, Body: "x"}, c.o); !errors.Is(err, ErrBadMessage) {
+			t.Errorf("%+v: err = %v", c, err)
+		}
+	}
+	// One connection left, a thread's: everything goes to its thread.
+	if err := s.a.DisconnectSlack(ctx, s.conn.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.post(t, store.TaskMessage{Body: "Wrapping up."}, PostOpts{})
+	if sent := s.f.sent(); sent[len(sent)-1] != root+"|"+SlackFromUser+" Wrapping up." {
+		t.Fatalf("sent = %q", sent)
 	}
 }

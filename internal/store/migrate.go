@@ -891,6 +891,44 @@ WITH numbered AS (
 UPDATE sessions SET duration_ms = (SELECT ms FROM totals WHERE totals.session_id = sessions.id)
 	WHERE id IN (SELECT session_id FROM totals);
 `,
+	// A task has any number of Slack connections, each with its own session:
+	// to a whole channel (scope 'channel', thread_ts '') or to one thread of
+	// it (scope 'thread', thread_ts its root). A channel has one connection
+	// to the whole of it and one to each thread at most, of any tasks.
+	// The connections there were are to whole channels, kept with their
+	// sessions and cursors. A channel's messages seen go once it has no
+	// connection left. Local, like slack_channels was.
+	`
+CREATE TABLE slack_connections (
+	id INTEGER PRIMARY KEY,
+	task_id INTEGER NOT NULL,
+	channel_id TEXT NOT NULL,
+	channel_name TEXT NOT NULL DEFAULT '',
+	scope TEXT NOT NULL DEFAULT 'thread',
+	thread_ts TEXT NOT NULL DEFAULT '',
+	session_id INTEGER,
+	cursor TEXT NOT NULL DEFAULT '',
+	connected_at INTEGER NOT NULL,
+	UNIQUE (channel_id, thread_ts)
+);
+CREATE INDEX slack_connections_task ON slack_connections(task_id);
+INSERT INTO slack_connections (task_id, channel_id, channel_name, scope, thread_ts, session_id, cursor, connected_at)
+	SELECT task_id, channel_id, channel_name, 'channel', '', session_id, cursor, connected_at FROM slack_channels ORDER BY connected_at, task_id;
+DROP TRIGGER slack_channels_task;
+DROP TRIGGER slack_channels_session;
+DROP TRIGGER slack_messages_channel;
+DROP TABLE slack_channels;
+CREATE TRIGGER slack_connections_task AFTER DELETE ON tasks BEGIN
+	DELETE FROM slack_connections WHERE task_id = OLD.id;
+END;
+CREATE TRIGGER slack_connections_session AFTER DELETE ON sessions BEGIN
+	UPDATE slack_connections SET session_id = NULL WHERE session_id = OLD.id;
+END;
+CREATE TRIGGER slack_messages_connection AFTER DELETE ON slack_connections
+	WHEN NOT EXISTS (SELECT 1 FROM slack_connections WHERE channel_id = OLD.channel_id) BEGIN
+	DELETE FROM slack_messages WHERE channel_id = OLD.channel_id;
+END;
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

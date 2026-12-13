@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -52,17 +53,21 @@ type Task struct {
 	LaneChangedAt time.Time `json:"lane_changed_at"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
-	// Slack is the task's connection to a Slack channel here; nil: none.
-	Slack *TaskSlack `json:"slack"`
+	// Slack are the task's connections to Slack here, oldest first.
+	Slack []TaskSlack `json:"slack"`
 }
 
-// TaskSlack is a task's Slack channel as the task shows it: the connection
-// (slack_channels) and how its last poll went, which only the app knows.
+// TaskSlack is a task's Slack connection as the task shows it: the
+// connection (slack_connections) and how its last poll went, which only the
+// app knows.
 type TaskSlack struct {
+	ID          int64      `json:"id"`
 	ChannelID   string     `json:"channel_id"`
 	ChannelName string     `json:"channel_name"`
-	SessionID   *int64     `json:"session_id"` // the orchestrator
-	URL         string     `json:"url"`        // the channel in Slack
+	Scope       string     `json:"scope"`      // thread or channel
+	ThreadTS    string     `json:"thread_ts"`  // "" for a channel
+	SessionID   *int64     `json:"session_id"` // the connection's
+	URL         string     `json:"url"`        // the channel or thread in Slack
 	LastSyncAt  *time.Time `json:"last_sync_at"`
 	Error       string     `json:"error"`
 }
@@ -204,7 +209,8 @@ func (s *Store) DeleteFieldDef(ctx context.Context, key string) error {
 var taskCols = `id, title, description, kind, project_id, lane_id,
 	CASE WHEN status = 'backlog' AND EXISTS (SELECT 1 FROM sessions s WHERE s.task_id = tasks.id AND s.status = 'running') THEN 'running' ELSE status END,
 	status, position, ` + localWorkdir("task", "tasks") + `, due_at, reminded_at, archived_at, lane_changed_at, created_at, updated_at, watched,
-	(SELECT json_object('channel_id', channel_id, 'channel_name', channel_name, 'session_id', session_id) FROM slack_channels sc WHERE sc.task_id = tasks.id)`
+	(SELECT json_group_array(json_object('id', id, 'channel_id', channel_id, 'channel_name', channel_name, 'scope', scope, 'thread_ts', thread_ts,
+		'session_id', session_id)) FROM slack_connections sc WHERE sc.task_id = tasks.id)`
 
 func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
@@ -213,9 +219,10 @@ func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 	var slack sql.NullString
 	err := sc.Scan(&t.ID, &t.Title, &t.Description, &t.Kind, &t.ProjectID, &t.LaneID, &t.Status, &t.StoredStatus, &t.Position, &t.Workdir, &t.WorkdirDefault, &due, &reminded, &archived,
 		&laneChanged, &created, &updated, &t.Watched, &slack)
+	t.Slack = []TaskSlack{}
 	if err == nil && slack.Valid {
-		t.Slack = &TaskSlack{}
-		err = json.Unmarshal([]byte(slack.String), t.Slack)
+		err = json.Unmarshal([]byte(slack.String), &t.Slack)
+		slices.SortFunc(t.Slack, func(x, y TaskSlack) int { return cmp.Compare(x.ID, y.ID) })
 	}
 	t.CreatedAt, t.UpdatedAt, t.LaneChangedAt = fromMillis(created), fromMillis(updated), fromMillis(laneChanged)
 	t.DueAt, t.RemindedAt, t.ArchivedAt = fromNullMillis(due), fromNullMillis(reminded), fromNullMillis(archived)

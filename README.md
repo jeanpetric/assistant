@@ -61,6 +61,14 @@ One Go binary, one SQLite file, no JavaScript build step.
   limits aren't in the transcript, so a tmux session shows none; sessions without a task,
   bots', Gemini's and the forks that write summaries and memories still run with `claude -p`,
   and so does everything with `"tmux": ""`.
+- **Slack connections**: a task connects to Slack threads (the default: a thread's link, or a new
+  thread the bot starts) or whole channels, as many as it needs, each with its own session (and
+  tmux session). A thread's session gets that thread's messages only; a channel's gets all of
+  them but the threads connected on their own, like a member of the team, and answers where it
+  thinks it should. Both hand bigger work to sub-agents. The messages come to the task's thread
+  too; a task done or archived loses its connections. UI: the task's *Slack* section; API
+  `GET/POST /api/tasks/{id}/slack`, `DELETE /api/slack/{id}`; MCP `connect_slack`,
+  `disconnect_slack`, `list_slack_connections`. Setup and details: [docs/slack.md](docs/slack.md).
 - **Gemini sessions**: pick *Gemini CLI* as a session's agent to run it on `gemini` instead of
   `claude`; modes map to its approval modes (autopilot is `yolo`). Gemini cannot fork a
   conversation, so its sessions' summaries and memory updates are written from the transcript

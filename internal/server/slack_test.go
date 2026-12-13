@@ -55,8 +55,13 @@ func (fakeSlack) AddReaction(context.Context, string, string, string) error { re
 func (fakeSlack) UserName(context.Context, string) (string, error) { return "Ana", nil }
 
 type slackTaskResp struct {
-	ID    int64            `json:"id"`
-	Slack *store.TaskSlack `json:"slack"`
+	ID    int64             `json:"id"`
+	Slack []store.TaskSlack `json:"slack"`
+}
+
+type slackResp struct {
+	Connection *store.TaskSlack  `json:"connection"`
+	Slack      []store.TaskSlack `json:"slack"`
 }
 
 // foreign makes the session one another node runs.
@@ -70,9 +75,10 @@ func foreign(t *testing.T, c *client, sess store.Session) {
 	}
 }
 
-// A task connects to a channel by id or link, its orchestrator the session
-// named or its latest one here; the task's JSON shows the connection and how
-// polling goes until it disconnects, which leaves the sessions alone.
+// A task connects to a channel or threads of it, each connection with its
+// own session, a new one or one of the task's here; the task's JSON and
+// GET …/slack show the connections and how polling goes, until they
+// disconnect, which leaves the sessions alone.
 func TestSlackConnectAPI(t *testing.T) {
 	c := newClient(t)
 	ctx := context.Background()
@@ -88,32 +94,13 @@ func TestSlackConnectAPI(t *testing.T) {
 		t.Fatalf("no token: %q", e.Error)
 	}
 	c.do("POST", "/api/tasks/999/slack", map[string]any{"channel": "C1"}, 404, nil)
-	c.do("DELETE", "/api/tasks/999/slack", nil, 404, nil)
+	c.do("GET", "/api/tasks/999/slack", nil, 404, nil)
+	c.do("DELETE", "/api/slack/999", nil, 404, nil)
 
 	c.app.Slack = fakeSlack{}
 	c.do("POST", path, map[string]any{"channel": " "}, 400, nil)
-	// No session to take the messages: a channel it can't have starts none.
-	c.do("POST", path, map[string]any{"channel": "C9"}, 400, nil)
-	if ss, _ := c.app.Store.Sessions(ctx, task.ID, ""); len(ss) != 0 {
-		t.Fatalf("sessions = %+v", ss)
-	}
-	// One it can has a new orchestrator, told it is connected.
-	var empty, started store.Task
-	c.do("POST", "/api/tasks", map[string]any{"title": "empty"}, 201, &empty)
-	c.do("POST", "/api/tasks/"+itoa(empty.ID)+"/slack", map[string]any{"channel": "C1"}, 200, &started)
-	c.app.Wait()
-	ss, _ := c.app.Store.Sessions(ctx, empty.ID, "")
-	if len(ss) != 1 || started.Slack == nil || started.Slack.SessionID == nil || *started.Slack.SessionID != ss[0].ID || ss[0].Title != "Slack #help" {
-		t.Fatalf("started = %+v, sessions = %+v", started.Slack, ss)
-	}
-	if msgs, _ := c.app.Store.Messages(ctx, ss[0].ID, 0); len(msgs) == 0 || msgs[0].Content != fmt.Sprintf(app.OrchestratorStart, "help") {
-		t.Fatalf("messages = %+v", msgs)
-	}
-	c.do("DELETE", "/api/tasks/"+itoa(empty.ID)+"/slack", nil, 200, nil)
-	older, _ := c.app.Store.CreateSession(ctx, store.Session{TaskID: task.ID, Title: "older"})
-	latest, _ := c.app.Store.CreateSession(ctx, store.Session{TaskID: task.ID, Title: "latest"})
-	elsewhere, _ := c.app.Store.CreateSession(ctx, store.Session{TaskID: other.ID, Title: "elsewhere"})
-
+	c.do("POST", path, map[string]any{"channel": "C1", "scope": "dm"}, 400, nil)
+	c.do("POST", path, map[string]any{"channel": "C1", "thread": "nonsense"}, 400, nil)
 	c.do("POST", path, map[string]any{"channel": "C9"}, 400, &e)
 	if !strings.Contains(e.Error, "bot is not in #random") {
 		t.Fatalf("bot not in channel: %q", e.Error)
@@ -122,111 +109,131 @@ func TestSlackConnectAPI(t *testing.T) {
 	if !strings.Contains(e.Error, "not found") {
 		t.Fatalf("no channel: %q", e.Error)
 	}
+	if ss, _ := c.app.Store.Sessions(ctx, task.ID, ""); len(ss) != 0 {
+		t.Fatalf("sessions = %+v", ss)
+	}
+	elsewhere, _ := c.app.Store.CreateSession(ctx, store.Session{TaskID: other.ID, Title: "elsewhere"})
 	c.do("POST", path, map[string]any{"channel": "C1", "session_id": elsewhere.ID}, 400, nil)
 	c.do("POST", path, map[string]any{"channel": "C1", "session_id": 999}, 400, nil)
 
-	var got slackTaskResp
-	c.do("POST", path, map[string]any{"channel": "https://acme.slack.com/archives/C1"}, 200, &got)
-	if s := got.Slack; s == nil || s.ChannelID != "C1" || s.ChannelName != "help" || s.SessionID == nil || *s.SessionID != latest.ID ||
-		s.URL != "https://slack.com/app_redirect?channel=C1" || s.LastSyncAt != nil || s.Error != "" {
-		t.Fatalf("connected = %+v", got.Slack)
+	// The whole channel, a new session told it is connected.
+	var got slackResp
+	c.do("POST", path, map[string]any{"channel": "https://acme.slack.com/archives/C1", "scope": "channel"}, 200, &got)
+	c.app.Wait()
+	ss, _ := c.app.Store.Sessions(ctx, task.ID, "")
+	if x := got.Connection; x == nil || x.ChannelID != "C1" || x.ChannelName != "help" || x.Scope != "channel" || x.SessionID == nil || len(ss) != 1 ||
+		*x.SessionID != ss[0].ID || ss[0].Title != "Slack #help" || x.URL != "https://slack.com/app_redirect?channel=C1" || x.LastSyncAt != nil || len(got.Slack) != 1 {
+		t.Fatalf("connected = %+v, sessions = %+v", got, ss)
 	}
-	// Another task can't take the channel.
-	c.app.Store.CreateSession(ctx, store.Session{TaskID: other.ID, Title: "s"})
-	c.do("POST", "/api/tasks/"+itoa(other.ID)+"/slack", map[string]any{"channel": "C1"}, 409, nil)
+	if msgs, _ := c.app.Store.Messages(ctx, ss[0].ID, 0); len(msgs) == 0 || msgs[0].Content != fmt.Sprintf(app.SlackChannelStart, "help") {
+		t.Fatalf("messages = %+v", msgs)
+	}
+	channelConn := got.Connection.ID
+	// Another task can't take the channel, but a thread of it.
+	c.do("POST", "/api/tasks/"+itoa(other.ID)+"/slack", map[string]any{"channel": "C1", "scope": "channel"}, 409, nil)
+	// A new thread, with a session of the task's.
+	mine, _ := c.app.Store.CreateSession(ctx, store.Session{TaskID: task.ID, Title: "mine"})
+	c.app.Store.SetClaudeSessionID(ctx, mine.ID, "c-1")
+	c.do("POST", path, map[string]any{"channel": "C1", "session_id": mine.ID}, 200, &got)
+	if x := got.Connection; x == nil || x.Scope != "thread" || x.ThreadTS != "1793351453.000100" || *x.SessionID != mine.ID || len(got.Slack) != 2 {
+		t.Fatalf("thread = %+v", got)
+	}
+	threadConn := got.Connection.ID
+	// A session is one connection's.
+	c.do("POST", path, map[string]any{"channel": "C2", "scope": "channel", "session_id": mine.ID}, 409, nil)
 
-	// A poll: the link goes to the workspace, the task shows when it went.
+	// A poll: the links go to the workspace, the task shows when it went.
 	if err := c.app.SyncSlack(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var page struct{ Task slackTaskResp }
 	c.do("GET", "/api/tasks/"+itoa(task.ID), nil, 200, &page)
-	if s := page.Task.Slack; s == nil || s.URL != "https://acme.slack.com/archives/C1" || s.LastSyncAt == nil || s.Error != "" {
+	if s := page.Task.Slack; len(s) != 2 || s[0].URL != "https://acme.slack.com/archives/C1" || s[1].URL != "https://acme.slack.com/archives/C1/p1793351453000100" ||
+		s[0].LastSyncAt == nil || s[0].Error != "" {
 		t.Fatalf("after a poll = %+v", page.Task.Slack)
 	}
 	c.app.Slack = fakeSlack{historyErr: errors.New("slack: conversations.history: ratelimited")}
 	c.app.SyncSlack(ctx)
 	var b struct{ Tasks []slackTaskResp }
 	c.do("GET", "/api/board", nil, 200, &b)
-	var onBoard *store.TaskSlack
+	var onBoard []store.TaskSlack
 	for _, x := range b.Tasks {
 		if x.ID == task.ID {
 			onBoard = x.Slack
-		} else if x.Slack != nil {
+		} else if len(x.Slack) != 0 {
 			t.Fatalf("task %d has slack %+v", x.ID, x.Slack)
 		}
 	}
-	if onBoard == nil || onBoard.ChannelName != "help" || !strings.Contains(onBoard.Error, "ratelimited") {
+	if len(onBoard) != 2 || !strings.Contains(onBoard[1].Error, "ratelimited") {
 		t.Fatalf("on the board = %+v", onBoard)
 	}
-
-	// Another channel and orchestrator in its place.
-	c.do("POST", path, map[string]any{"channel": "C2", "session_id": older.ID}, 200, &got)
-	if s := got.Slack; s == nil || s.ChannelID != "C2" || *s.SessionID != older.ID || s.Error != "" {
-		t.Fatalf("reconnected = %+v", got.Slack)
+	var list slackResp
+	c.do("GET", path, nil, 200, &list)
+	if len(list.Slack) != 2 || list.Slack[0].ID != channelConn || list.Connection != nil {
+		t.Fatalf("list = %+v", list)
 	}
-	// Another computer's session can't be it.
-	foreign(t, c, older)
-	c.do("POST", path, map[string]any{"channel": "C2", "session_id": older.ID}, 409, &e)
+
+	// Another computer's session can't be one.
+	foreign(t, c, mine)
+	c.do("POST", path, map[string]any{"channel": "C2", "scope": "channel", "session_id": mine.ID}, 409, &e)
 	if !strings.Contains(e.Error, "office-mac") {
 		t.Fatalf("foreign session: %q", e.Error)
 	}
 
-	c.do("DELETE", path, nil, 200, &got)
-	if got.Slack != nil {
+	c.do("DELETE", "/api/slack/"+itoa(channelConn), nil, 200, &got)
+	if len(got.Slack) != 1 || got.Slack[0].ID != threadConn {
 		t.Fatalf("disconnected = %+v", got.Slack)
 	}
-	if _, err := c.app.Store.SlackChannel(ctx, task.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("connection left: %v", err)
-	}
+	c.do("DELETE", "/api/slack/"+itoa(channelConn), nil, 404, nil)
 	if ss, _ := c.app.Store.Sessions(ctx, task.ID, ""); len(ss) != 2 {
 		t.Fatalf("sessions = %d", len(ss))
 	}
-	c.do("DELETE", path, nil, 200, nil) // not connected: nothing to do
 }
 
-// The MCP tools connect and disconnect as the API does, errors as tool errors.
+// The MCP tools connect, list and disconnect as the API does, errors as
+// tool errors.
 func TestSlackConnectMCP(t *testing.T) {
 	c := newClient(t)
 	ctx := context.Background()
 	var task store.Task
 	c.do("POST", "/api/tasks", map[string]any{"title": "t"}, 201, &task)
 
-	if text, isErr := c.tool("connect_slack_channel", map[string]any{"task_id": task.ID, "channel": "C1"}); !isErr || !strings.Contains(text, "Slack is off") {
+	if text, isErr := c.tool("connect_slack", map[string]any{"task_id": task.ID, "channel": "C1"}); !isErr || !strings.Contains(text, "Slack is off") {
 		t.Fatalf("no token: %v %s", isErr, text)
 	}
 	c.app.Slack = fakeSlack{}
-	if text, isErr := c.tool("connect_slack_channel", map[string]any{"task_id": 999, "channel": "C1"}); !isErr {
+	if text, isErr := c.tool("connect_slack", map[string]any{"task_id": 999, "channel": "C1"}); !isErr {
 		t.Fatalf("no task: %s", text)
 	}
-	var empty store.Task
-	c.do("POST", "/api/tasks", map[string]any{"title": "empty"}, 201, &empty)
-	if text, isErr := c.tool("connect_slack_channel", map[string]any{"task_id": empty.ID, "channel": "C1"}); isErr || !strings.Contains(text, `"channel_name":"help"`) {
-		t.Fatalf("no session: %v %s", isErr, text)
-	}
-	c.app.Wait()
-	if ss, _ := c.app.Store.Sessions(ctx, empty.ID, ""); len(ss) != 1 {
-		t.Fatalf("no session: started %+v", ss)
-	}
-	c.tool("disconnect_slack_channel", map[string]any{"task_id": empty.ID})
-	sess, _ := c.app.Store.CreateSession(ctx, store.Session{TaskID: task.ID, Title: "orchestrator"})
-	if text, isErr := c.tool("connect_slack_channel", map[string]any{"task_id": task.ID, "channel": "C9"}); !isErr || !strings.Contains(text, "invite it") {
+	if text, isErr := c.tool("connect_slack", map[string]any{"task_id": task.ID, "channel": "C9"}); !isErr || !strings.Contains(text, "invite it") {
 		t.Fatalf("bot not in channel: %v %s", isErr, text)
 	}
-	text, isErr := c.tool("connect_slack_channel", map[string]any{"task_id": task.ID, "channel": "C1", "session_id": sess.ID})
-	var got slackTaskResp
-	if isErr || json.Unmarshal([]byte(text), &got) != nil || got.Slack == nil || got.Slack.ChannelName != "help" || *got.Slack.SessionID != sess.ID {
-		t.Fatalf("connect: %v %s", isErr, text)
+	text, isErr := c.tool("connect_slack", map[string]any{"task_id": task.ID, "thread": "https://acme.slack.com/archives/C1/p1793351400000100"})
+	var got slackResp
+	if isErr || json.Unmarshal([]byte(text), &got) != nil || got.Connection == nil || got.Connection.Scope != "thread" ||
+		got.Connection.ThreadTS != "1793351400.000100" || got.Connection.ChannelName != "help" {
+		t.Fatalf("connect a thread: %v %s", isErr, text)
+	}
+	c.app.Wait()
+	sess, _ := c.app.Store.CreateSession(ctx, store.Session{TaskID: task.ID, Title: "member"})
+	c.app.Store.SetClaudeSessionID(ctx, sess.ID, "c-1")
+	text, isErr = c.tool("connect_slack", map[string]any{"task_id": task.ID, "channel": "C2", "scope": "channel", "session_id": sess.ID})
+	if isErr || json.Unmarshal([]byte(text), &got) != nil || got.Connection == nil || *got.Connection.SessionID != sess.ID || len(got.Slack) != 2 {
+		t.Fatalf("connect a channel: %v %s", isErr, text)
 	}
 	text, _ = c.tool("get_task", map[string]any{"task_id": task.ID})
-	if !strings.Contains(text, `"channel_name":"help"`) {
+	if !strings.Contains(text, `"channel_name":"ops"`) || !strings.Contains(text, `"scope":"thread"`) {
 		t.Fatalf("get_task: %s", text)
 	}
-	text, isErr = c.tool("disconnect_slack_channel", map[string]any{"task_id": task.ID})
-	if isErr || json.Unmarshal([]byte(text), &got) != nil || got.Slack != nil {
+	text, isErr = c.tool("list_slack_connections", map[string]any{"task_id": task.ID})
+	if isErr || json.Unmarshal([]byte(text), &got) != nil || len(got.Slack) != 2 {
+		t.Fatalf("list: %v %s", isErr, text)
+	}
+	text, isErr = c.tool("disconnect_slack", map[string]any{"connection_id": got.Slack[0].ID})
+	if isErr || json.Unmarshal([]byte(text), &got) != nil || len(got.Slack) != 1 || got.Slack[0].ChannelID != "C2" {
 		t.Fatalf("disconnect: %v %s", isErr, text)
 	}
-	if _, isErr := c.tool("disconnect_slack_channel", map[string]any{"task_id": 999}); !isErr {
-		t.Fatal("disconnect of no task")
+	if _, isErr := c.tool("disconnect_slack", map[string]any{"connection_id": 999}); !isErr {
+		t.Fatal("disconnect of no connection")
 	}
 }

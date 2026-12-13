@@ -73,6 +73,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/tasks/{id}/reviews", s.generateReview)
 	m.HandleFunc("GET /api/tasks/{id}/messages", s.listTaskMessages)
 	m.HandleFunc("POST /api/tasks/{id}/messages", s.postTaskMessage)
+	m.HandleFunc("GET /api/tasks/{id}/slack", s.listSlack)
 	m.HandleFunc("POST /api/tasks/{id}/slack", s.connectSlack)
 	m.HandleFunc("GET /api/tasks/{id}/workflow", s.getTaskWorkflow)
 	m.HandleFunc("POST /api/tasks/{id}/workflow/start", s.workflowControl(startWorkflow))
@@ -81,7 +82,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/tasks/{id}/ready", s.readyTask)
 	m.HandleFunc("POST /api/tasks/{id}/approve", s.approveTask)
 	m.HandleFunc("POST /api/tasks/{id}/status", s.setTaskStatus)
-	m.HandleFunc("DELETE /api/tasks/{id}/slack", s.disconnectSlack)
+	m.HandleFunc("DELETE /api/slack/{id}", s.disconnectSlack)
 
 	m.HandleFunc("GET /api/sessions", s.listSessions)
 	m.HandleFunc("POST /api/sessions", s.startStandaloneSession)
@@ -190,7 +191,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrProjectNotEmpty), errors.Is(err, store.ErrLastProject),
 		errors.Is(err, app.ErrBusy), errors.Is(err, app.ErrNoResume), errors.Is(err, app.ErrStopping),
 		errors.Is(err, store.ErrMemoryChanged), errors.Is(err, app.ErrForeignSession),
-		errors.Is(err, app.ErrSlackOff), errors.Is(err, store.ErrChannelTaken),
+		errors.Is(err, app.ErrSlackOff), errors.Is(err, store.ErrChannelTaken), errors.Is(err, store.ErrSessionConnected),
 		errors.Is(err, store.ErrKindExists), errors.Is(err, store.ErrKindBuiltIn), errors.Is(err, store.ErrKindInUse),
 		errors.Is(err, app.ErrReviewNotReady), errors.Is(err, app.ErrNoWorkflow), errors.Is(err, app.ErrWorkflowActive),
 		errors.Is(err, app.ErrNoActiveRun), errors.Is(err, app.ErrWorkflowState), errors.Is(err, app.ErrNotStepSession),
@@ -199,7 +200,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		status = http.StatusConflict
 	case errors.As(err, new(badRequest)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
-		errors.Is(err, app.ErrNotOnTask), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
+		errors.Is(err, app.ErrNotOnTask), errors.Is(err, app.ErrBadSlack), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
 		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),
 		errors.Is(err, app.ErrBadStatus), errors.Is(err, app.ErrBadFindings), errors.Is(err, app.ErrNoTerminal):
 		status = http.StatusBadRequest

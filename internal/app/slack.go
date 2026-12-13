@@ -21,27 +21,34 @@ type SlackClient interface {
 
 var _ SlackClient = (*slack.Client)(nil)
 
-// WithSlack fills in how the last poll of the task's channel went, if the
-// task is connected to one, and the channel's link: in the workspace once
-// known, else through Slack's redirect.
+// WithSlack fills in how the last poll of each of the task's Slack
+// connections went, and their links: in the workspace once known, else
+// through Slack's redirect (to the channel).
 func (a *App) WithSlack(t *store.Task) {
-	if t.Slack == nil {
-		return
-	}
 	a.mu.Lock()
-	st, base := a.slackStatus[t.ID], a.slackURL
-	a.mu.Unlock()
-	t.Slack.LastSyncAt = st.LastSyncAt
-	var errs []string
-	for _, e := range []string{st.Error, st.PostError, st.Undelivered} {
-		if e != "" {
-			errs = append(errs, e)
-		}
+	base := a.slackURL
+	sts := make([]SlackStatus, len(t.Slack))
+	for i, c := range t.Slack {
+		sts[i] = a.slackStatus[c.ID]
 	}
-	t.Slack.Error = strings.Join(errs, "; ")
-	if base != "" {
-		t.Slack.URL = strings.TrimSuffix(base, "/") + "/archives/" + t.Slack.ChannelID
-	} else {
-		t.Slack.URL = "https://slack.com/app_redirect?channel=" + t.Slack.ChannelID
+	a.mu.Unlock()
+	for i := range t.Slack {
+		c, st := &t.Slack[i], sts[i]
+		c.LastSyncAt = st.LastSyncAt
+		var errs []string
+		for _, e := range []string{st.Error, st.PostError, st.Undelivered} {
+			if e != "" {
+				errs = append(errs, e)
+			}
+		}
+		c.Error = strings.Join(errs, "; ")
+		switch {
+		case base != "" && c.ThreadTS != "":
+			c.URL = slack.ThreadURL(base, c.ChannelID, c.ThreadTS)
+		case base != "":
+			c.URL = strings.TrimSuffix(base, "/") + "/archives/" + c.ChannelID
+		default:
+			c.URL = "https://slack.com/app_redirect?channel=" + c.ChannelID
+		}
 	}
 }

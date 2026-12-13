@@ -281,3 +281,24 @@ func TestRateLimitWaitEndsWithContext(t *testing.T) {
 		t.Fatalf("err = %v after %d calls, %v", err, n, time.Since(start))
 	}
 }
+
+func TestThread(t *testing.T) {
+	for _, c := range []struct{ in, channel, ts string }{
+		{"1793351453.000100", "", "1793351453.000100"},
+		{"https://acme.slack.com/archives/C0CDK1XJUL9/p1793351453000100", "C0CDK1XJUL9", "1793351453.000100"},
+		{" https://acme.slack.com/archives/C1/p1793351460000200?thread_ts=1793351453.000100&cid=C1 ", "C1", "1793351453.000100"},
+	} {
+		ch, ts, err := Thread(c.in)
+		if err != nil || ch != c.channel || ts != c.ts {
+			t.Errorf("Thread(%q) = %q %q %v", c.in, ch, ts, err)
+		}
+	}
+	for _, bad := range []string{"", "C1", "https://acme.slack.com/archives/C1", "1793351453"} {
+		if _, _, err := Thread(bad); !errors.Is(err, ErrNotAThread) {
+			t.Errorf("Thread(%q): %v", bad, err)
+		}
+	}
+	if got := ThreadURL("https://acme.slack.com/", "C1", "1793351453.000100"); got != "https://acme.slack.com/archives/C1/p1793351453000100" {
+		t.Errorf("ThreadURL = %s", got)
+	}
+}

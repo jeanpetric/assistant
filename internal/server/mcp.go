@@ -173,7 +173,7 @@ func (s *Server) mcpTools() []mcpTool {
 			Description: "One task with its agent sessions (without transcripts; use get_session for those), the tasks it builds on (builds_on), the tasks that build on it (used_by), its memories, its PR reviews (reviews, newest first, with status; see get_review), " +
 				"its activity thread (activity: short messages from its sessions, session_id, and the user, session_id null, oldest first; a question is open while answered_at is null), " +
 				"agent_status (null if none; " + agentStatusDoc + ") " +
-				"and, in task, slack: its Slack channel here (channel_id, channel_name, session_id the orchestrator, url, last_sync_at, error), null if none.",
+				"and, in task, slack: its Slack connections here (see list_slack_connections), [] if none.",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
 			call:        byID("GET", "/api/tasks/%d", "task_id", false),
 			post:        taskWithoutTranscripts,
@@ -500,14 +500,14 @@ func (s *Server) mcpTools() []mcpTool {
 				"what you did, decided or handed over to another session. The details stay in your session, which the message links to. " +
 				"Pass your own session_id (your system prompt names it). With question: true it asks the user for a decision: they get a notification, " +
 				"your session shows it needs them, and their answer arrives as your next message, so end your turn after asking. " +
-				"On a task connected to a Slack channel the message is posted there too: by default in the thread of the latest Slack message you were given, " +
-				"else at the top of the channel; reply_to or top_level choose otherwise. The result's slack says where it went, or its error.",
+				"On a task connected to Slack the message is posted there too: a Slack connection's session's to its connection (a thread's in its thread; a channel's by default in the thread of the latest Slack message you were given, " +
+				"else at the top of the channel), anyone else's only if the task has a single connection; reply_to (a Slack message's task_message id) or top_level choose otherwise. The result's slack says where it went, or its error.",
 			InputSchema: schema([]string{"task_id", "session_id", "body"}, map[string]any{
 				"task_id": pTaskID, "session_id": prop("integer", "Your session's id"),
 				"body":      prop("string", "The message, Markdown, 1-3 sentences (longer for an answer posted to Slack)"),
 				"question":  prop("boolean", "Ask the user for a decision and wait for the answer"),
 				"reply_to":  prop("integer", "Slack: post in the thread of this task message (the task_message id of a Slack message you were given)"),
-				"top_level": prop("boolean", "Slack: post at the top of the channel, not in a thread; only when asked to"),
+				"top_level": prop("boolean", "Slack: post at the top of the channel, not in a thread; only when asked to (not for a thread's connection)"),
 			}),
 			call: func(a mcpArgs) (string, string, any, error) {
 				if _, err := a.id("session_id"); err != nil {
@@ -517,23 +517,37 @@ func (s *Server) mcpTools() []mcpTool {
 			},
 		},
 		{
-			Name: "connect_slack_channel",
-			Description: "Connect a task to a Slack channel on this computer: from now on the channel's messages, top-level and in threads, come to the task's activity thread " +
-				"and go to its orchestrator session, and what is posted on the thread goes to the channel (see post_task_message). Earlier messages are not taken in. " +
-				"The bot must be in the channel. The orchestrator is session_id, else the task's latest session on this computer; a task without one gets a new orchestrator session. " +
-				"Connecting a task already connected replaces its channel. The result is the task, its slack the connection.",
-			InputSchema: schema([]string{"task_id", "channel"}, map[string]any{
+			Name: "connect_slack",
+			Description: "Connect a task to Slack on this computer, as one of its connections, each with its own session (and tmux session). " +
+				"scope thread (the default): one thread of the channel; its session gets every message of that thread and only those, and what it posts on the task's thread goes there. " +
+				"Give the thread's link (Copy link on any of its messages), or none: the bot starts a new thread in the channel with text (default: the task's number and title). " +
+				"scope channel: the whole channel; its session gets every message, top-level and in threads (but for threads connected on their own), like a member of the team, and decides itself whether and where to answer. " +
+				"From then on the messages come to the task's activity thread too; earlier ones are not taken in (a thread's go to its session as context). The bot must be in the channel. " +
+				"The session is session_id, one of the task's here not already connected, else a new one; either is told it is connected. " +
+				"A channel has one connection to the whole of it and one to each thread at most, of any tasks. A task's connections end when it is done or archived. " +
+				"The result is the connection (id, channel_id, channel_name, scope, thread_ts, session_id, url) and slack, all the task's.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{
 				"task_id":    pTaskID,
-				"channel":    prop("string", "The channel's id (C…) or link (https://….slack.com/archives/C…)"),
-				"session_id": prop("integer", "The orchestrator session, one of the task's on this computer (default: its latest; none: a new one is started)"),
+				"channel":    prop("string", "The channel's id (C…) or link (https://….slack.com/archives/C…); may be left out with a thread's link"),
+				"scope":      map[string]any{"type": "string", "enum": []string{"thread", "channel"}, "description": "thread (default) or channel"},
+				"thread":     prop("string", "Scope thread: a link to a message of the thread (or its root's ts); none starts a new thread"),
+				"text":       prop("string", "Scope thread without a thread: the new thread's first message"),
+				"session_id": prop("integer", "The task's session to take the messages, on this computer; none: a new one is started"),
 			}),
 			call: byID("POST", "/api/tasks/%d/slack", "task_id", true),
 		},
 		{
-			Name:        "disconnect_slack_channel",
-			Description: "Disconnect a task from its Slack channel: the channel is no longer read nor posted to. The task's sessions and its activity thread stay.",
+			Name:        "disconnect_slack",
+			Description: "End a Slack connection (its id from list_slack_connections or get_task's slack): it is no longer read nor posted to. Its session and the task's activity thread stay.",
+			InputSchema: schema([]string{"connection_id"}, map[string]any{"connection_id": prop("integer", "The connection's id")}),
+			call:        byID("DELETE", "/api/slack/%d", "connection_id", false),
+		},
+		{
+			Name: "list_slack_connections",
+			Description: "A task's Slack connections on this computer, oldest first: id, channel_id, channel_name, scope (thread or channel), thread_ts, " +
+				"session_id (the session that takes their messages), url, last_sync_at and error (how the last poll or post went).",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
-			call:        byID("DELETE", "/api/tasks/%d/slack", "task_id", false),
+			call:        byID("GET", "/api/tasks/%d/slack", "task_id", false),
 		},
 		{
 			Name:        "delete_queued_message",

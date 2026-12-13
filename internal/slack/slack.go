@@ -83,6 +83,43 @@ func ChannelID(s string) string {
 	return s
 }
 
+// messageURL matches a message's link: https://<workspace>.slack.com/archives/<channel>/p<ts without the dot>.
+var messageURL = regexp.MustCompile(`slack\.com/archives/([A-Za-z0-9]+)/p(\d{7,})`)
+
+// threadParam matches a reply's link's thread_ts=<root ts>.
+var threadParam = regexp.MustCompile(`[?&]thread_ts=(\d+\.\d+)`)
+
+// tsForm matches a ts.
+var tsForm = regexp.MustCompile(`^\d+\.\d+$`)
+
+// ErrNotAThread: neither a message's link nor a ts.
+var ErrNotAThread = errors.New("not a Slack message's link or ts")
+
+// Thread takes a message's link (Copy link in Slack) or a ts and gives the
+// channel (empty for a ts) and the ts of the thread's root: the message's
+// own, or for a reply in a thread its root's.
+func Thread(s string) (channel, ts string, err error) {
+	s = strings.TrimSpace(s)
+	if tsForm.MatchString(s) {
+		return "", s, nil
+	}
+	m := messageURL.FindStringSubmatch(s)
+	if m == nil {
+		return "", "", fmt.Errorf("%w: %q", ErrNotAThread, s)
+	}
+	if t := threadParam.FindStringSubmatch(s); t != nil {
+		return m[1], t[1], nil
+	}
+	digits := m[2]
+	return m[1], digits[:len(digits)-6] + "." + digits[len(digits)-6:], nil
+}
+
+// ThreadURL is the link to the message ts of the channel in the workspace
+// (its URL, e.g. https://acme.slack.com/).
+func ThreadURL(workspace, channel, ts string) string {
+	return strings.TrimSuffix(workspace, "/") + "/archives/" + channel + "/p" + strings.Replace(ts, ".", "", 1)
+}
+
 // AuthTest returns who the token belongs to.
 func (c *Client) AuthTest(ctx context.Context) (Identity, error) {
 	var out Identity

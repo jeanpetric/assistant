@@ -64,8 +64,8 @@ var localTables = map[string]bool{
 	"local_settings": true,
 	// The computer connected to a Slack channel reads it (see the migration
 	// making them).
-	"slack_channels": true,
-	"slack_messages": true,
+	"slack_connections": true,
+	"slack_messages":    true,
 }
 
 // SetSyncEnabled turns change capture on or off. Off (the default), changes

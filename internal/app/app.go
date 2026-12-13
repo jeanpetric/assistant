@@ -87,12 +87,13 @@ type App struct {
 	memoryLocks   map[int64]*sync.Mutex        // one update of a memory at a time
 	filling       map[int64]context.CancelFunc // memories being written from a task's sessions (see FillMemory)
 
-	Slack       SlackClient // nil: Slack off
-	slackMu     sync.Mutex  // one poll at a time
-	slackKick   chan struct{}
-	slackStatus map[int64]SlackStatus // by task id
-	slackMe     *slack.Identity       // the bot, once known
-	slackURL    string                // the workspace's URL, once known; under mu
+	Slack        SlackClient // nil: Slack off
+	slackMu      sync.Mutex  // one poll at a time
+	slackKick    chan struct{}
+	slackStatus  map[int64]SlackStatus // by connection id
+	slackOldRead map[int64]time.Time   // when a connected thread out of view was read, by connection id; under slackMu
+	slackMe      *slack.Identity       // the bot, once known
+	slackURL     string                // the workspace's URL, once known; under mu
 
 	// SyncRole is this node's part in sync: RoleOff, RoleHub or RoleClient.
 	// A hub is only the shared database: it runs no bots, reminders or
@@ -176,7 +177,7 @@ func New(s *store.Store, r agent.Runner, workdir, mode string) *App {
 	return &App{Store: s, Runner: r, DefaultWorkdir: workdir, DefaultMode: mode, Now: time.Now,
 		running: map[int64]context.CancelCauseFunc{}, turns: map[int64]int64{}, limits: map[int64]agent.RateLimits{}, summarizing: map[int64]context.CancelFunc{},
 		memorizing: map[int64]context.CancelFunc{}, memorizeAgain: map[int64]bool{}, memoryLocks: map[int64]*sync.Mutex{},
-		filling: map[int64]context.CancelFunc{}, slackKick: make(chan struct{}, 1), slackStatus: map[int64]SlackStatus{},
+		filling: map[int64]context.CancelFunc{}, slackKick: make(chan struct{}, 1), slackStatus: map[int64]SlackStatus{}, slackOldRead: map[int64]time.Time{},
 		botMinute: time.Minute, botTimedOut: map[int64]bool{}}
 }
 
@@ -1159,7 +1160,7 @@ func RenderSessionPrompt(tmpl string, d SessionPromptData) (string, error) {
 
 // sessionPrompt is the session prompts for sess's project, rendered afresh each
 // turn so it follows renames, then for a session on a task the ActivityNote,
-// and for the orchestrator of the task's Slack channel the OrchestratorNote.
+// and for a Slack connection's session its note (see slackNote).
 // A session without a project gets the first one, where tasks go when no
 // project is named.
 func (a *App) sessionPrompt(ctx context.Context, sess store.Session) (string, error) {
@@ -1168,7 +1169,7 @@ func (a *App) sessionPrompt(ctx context.Context, sess store.Session) (string, er
 		return prompt, err
 	}
 	prompt = strings.TrimSpace(prompt + "\n\n" + fmt.Sprintf(ActivityNote, sess.TaskID, sess.ID))
-	note, noteErr := a.orchestratorNote(ctx, sess)
+	note, noteErr := a.slackNote(ctx, sess)
 	if note != "" {
 		prompt += "\n\n" + note
 	}
