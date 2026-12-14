@@ -80,17 +80,40 @@ func (t Tmux) Has(name string) bool {
 
 func (t Tmux) Start(name, dir string, argv []string) error {
 	if !t.Has(name) {
-		// A placeholder first, so the pane is kept once the real process exits.
-		if _, err := t.cmd("", "new-session", "-d", "-s", name, "-c", dir, "-x", "200", "-y", "50", "sh", "-c", "exec sleep 2147483647"); err != nil {
+		// A placeholder that exits at once, kept by remain-on-exit (set in the
+		// same command list, so before tmux sees it exit): the real process
+		// then respawns a dead pane. Respawning a live one (-k) fails now and
+		// then on macOS with "fork failed: Device not configured": the new pty
+		// comes up while the killed process still holds the old one.
+		if _, err := t.cmd("", "new-session", "-d", "-s", name, "-c", dir, "-x", "200", "-y", "50", "true",
+			";", "set-option", "-t", pane(name), "remain-on-exit", "on"); err != nil {
 			return err
 		}
-		if _, err := t.cmd("", "set-option", "-t", pane(name), "remain-on-exit", "on"); err != nil {
+		t.waitDead(name, 2*time.Second)
+	}
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 250 * time.Millisecond)
+		}
+		args := []string{"respawn-pane", "-t", pane(name), "-c", dir}
+		if info, ierr := t.Info(name); ierr == nil && !info.Dead {
+			args = append(args, "-k")
+		}
+		if _, err = t.cmd("", append(args, argv...)...); err == nil || !strings.Contains(err.Error(), "fork failed") {
 			return err
 		}
 	}
-	args := append([]string{"respawn-pane", "-k", "-t", pane(name), "-c", dir}, argv...)
-	_, err := t.cmd("", args...)
 	return err
+}
+
+// waitDead waits up to d for the pane's process to exit.
+func (t Tmux) waitDead(name string, d time.Duration) {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if info, err := t.Info(name); err != nil || info.Dead {
+			return
+		}
+	}
 }
 
 func (t Tmux) Paste(name, text string) error {

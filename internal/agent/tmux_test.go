@@ -632,3 +632,70 @@ func TestTmuxReal(t *testing.T) {
 		t.Errorf("kill: %v", err)
 	}
 }
+
+// TestTmuxStartRetriesForkFailure: a respawn that fails with tmux's "fork
+// failed" (macOS, now and then) is tried again; a dead pane is respawned
+// without -k.
+func TestTmuxStartRetriesForkFailure(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	script := filepath.Join(dir, "tmux")
+	os.WriteFile(script, []byte(`#!/bin/sh
+echo "$*" >> `+log+`
+case "$1" in
+display-message) printf '1\t0\t\t\t\t\t\t\n' ;;
+respawn-pane)
+  if [ ! -e `+dir+`/failed ]; then touch `+dir+`/failed; echo "respawn pane failed: fork failed: Device not configured" >&2; exit 1; fi ;;
+esac
+`), 0o755)
+	tm := Tmux{Command: script}
+	if err := tm.Start("asst-t1-s2", dir, []string{"claude", "x"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(log)
+	var respawns []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(l, "respawn-pane") {
+			respawns = append(respawns, l)
+		}
+	}
+	if len(respawns) != 2 {
+		t.Fatalf("respawns %q, want a failed one and its retry", respawns)
+	}
+	for _, r := range respawns {
+		if strings.Contains(r, " -k ") {
+			t.Errorf("respawned a dead pane with -k: %s", r)
+		}
+	}
+}
+
+// TestTmuxRealStartReplacesLivePane: Start on a session whose pane still runs
+// replaces its process.
+func TestTmuxRealStartReplacesLivePane(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("no tmux")
+	}
+	tm := Tmux{Socket: fmt.Sprintf("asst-test-live-%d", os.Getpid())}
+	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	dir := t.TempDir()
+	for i := 0; i < 10; i++ {
+		name := fmt.Sprintf("asst-t1-s%d", i)
+		if err := tm.Start(name, dir, []string{"sh", "-c", "exec sleep 60"}); err != nil {
+			t.Fatalf("start %s: %v", name, err)
+		}
+	}
+	out := filepath.Join(dir, "out")
+	if err := tm.Start("asst-t1-s0", dir, []string{"sh", "-c", "echo replaced > " + out}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if got, _ := os.ReadFile(out); strings.TrimSpace(string(got)) == "replaced" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("live pane not replaced: %s", tm.Screen("asst-t1-s0"))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
