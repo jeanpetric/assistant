@@ -189,7 +189,7 @@ function replyLine(tools, end) {
 // ---------- state & routing ----------
 
 // projectId: the project whose tasks the board, list and archive show; remembered across reloads.
-const state = { meta: null, board: null, workdirs: [], skills: [], timers: [], projectId: Number(recall('project')) || 0 };
+const state = { meta: null, board: null, boardPick: 0, workdirs: [], skills: [], timers: [], projectId: Number(recall('project')) || 0 };
 const view = document.getElementById('view');
 
 function every(ms, fn) {
@@ -397,16 +397,98 @@ function groupFolded(status, n) {
 
 // The board is the project's tasks as a list grouped by status: Needs you,
 // For review, Running, Backlog (in its own order, with ↑ ↓ and Ready),
-// Done. The server sends them in that order.
+// Done. The server sends them in that order. A filter box above them finds a
+// task by #id or title (boardFilter); the polls keep it and what it chose.
 async function renderBoard() {
   const b = await loadBoard();
-  const order = b.statuses || statusOrder;
-  view.replaceChildren(h('div', { class: 'status-list' }, order.map(st => statusGroup(b, st, b.tasks.filter(t => t.status === st)))));
+  let bar = view.querySelector('.board-filter'), list = view.querySelector('.status-list');
+  if (!bar || !list) {
+    state.boardPick = 0;
+    bar = boardFilterBar();
+    list = h('div', { class: 'status-list' });
+    view.replaceChildren(bar, list);
+  }
+  drawBoardList(b, list);
   every(5000, () => renderBoardInPlace());
 }
 
-function statusGroup(b, status, tasks) {
-  const folded = groupFolded(status, tasks.length);
+// The board's tasks of each status (order) that the filter query q keeps, as [status, tasks] pairs:
+// with no query every status and its tasks; with one (pickerMatches on "#id title", best matches first)
+// only the statuses with a match.
+function boardFilter(tasks, order, q) {
+  const kept = pickerMatches(tasks, t => `#${t.id} ${t.title}`, q);
+  const groups = order.map(st => [st, kept.filter(t => t.status === st)]);
+  return q.trim() ? groups.filter(([, ts]) => ts.length) : groups;
+}
+
+// The task chosen among the shown ones (ids in board order): pick if still shown, else the first;
+// by moves it that many rows, round the ends. 0 when none is shown.
+function boardChoice(ids, pick, by) {
+  if (!ids.length) return 0;
+  const i = Math.max(0, ids.indexOf(pick));
+  return ids[(i + (by || 0) + ids.length) % ids.length];
+}
+
+// The task whose id q names exactly ("53" or "#53"), chosen first while it shows; else 0.
+function boardExact(tasks, q) {
+  const m = /^#?(\d+)$/.exec(q.trim());
+  return m && tasks.some(t => t.id === Number(m[1])) ? Number(m[1]) : 0;
+}
+
+function boardFilterInput() {
+  return view.querySelector('.board-filter input');
+}
+
+// Draws the groups into list; while filtering, every group with a match is open and the chosen task is marked.
+function drawBoardList(b, list) {
+  const q = boardFilterInput()?.value || '';
+  const groups = boardFilter(b.tasks, b.statuses || statusOrder, q);
+  if (!q.trim()) { list.replaceChildren(...groups.map(([st, ts]) => statusGroup(b, st, ts))); return; }
+  const ids = groups.flatMap(([, ts]) => ts.map(t => t.id));
+  state.boardPick = boardChoice(ids, state.boardPick);
+  list.replaceChildren(...(groups.length ? groups.map(([st, ts]) => statusGroup(b, st, ts, true))
+    : [h('p', { class: 'muted empty' }, 'No task matches')]));
+  const row = list.querySelector(`.task-row[data-id="${state.boardPick}"]`);
+  if (row) { row.classList.add('picked'); row.scrollIntoView({ block: 'nearest' }); }
+}
+
+// The filter box: typing narrows the board, ↑/↓ choose, Enter opens the chosen task, Esc clears it.
+function boardFilterBar() {
+  const redraw = () => state.board && drawBoardList(state.board, view.querySelector('.status-list'));
+  const input = h('input', {
+    type: 'text', placeholder: 'Find a task: type its title or #id, Enter opens it', autocomplete: 'off', spellcheck: 'false',
+    oninput: () => { state.boardPick = boardExact(state.board?.tasks || [], input.value); redraw(); },
+    onkeydown: e => {
+      const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (by && input.value.trim()) {
+        e.preventDefault();
+        const ids = [...view.querySelectorAll('.status-list .task-row')].map(r => Number(r.dataset.id));
+        state.boardPick = boardChoice(ids, state.boardPick, by);
+        redraw();
+      } else if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        if (input.value.trim() && state.boardPick) openTaskDialog(state.boardPick);
+      } else if (e.key === 'Escape') {
+        if (input.value) { e.preventDefault(); input.value = ''; redraw(); }
+      }
+    },
+  });
+  return h('div', { class: 'board-filter' }, input, hint('/'));
+}
+
+// A letter, digit or # typed on the board outside a text field starts the filter with it.
+function typeIntoBoardFilter(e) {
+  const input = boardFilterInput();
+  if (!input || e.key.length !== 1 || !/[\p{L}\p{N}#]/u.test(e.key) || document.querySelector('dialog[open]')) return false;
+  input.focus();
+  input.value += e.key;
+  input.dispatchEvent(new Event('input'));
+  return true;
+}
+
+// filtering: the board shows only the filter's matches, every group open and without the add box.
+function statusGroup(b, status, tasks, filtering) {
+  const folded = !filtering && groupFolded(status, tasks.length);
   const head = h('button', {
     class: 'ghost group-head', 'aria-expanded': String(!folded),
     onclick: () => { remember('group.folded.' + status, folded ? '0' : '1'); renderBoardInPlace(); },
@@ -414,7 +496,7 @@ function statusGroup(b, status, tasks) {
     h('span', { class: 'count' }, tasks.length));
   // The backlog's own order: the stored backlog only (a backlog task a session runs on shows as running).
   const backlog = tasks.filter(t => t.stored_status === 'backlog');
-  const add = status === 'backlog' ? h('div', { class: 'task-add' }, h('input', {
+  const add = status === 'backlog' && !filtering ? h('div', { class: 'task-add' }, h('input', {
     placeholder: '+ Add task to the backlog', onkeydown: async e => {
       if (e.key !== 'Enter' || !e.target.value.trim()) return;
       const title = e.target.value.trim();
@@ -3355,7 +3437,7 @@ const shortcuts = [
   { keys: '⌥A', code: 'KeyA', label: 'Go to Archive', run: () => go('#/archive') },
   { keys: '⌥,', code: 'Comma', label: 'Go to Settings', run: () => go('#/settings') },
   { keys: '⌥H', code: 'KeyH', label: 'Show or hide the key hints next to buttons and links', run: toggleHints },
-  { keys: '/', label: 'Filter the page\'s list', run: focusFilter },
+  { keys: '/', label: 'Filter the page\'s list (on the board, typing a title or #id does too; Enter opens the chosen task)', run: focusFilter },
   { keys: '?', label: 'Show these shortcuts', run: shortcutsDialog },
 ];
 
@@ -3419,6 +3501,7 @@ function onShortcut(e) {
   if (e.key === 'Escape' && closeNotifications()) { e.preventDefault(); return; }
   const sc = shortcutFor(e, inField);
   if (sc) { e.preventDefault(); sc.run(); }
+  else if (!inField && !e.metaKey && !e.ctrlKey && !e.altKey && typeIntoBoardFilter(e)) e.preventDefault();
 }
 
 // Jumps to a page; on that page already, it redraws it (closing the task dialog).
@@ -3428,7 +3511,7 @@ function go(hash) {
 }
 
 function focusFilter() {
-  const f = view.querySelector('.toolbar input');
+  const f = view.querySelector('.toolbar input, .board-filter input');
   if (f) f.focus();
 }
 

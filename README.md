@@ -176,7 +176,9 @@ With ⌥ (Option/Alt), working in text fields too: `⌥T` new task, `⌥R` remin
 project, and `⌥B` `⌥G` `⌥O` `⌥A` `⌥,` to jump to Board, Sessions, Memory, Archive or
 Settings. They go by the physical key, so ⌥ never types a special character for them. Outside
 text fields `/` focuses the page's filter and `?` lists the shortcuts; `Esc` leaves a text field or
-closes a dialog. Each shortcut shows as a greyed key next to its button or link.
+closes a dialog. On the board, typing a task's title or `#id` outside a text field filters the
+list to the matches (each status with one open, an exact id chosen first); `↑`/`↓` choose,
+`Enter` opens the chosen task and `Esc` clears the filter. Each shortcut shows as a greyed key next to its button or link.
 
 ## Run
 

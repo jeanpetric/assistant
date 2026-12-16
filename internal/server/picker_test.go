@@ -211,3 +211,71 @@ for (const [q, want] of [
 		t.Fatalf("pickerMatches: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
 }
+
+// The board's filter box finds a task by #id or title: only the statuses with a match show, best
+// matches first in each; ↑/↓ move the choice round the shown tasks, and a choice no longer shown
+// falls back to the first; an exact #id is chosen first.
+func TestBoardFilter(t *testing.T) {
+	js, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"typeIntoBoardFilter(e)) e.preventDefault();", "openTaskDialog(state.boardPick)", "statusGroup(b, st, ts, true)"} {
+		if !bytes.Contains(js, []byte(want)) {
+			t.Fatalf("board filter lacks %q", want)
+		}
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	cut := func(from, to string) []byte {
+		start, end := bytes.Index(js, []byte(from)), bytes.Index(js, []byte(to))
+		if start < 0 || end < start {
+			t.Fatalf("app.js lacks %s", from)
+		}
+		return js[start:end]
+	}
+	src := filepath.Join(t.TempDir(), "board.js")
+	code := append(cut("function pickerMatches(", "// A dialog listing items"), cut("function boardFilter(", "function boardFilterInput(")...)
+	if err := os.WriteFile(src, code, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+const fns = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; ({ boardFilter, boardChoice, boardExact })');
+const [filter, choice, exact] = [fns.boardFilter, fns.boardChoice, fns.boardExact];
+const tasks = [
+  { id: 530, title: 'otvaranje taska pomocu tipkovnice', status: 'running' },
+  { id: 12, title: 'Slack threads', status: 'review' },
+  { id: 53, title: 'Tipke za navigaciju', status: 'backlog' },
+  { id: 7, title: 'Open tasks faster', status: 'backlog' },
+];
+const order = ['review', 'running', 'backlog'];
+const show = q => filter(tasks, order, q).map(([st, ts]) => st + ':' + ts.map(t => t.id).join(',')).join(' ');
+for (const [q, want] of [
+  ['', 'review:12 running:530 backlog:53,7'],
+  ['tip', 'running:530 backlog:53'],
+  ['#53', 'running:530 backlog:53'],
+  ['53', 'running:530 backlog:53'],
+  ['#7', 'backlog:7'],
+  ['open', 'backlog:7'],
+  ['zzz', ''],
+]) {
+  if (show(q) !== want) { console.log(JSON.stringify(q), show(q), 'want', want); process.exitCode = 1; }
+}
+for (const [q, want] of [['53', 53], [' #53 ', 53], ['#5', 0], ['tip', 0], ['#', 0]]) {
+  if (exact(tasks, q) !== want) { console.log(JSON.stringify(q), exact(tasks, q), 'want', want); process.exitCode = 1; }
+}
+for (const [ids, pick, by, want] of [
+  [[], 5, 0, 0], [[3, 4, 5], 0, 0, 3], [[3, 4, 5], 9, 0, 3], [[3, 4, 5], 4, 1, 5],
+  [[3, 4, 5], 5, 1, 3], [[3, 4, 5], 3, -1, 5], [[3, 4, 5], 9, 1, 4],
+]) {
+  const got = choice(ids, pick, by);
+  if (got !== want) { console.log(ids, pick, by, got, 'want', want); process.exitCode = 1; }
+}
+`
+	out, err := exec.Command(node, "-e", script, "--", src).CombinedOutput()
+	if err != nil || len(out) > 0 {
+		t.Fatalf("boardFilter: %v\n%s", err, strings.TrimSpace(string(out)))
+	}
+}

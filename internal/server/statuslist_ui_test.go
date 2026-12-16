@@ -27,7 +27,7 @@ func TestStatusListUI(t *testing.T) {
 		t.Fatal("app.js lacks the board section")
 	}
 	for _, want := range []string{
-		"const order = b.statuses || statusOrder;",
+		"const groups = boardFilter(b.tasks, b.statuses || statusOrder, q);",
 	} {
 		if !bytes.Contains(js, []byte(want)) {
 			t.Fatalf("app.js lacks %q", want)
@@ -54,6 +54,7 @@ function h(tag, attrs, ...children) {
   return {
     tag, attrs, dataset: {}, value: attrs.value || '', children: children.flat(Infinity).filter(c => c != null && c !== false),
     addEventListener(ev, fn) { on[ev] = fn; },
+    replaceChildren(...c) { this.children = c; },
     fire(ev, e) { return on[ev]({ preventDefault() {}, stopPropagation() {}, target: this, key: 'Enter', ...e }); },
     get text() { return this.children.map(c => typeof c === 'object' ? c.text : String(c)).join(''); },
   };
@@ -81,6 +82,7 @@ const view = { replaceChildren() {}, querySelector: () => null };
 const window = { scrollY: 0, scrollTo() {} };
 const document = { activeElement: null };
 const every = () => {};
+const hint = () => null, pickerMatches = xs => xs;
 const loadBoard = async () => ({ tasks: [], statuses: [], ...b });
 const ui = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; ({ group: statusGroup, folded: groupFolded, phase: phaseBadge })');
 
@@ -108,6 +110,12 @@ const task = (id, status, stored = status) => ({ id, title: 'T' + id, kind: id =
   add.value = 'New idea';
   await add.fire('keydown', { target: add });
   if (JSON.stringify(calls.at(-1)) !== JSON.stringify(['POST', '/api/tasks', { title: 'New idea', project_id: 1 }])) fail('add ' + JSON.stringify(calls.at(-1)));
+
+  // While the board filter is on, a group shows its matches open even if folded, without the add box.
+  const many = Array.from({ length: 21 }, (_, i) => task(100 + i, 'backlog'));
+  if (findAll(ui.group(b, 'backlog', many), e => e.tag === 'article').length) fail('a long backlog should start folded');
+  const filtered = ui.group(b, 'backlog', many, true);
+  if (findAll(filtered, e => e.tag === 'article').length !== 21 || findAll(filtered, e => e.tag === 'input').length) fail('filtered group');
 
   // For review: Approve. Needs you: Open, the phase and why.
   const review = findAll(ui.group(b, 'review', [task(4, 'review')]), e => e.tag === 'article')[0];
