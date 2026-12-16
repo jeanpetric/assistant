@@ -214,13 +214,14 @@ for (const [q, want] of [
 
 // The board's filter box finds a task by #id or title: only the statuses with a match show, best
 // matches first in each; ↑/↓ move the choice round the shown tasks, and a choice no longer shown
-// falls back to the first; an exact #id is chosen first.
+// falls back to the first; an exact #id is chosen first. Closing a task opened from it gives the box
+// the keys back.
 func TestBoardFilter(t *testing.T) {
 	js, err := webFS.ReadFile("web/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"typeIntoBoardFilter(e)) e.preventDefault();", "openTaskDialog(state.boardPick)", "statusGroup(b, st, ts, true)"} {
+	for _, want := range []string{"typeIntoBoardFilter(e)) e.preventDefault();", "renderBoardInPlace(); refocusBoardFilter();", "input.value = e.key;", "openTaskDialog(state.boardPick)", "statusGroup(b, st, ts, true)"} {
 		if !bytes.Contains(js, []byte(want)) {
 			t.Fatalf("board filter lacks %q", want)
 		}

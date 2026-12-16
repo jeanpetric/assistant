@@ -435,6 +435,15 @@ function boardExact(tasks, q) {
   return m && tasks.some(t => t.id === Number(m[1])) ? Number(m[1]) : 0;
 }
 
+// Back from a task opened through the filter: the box takes the keys again, its text selected, so
+// ↑/↓ and Enter go on in the same matches and typing starts a new search.
+function refocusBoardFilter() {
+  const input = boardFilterInput();
+  if (!input || !input.value) return;
+  input.focus();
+  input.select();
+}
+
 function boardFilterInput() {
   return view.querySelector('.board-filter input');
 }
@@ -476,12 +485,12 @@ function boardFilterBar() {
   return h('div', { class: 'board-filter' }, input, hint('/'));
 }
 
-// A letter, digit or # typed on the board outside a text field starts the filter with it.
+// A letter, digit or # typed on the board outside a text field starts a new filter with it.
 function typeIntoBoardFilter(e) {
   const input = boardFilterInput();
   if (!input || e.key.length !== 1 || !/[\p{L}\p{N}#]/u.test(e.key) || document.querySelector('dialog[open]')) return false;
   input.focus();
-  input.value += e.key;
+  input.value = e.key;
   input.dispatchEvent(new Event('input'));
   return true;
 }
@@ -677,7 +686,7 @@ async function openTaskDialog(id, focusSession) {
       taskDialog.id = 0;
       dlg.replaceChildren();
       // The page under it shows what changed in the task.
-      if (location.hash === '' || location.hash.startsWith('#/board')) renderBoardInPlace();
+      if (location.hash === '' || location.hash.startsWith('#/board')) { renderBoardInPlace(); refocusBoardFilter(); }
       else if (/^#\/archive\b/.test(location.hash)) route();
     });
     // A click on the backdrop, outside the dialog's box, closes it.
