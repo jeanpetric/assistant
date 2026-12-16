@@ -929,7 +929,7 @@ async function taskView(id, { every, leave, reload }) {
   });
 
   // Scrolls to the end of the linked session, or else of the newest open one, where its latest turn and
-  // the reply box are: a long transcript is read from its bottom up. 'activity' opens the thread at its
+  // the reply box are, and puts the cursor in that box: a long transcript is read from its bottom up. 'activity' opens the thread at its
   // newest message and the box to answer in.
   function focus(sessionId) {
     if (sessionId === 'activity' || (!sessionId && activity.isShown())) {
@@ -942,6 +942,7 @@ async function taskView(id, { every, leave, reload }) {
     if (!c) return;
     if (c.el.classList.contains('collapsed')) c.setCollapsed(false); // a link to a session opens it
     c.el.scrollIntoView({ block: 'end' });
+    c.focusReply();
   }
 
   return {
@@ -1567,6 +1568,8 @@ function sessionComponent(session, messages, task) {
   }
 
   // The countdowns and the turn's elapsed time tick even when nothing else changes.
+  // The reply box takes the keys, unless the session is read-only here.
+  c.focusReply = () => { if (readOnly.hidden) input.focus({ preventScroll: true }); };
   c.drawLimits = () => { drawLimits(); drawWorking(); };
   c.drawHead = drawHead;
 
