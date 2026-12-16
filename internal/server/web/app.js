@@ -930,7 +930,7 @@ async function taskView(id, { every, leave, reload }) {
 
   // Scrolls to the end of the linked session, or else of the newest open one, where its latest turn and
   // the reply box are, and puts the cursor in that box: a long transcript is read from its bottom up. 'activity' opens the thread at its
-  // newest message and the box to answer in.
+  // newest message and the box to answer in. With no open session the cursor goes to the new session's prompt.
   function focus(sessionId) {
     if (sessionId === 'activity' || (!sessionId && activity.isShown())) {
       showTab('activity');
@@ -939,7 +939,7 @@ async function taskView(id, { every, leave, reload }) {
     }
     if (sessionId) showTab('sessions');
     const c = sessionId ? components.get(sessionId) : [...components.values()].reverse().find(c => !c.el.classList.contains('collapsed'));
-    if (!c) return;
+    if (!c) { if (!sessionId) { showTab('sessions'); sessionPanel.focus(); } return; } // no open session: the new session's prompt
     if (c.el.classList.contains('collapsed')) c.setCollapsed(false); // a link to a session opens it
     c.el.scrollIntoView({ block: 'end' });
     c.focusReply();
@@ -1267,7 +1267,7 @@ function newSessionPanel(task, onStarted) {
       h('label', { class: 'row', style: 'margin:0' }, ctx, ctxLabel),
       runSkill,
       h('button', { onclick: () => start() }, 'Start', hint('⌘↵'))));
-  return { el, drawContextLabel };
+  return { el, drawContextLabel, focus: () => prompt.focus({ preventScroll: true }) };
 }
 
 // 7s, 2m 05s, 1h 02m
