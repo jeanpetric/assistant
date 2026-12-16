@@ -163,3 +163,51 @@ for (const [t, want] of [
 		t.Fatalf("searchNote: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
 }
+
+// The ⌥K and ⌥J pickers filter as you type: names starting with the query first, then a word
+// starting with it, then holding it anywhere; case and accents ignored, an empty query keeps all.
+func TestPickerMatches(t *testing.T) {
+	js, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"filter: p => p.name,", "filter: t => `#${t.id} ${t.title}`,", "shown = pickerMatches(xs, filter, input.value); i = 0;"} {
+		if !bytes.Contains(js, []byte(want)) {
+			t.Fatalf("pickers lack %q", want)
+		}
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	start := bytes.Index(js, []byte("function pickerMatches("))
+	end := bytes.Index(js, []byte("// A dialog listing items"))
+	if start < 0 || end < start {
+		t.Fatal("app.js lacks pickerMatches")
+	}
+	src := filepath.Join(t.TempDir(), "matches.js")
+	if err := os.WriteFile(src, js[start:end], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+const f = eval(require('fs').readFileSync(process.argv.at(-1), 'utf8') + '; pickerMatches');
+const ps = ['Productive API', 'Assistant', 'Home', 'Šuma', 'AI agent', 'Prod notes'];
+for (const [q, want] of [
+  ['', ps.join('|')],
+  ['  ', ps.join('|')],
+  ['pro', 'Productive API|Prod notes'],
+  ['A', 'Assistant|AI agent|Productive API|Šuma'],
+  ['api', 'Productive API'],
+  ['sum', 'Šuma'],
+  ['tant', 'Assistant'],
+  ['zzz', ''],
+]) {
+  const got = f(ps, x => x, q).join('|');
+  if (got !== want) { console.log(JSON.stringify(q), got, 'want', want); process.exitCode = 1; }
+}
+`
+	out, err := exec.Command(node, "-e", script, "--", src).CombinedOutput()
+	if err != nil || len(out) > 0 {
+		t.Fatalf("pickerMatches: %v\n%s", err, strings.TrimSpace(string(out)))
+	}
+}

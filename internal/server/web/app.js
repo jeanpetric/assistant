@@ -471,7 +471,7 @@ async function approveTask(id) {
   toast('Approved: done');
 }
 
-// One task of the list: its title, kind, workflow phase and why it needs you, due time, agents; and what
+// One task of the list: its number and title, kind, workflow phase and why it needs you, due time, agents; and what
 // its status lets you do: Ready and ↑ ↓ in the backlog, Approve for review, Open when it needs you.
 function taskRow(t, b, backlog) {
   const wf = (b.workflows || {})[t.id];
@@ -487,7 +487,7 @@ function taskRow(t, b, backlog) {
       : [];
   const el = h('article', { class: 'task-row status-' + t.status, onclick: () => openTaskDialog(t.id) },
     h('div', { class: 'grow' },
-      h('div', { class: 'card-title' }, t.title),
+      h('div', { class: 'card-title' }, h('span', { class: 'row-id' }, '#' + t.id), ' ', t.title),
       h('div', { class: 'card-meta' }, watchedBadge(t), kindBadge(t.kind), phaseBadge(wf), dueBadge(t), buildsOnBadge(t),
         needsInputBadge(b.needs_input[t.id]), runningBadge(b.running[t.id]), outcomeBadge(t.id, b.agent_status[t.id]), slackBadge(t), fieldLinks(t)),
       wf && wf.status === 'needs_you' && wf.reason ? h('div', { class: 'wf-reason needs small' }, wf.reason) : null,
@@ -3454,14 +3454,14 @@ function pickerLabel(p) {
   return `${p.name} (${p.watched})`;
 }
 
-// ⌥K: a list of the projects; ↑/↓ move, Enter (or a click) opens the chosen one.
+// ⌥K: a list of the projects; typing filters it by name, ↑/↓ move, Enter (or a click) opens the chosen one.
 async function projectPicker() {
   await loadBoard(); // fresh watched counts
   const ps = state.board.projects;
   if (!ps.length) return;
   pickerDialog({
     title: 'Open project', items: ps, start: ps.findIndex(p => p.id === state.projectId), label: p => [pickerLabel(p)],
-    help: '↑/↓ to choose, Enter opens its board, Esc closes.',
+    help: 'Type to filter, ↑/↓ to choose, Enter opens its board, Esc closes.', filter: p => p.name,
     onPick: p => { state.projectId = p.id; remember('project', p.id); go('#/board'); },
   });
 }
@@ -3480,7 +3480,7 @@ function agentDot(st) {
   return h('span', { class: 'agent-dot ' + cls, title });
 }
 
-// ⌥J: the watched tasks of every project; ↑/↓ move, Enter (or a click) opens the chosen one's dialog.
+// ⌥J: the watched tasks of every project; typing filters them by #id and title, ↑/↓ move, Enter (or a click) opens the chosen one's dialog.
 async function watchedPicker() {
   const [tasks] = await Promise.all([api('GET', '/api/watched'), state.board ? null : loadBoard()]);
   if (!tasks.length) { toast('No watched tasks — ⌥W watches the open task'); return; }
@@ -3490,7 +3490,7 @@ async function watchedPicker() {
       const [name, where] = watchedLabel(t, state.board.projects);
       return [agentDot(t.agent_status), name, where ? h('span', { class: 'small task-search-note' }, where) : null];
     },
-    help: '↑/↓ to choose, Enter opens the task, Esc closes.',
+    help: 'Type to filter, ↑/↓ to choose, Enter opens the task, Esc closes.', filter: t => `#${t.id} ${t.title}`,
     onPick: t => openTaskDialog(t.id),
   });
 }
@@ -3517,27 +3517,48 @@ async function searchDialog() {
   search.input.focus();
 }
 
+// Which items a picker's filter keeps for query q, text(x) being what it matches: case and accents
+// ignored, those whose text starts with q first, then those with a word that does, then those that
+// hold q anywhere; each group in the items' order. An empty q keeps them all.
+function pickerMatches(xs, text, q) {
+  const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  q = norm(q.trim());
+  if (!q) return xs;
+  const rank = x => {
+    const t = norm(text(x));
+    return t.startsWith(q) ? 0 : t.split(/[^\p{L}\p{N}]+/u).some(w => w.startsWith(q)) ? 1 : t.includes(q) ? 2 : 3;
+  };
+  return xs.map(x => [rank(x), x]).filter(([r]) => r < 3).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+}
+
 // A dialog listing items (label(x) draws one) with the one at start chosen; ↑/↓ move, Enter (or a
-// click) closes it and calls onPick with the chosen item.
-function pickerDialog({ title, items: xs, start, label, help, onPick }) {
+// click) closes it and calls onPick with the chosen item. With filter (x => its text) a box above the
+// list takes the keys: typing narrows the list (pickerMatches) and chooses its first item.
+function pickerDialog({ title, items: xs, start, label, help, onPick, filter }) {
   const dlg = document.getElementById('dialog');
-  let i = Math.max(0, start);
+  let shown = xs, i = Math.max(0, start);
   const pick = x => { dlg.close(); onPick(x); };
-  const items = xs.map((x, j) => h('li', { onclick: () => pick(x), onmousemove: () => { i = j; draw(); } }, ...label(x)));
+  const rows = new Map(xs.map(x => [x, h('li', { onclick: () => pick(x), onmousemove: () => { i = shown.indexOf(x); draw(); } }, ...label(x))]));
+  const empty = h('li', { class: 'muted picker-empty' }, 'No match');
+  const list = h('ul', { class: 'picker', tabindex: filter ? -1 : 0 });
   function draw() {
-    items.forEach((el, j) => el.classList.toggle('selected', j === i));
-    items[i].scrollIntoView({ block: 'nearest' });
+    list.replaceChildren(...(shown.length ? shown.map(x => rows.get(x)) : [empty]));
+    shown.forEach((x, j) => rows.get(x).classList.toggle('selected', j === i));
+    if (shown.length) rows.get(shown[i]).scrollIntoView({ block: 'nearest' });
   }
-  const list = h('ul', {
-    class: 'picker', tabindex: 0, onkeydown: e => {
-      const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-      if (by) { e.preventDefault(); i = (i + by + xs.length) % xs.length; draw(); }
-      else if (e.key === 'Enter') { e.preventDefault(); pick(xs[i]); }
-    },
-  }, items);
-  dlg.replaceChildren(h('h2', {}, title), list, h('p', { class: 'muted small' }, help));
+  const onkeydown = e => {
+    const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (by) { e.preventDefault(); if (shown.length) { i = (i + by + shown.length) % shown.length; draw(); } }
+    else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (shown.length) pick(shown[i]); }
+  };
+  const input = filter ? h('input', {
+    type: 'text', class: 'picker-filter', placeholder: 'Type to filter…', autocomplete: 'off', spellcheck: 'false', onkeydown,
+    oninput: () => { shown = pickerMatches(xs, filter, input.value); i = 0; draw(); },
+  }) : null;
+  if (!filter) list.addEventListener('keydown', onkeydown);
+  dlg.replaceChildren(h('h2', {}, title), input, list, h('p', { class: 'muted small' }, help));
   dlg.showModal();
-  list.focus();
+  (input || list).focus();
   draw();
 }
 

@@ -9,7 +9,7 @@ import (
 )
 
 // The board is the tasks grouped by status, in the server's order of
-// statuses: a group folds (Done and a backlog of more than 20 by default,
+// statuses: a row shows the task's number before its title; a group folds (Done and a backlog of more than 20 by default,
 // else as left), the backlog takes new tasks and has ↑ ↓ and Ready, a task
 // for review Approve, one that needs you Open with the reason; a row shows the
 // workflow's phase. Runs under node with a fake DOM.
@@ -98,6 +98,7 @@ const task = (id, status, stored = status) => ({ id, title: 'T' + id, kind: id =
   const g = ui.group(b, 'backlog', backlog);
   if (!g.text.includes('Backlog') || !g.text.includes('2')) fail('backlog head ' + g.text);
   const rows = findAll(g, e => e.tag === 'article');
+  if (!rows[0].text.startsWith('#1 T1') || !rows[1].text.startsWith('#2 T2')) fail('a row shows the task number before its title ' + rows[0].text);
   if (rows.length !== 2 || !button(rows[0], 'Ready') || !button(rows[0], '↑').attrs.disabled || button(rows[0], '↓').attrs.disabled || !button(rows[1], '↓').attrs.disabled) fail('backlog rows');
   await button(rows[1], '↑').fire('click');
   if (JSON.stringify(calls.at(-1)) !== JSON.stringify(['POST', '/api/tasks/2/move', { index: 0 }])) fail('move ' + JSON.stringify(calls.at(-1)));

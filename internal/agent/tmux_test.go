@@ -33,6 +33,9 @@ type fakeMux struct {
 	// trust: a start asks to trust the folder first, and starts on Down, Enter.
 	trust bool
 	cost  float64
+	// wg holds the fake CLI's goroutines: a test's cleanup waits for them,
+	// so a held turn released by a defer doesn't end after the test.
+	wg sync.WaitGroup
 }
 
 type fakePane struct {
@@ -45,6 +48,7 @@ type fakePane struct {
 func newFakeRunner(t *testing.T) (*TmuxRunner, *fakeMux) {
 	dir := t.TempDir()
 	m := &fakeMux{t: t, dir: dir, panes: map[string]*fakePane{}}
+	t.Cleanup(m.wg.Wait) // before TempDir's cleanup, registered first
 	r := &TmuxRunner{Mux: m, Command: "claude", Dir: filepath.Join(dir, "events"), Hook: []string{"/bin/assistant", "hook"},
 		Poll: 5 * time.Millisecond, Settle: time.Millisecond, StartWait: 2 * time.Second}
 	m.r = r
@@ -58,7 +62,11 @@ func (m *fakeMux) pane(name string) *fakePane {
 }
 
 func (m *fakeMux) event(name string, ev map[string]any) {
-	ev["session_id"] = m.pane(name).claude
+	p := m.pane(name)
+	if p == nil {
+		return // killed while its turn ran
+	}
+	ev["session_id"] = p.claude
 	raw, _ := json.Marshal(ev)
 	if err := AppendHook(m.r.EventsPath(name), strings.NewReader(string(raw))); err != nil {
 		m.t.Error(err)
@@ -104,7 +112,7 @@ func (m *fakeMux) Start(name, dir string, argv []string) error {
 	p.asking = m.trust
 	m.mu.Unlock()
 	if !p.asking {
-		go m.started(p)
+		m.wg.Go(func() { m.started(p) })
 	}
 	return nil
 }
@@ -115,7 +123,7 @@ func (m *fakeMux) started(p *fakePane) {
 
 func (m *fakeMux) Paste(name, text string) error {
 	p := m.pane(name)
-	go m.turn(p, text)
+	m.wg.Go(func() { m.turn(p, text) })
 	return nil
 }
 
@@ -153,7 +161,7 @@ func (m *fakeMux) Keys(name string, keys ...string) error {
 	m.keys = append(m.keys, keys...)
 	if p := m.panes[name]; p != nil && p.asking && slices.Equal(m.keys[max(0, len(m.keys)-2):], []string{"Down", "Enter"}) {
 		p.asking = false
-		go m.started(p)
+		m.wg.Go(func() { m.started(p) })
 	}
 	return nil
 }

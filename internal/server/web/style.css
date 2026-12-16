@@ -144,6 +144,7 @@ main { padding: 20px; }
 .status-badge.status-running { color: var(--ok); border-color: var(--ok); }
 
 .card-title { font-weight: 500; word-break: break-word; }
+.row-id { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .card-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
 
 .badge {
@@ -321,6 +322,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 .picker { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; outline: none; }
 .picker li { padding: 8px 10px; border-radius: var(--radius); cursor: pointer; }
 .picker li.selected { background: var(--accent); color: var(--accent-text); }
+.picker li.picker-empty { cursor: default; }
+.picker-filter { width: 100%; box-sizing: border-box; margin-bottom: 8px; }
 .task-search-box { position: relative; }
 .task-search { position: absolute; z-index: 2; left: 0; right: 0; max-height: 280px; margin-top: 2px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 6px 18px rgba(0, 0, 0, .18); }
 .task-search[hidden] { display: none; }
