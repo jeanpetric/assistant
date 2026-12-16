@@ -1,10 +1,13 @@
 package main
 
 import (
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jeanpetric/assistant/internal/agent"
 	"github.com/jeanpetric/assistant/internal/config"
 )
 
@@ -38,5 +41,38 @@ func TestTmuxRunnerConfig(t *testing.T) {
 	}
 	if _, err := tmuxRunner(config.Config{Tmux: "no-such-tmux-binary"}, nil); err == nil {
 		t.Error("a missing tmux binary is accepted")
+	}
+}
+
+// Instances on different databases run on different tmux servers, so a test
+// copy's scheduler can't kill the real one's sessions; one database always
+// gets the same server, so a restart finds its sessions again.
+func TestTmuxSocketPerDatabase(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "assistant.db")
+	a, b := tmuxSocket(db), tmuxSocket(filepath.Join(dir, "a.db"))
+	if a == b || !strings.HasPrefix(a, "asst-") {
+		t.Errorf("sockets %q %q", a, b)
+	}
+	if got := tmuxSocket(filepath.Join(dir, ".", "x", "..", "assistant.db")); got != a {
+		t.Errorf("same database, socket %q != %q", got, a)
+	}
+	t.Chdir(dir)
+	if got := tmuxSocket("assistant.db"); got != a {
+		t.Errorf("relative path, socket %q != %q", got, a)
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip(err)
+	}
+	r, err := tmuxRunner(config.Config{Tmux: sh, DB: db}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := r.Mux.(agent.Tmux); m.Socket != a {
+		t.Errorf("runner socket %q, want %q", m.Socket, a)
+	}
+	if cmd := r.AttachCommand("asst-t1-s2"); !strings.Contains(cmd, "-L "+a) {
+		t.Errorf("attach command %q", cmd)
 	}
 }

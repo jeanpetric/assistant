@@ -45,13 +45,15 @@ One Go binary, one SQLite file, no JavaScript build step.
   or copy the resume command to continue in a terminal. Messages render as Markdown, tool calls
   fold into one collapsed group per run, and a *Working…* line shows the turn's elapsed time.
 - **Sessions in tmux**: a Claude session on a task (not a bot's) runs the interactive `claude`
-  in its own tmux session, `asst-t<task>-s<session>`. The app pastes each message into it,
+  in its own tmux session, `asst-t<task>-s<session>`, on the instance's own tmux server
+  (`tmux -L asst-<hash of the database path>`, so another instance, such as a test copy on its
+  own database, neither sees nor kills its sessions). The app pastes each message into it,
   reads the transcript from the JSONL claude writes (`~/.claude/projects/…`) and learns from
   claude's hooks (passed with `--settings`; they append to `~/.assistant/tmux/<name>.events`
   through `assistant hook`) when it is up, when a turn ends and when it waits for a permission
   (the session then *needs you*: approve it in the terminal). *Open in terminal* on the session
   head (API `POST /api/sessions/{id}/terminal`, MCP `open_terminal`) opens it in the `terminal`
-  app, or copies `tmux attach -t …` when it can't. What you type there shows in the app as
+  app, or copies `tmux -L asst-… attach -t …` when it can't. What you type there shows in the app as
   your message and the agent's turn. *Stop* interrupts the turn (Escape); restarting the app
   doesn't: the turn runs on and is read again on the next start. A claude idle for
   `idle_minutes` is stopped, the tmux session stays, and the next message or *Open in terminal*

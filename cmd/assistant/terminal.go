@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -27,12 +29,24 @@ func tmuxRunner(cfg config.Config, print agent.Runner) (*agent.TmuxRunner, error
 	}
 	return &agent.TmuxRunner{
 		Print:     print,
-		Mux:       agent.Tmux{Command: bin},
+		Mux:       agent.Tmux{Command: bin, Socket: tmuxSocket(cfg.DB)},
 		Command:   cfg.Claude,
 		ExtraArgs: strings.Fields(cfg.ClaudeArgs),
 		Dir:       filepath.Join(filepath.Dir(cfg.DB), "tmux"),
 		Hook:      []string{exe, "hook"},
 	}, nil
+}
+
+// tmuxSocket names the tmux server of the instance on db, so that another
+// instance (a test copy on its own database) neither sees nor kills its
+// sessions: the scheduler kills every asst-t*-s* session its database doesn't
+// know.
+func tmuxSocket(db string) string {
+	if abs, err := filepath.Abs(db); err == nil {
+		db = abs
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(db)))
+	return "asst-" + hex.EncodeToString(sum[:])[:10]
 }
 
 // terminalArgs is the command that opens a window of the terminal app
