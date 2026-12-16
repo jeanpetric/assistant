@@ -588,6 +588,18 @@ func TestReadLinesWaitsForWholeLines(t *testing.T) {
 	}
 }
 
+// killTestServer stops a test's tmux server and removes its socket file,
+// which tmux leaves behind in its directory ($TMUX_TMPDIR or /tmp, then
+// tmux-<uid>) even when the server has already exited.
+func killTestServer(socket string) {
+	exec.Command("tmux", "-L", socket, "kill-server").Run()
+	dir := os.Getenv("TMUX_TMPDIR")
+	if dir == "" {
+		dir = "/tmp"
+	}
+	os.Remove(filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), socket))
+}
+
 // TestTmuxReal drives a real tmux server (its own socket) with sh standing
 // in for the CLI.
 func TestTmuxReal(t *testing.T) {
@@ -595,7 +607,7 @@ func TestTmuxReal(t *testing.T) {
 		t.Skip("no tmux")
 	}
 	tm := Tmux{Socket: fmt.Sprintf("asst-test-%d", os.Getpid())}
-	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	t.Cleanup(func() { killTestServer(tm.Socket) })
 	if names, err := tm.List(); err != nil || len(names) != 0 {
 		t.Fatalf("list without a server: %q %v", names, err)
 	}
@@ -684,7 +696,7 @@ func TestTmuxRealStartReplacesLivePane(t *testing.T) {
 		t.Skip("no tmux")
 	}
 	tm := Tmux{Socket: fmt.Sprintf("asst-test-live-%d", os.Getpid())}
-	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	t.Cleanup(func() { killTestServer(tm.Socket) })
 	dir := t.TempDir()
 	for i := 0; i < 10; i++ {
 		name := fmt.Sprintf("asst-t1-s%d", i)
