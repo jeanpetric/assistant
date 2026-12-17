@@ -694,6 +694,11 @@ async function openTaskDialog(id, focusSession) {
       const r = dlg.getBoundingClientRect();
       if (e.target === dlg && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dlg.close();
     });
+    // The ↑ button in the bottom left corner shows once the task is scrolled down.
+    dlg.addEventListener('scroll', () => {
+      const top = dlg.querySelector('.to-top');
+      if (top) top.hidden = dlg.scrollTop < 200;
+    });
   }
   const page = await taskView(id, {
     every: (ms, fn) => taskDialog.timers.push(setInterval(fn, ms)),
@@ -708,9 +713,12 @@ async function openTaskDialog(id, focusSession) {
       page.done,
       page.watch,
       h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => dlg.close() }, '✕')),
-    page.el);
+    page.el,
+    h('div', { class: 'to-top-dock' },
+      h('button', { class: 'to-top', hidden: true, title: 'Back to the top of the task', onclick: () => dlg.scrollTo({ top: 0, behavior: 'smooth' }) }, '↑')));
   if (!dlg.open) dlg.showModal();
   page.focus(focusSession);
+  dlg.querySelector('.to-top').hidden = dlg.scrollTop < 200;
 }
 
 function closeTaskDialog() {

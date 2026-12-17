@@ -28,3 +28,33 @@ func TestTaskDialogOpensAtSessionEnd(t *testing.T) {
 		}
 	}
 }
+
+// A task scrolled down shows a ↑ button in the dialog's bottom left corner that
+// stays there while scrolling and takes the dialog back to its top; at the top it is hidden.
+func TestTaskDialogToTopButton(t *testing.T) {
+	js, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"if (top) top.hidden = dlg.scrollTop < 200;",
+		"h('button', { class: 'to-top', hidden: true, title: 'Back to the top of the task', onclick: () => dlg.scrollTo({ top: 0, behavior: 'smooth' }) }, '↑')",
+		"dlg.querySelector('.to-top').hidden = dlg.scrollTop < 200;",
+	} {
+		if !bytes.Contains(js, []byte(want)) {
+			t.Fatalf("app.js lacks %q", want)
+		}
+	}
+	for _, want := range []string{
+		".task-dialog .to-top-dock { position: sticky; bottom: 0; height: 0;",
+		".task-dialog .to-top[hidden] { display: none; }",
+	} {
+		if !bytes.Contains(css, []byte(want)) {
+			t.Fatalf("style.css lacks %q", want)
+		}
+	}
+}
