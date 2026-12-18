@@ -717,6 +717,9 @@ async function openTaskDialog(id, focusSession) {
     h('div', { class: 'to-top-dock' },
       h('button', { class: 'to-top', hidden: true, title: 'Back to the top of the task', onclick: () => dlg.scrollTo({ top: 0, behavior: 'smooth' }) }, '↑')));
   if (!dlg.open) dlg.showModal();
+  // A task opened over another one starts at its top, not where the last one was scrolled to; focus then
+  // scrolls to the session it opens at, and a task without one stays at the top with its new session's prompt.
+  dlg.scrollTop = 0;
   page.focus(focusSession);
   dlg.querySelector('.to-top').hidden = dlg.scrollTop < 200;
 }
