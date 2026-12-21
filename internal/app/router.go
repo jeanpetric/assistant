@@ -141,6 +141,9 @@ func (a *App) toLead(ctx context.Context, channel store.Task, m store.TaskMessag
 func (a *App) leadText(ctx context.Context, channel store.Task, text string) *Routed {
 	lead, err := a.leadSession(ctx, channel.ID)
 	if err == nil {
+		if lead.Owned {
+			a.adoptSlackLead(ctx, channel.ID, lead.ID)
+		}
 		queued, err := a.SendMessage(ctx, lead.ID, text)
 		if err == nil {
 			return &Routed{SessionID: lead.ID, Queued: queued}
@@ -152,11 +155,32 @@ func (a *App) leadText(ctx context.Context, channel store.Task, text string) *Ro
 		return &Routed{Error: err.Error()}
 	}
 	sess, err := a.StartSession(ctx, StartOpts{TaskID: channel.ID, Title: LeadTitle, Trigger: LeadTrigger,
-		Prompt: fmt.Sprintf(LeadStart, channel.Title) + "\n\n" + text})
+		Prompt: fmt.Sprintf(LeadStart, channel.Title) + "\n\n" + text,
+		prompt: func(sess store.Session, p string) string {
+			// Its first turn already knows it is the Slack channel's.
+			a.adoptSlackLead(ctx, channel.ID, sess.ID)
+			return p
+		}})
 	if err != nil {
 		return &Routed{Error: err.Error()}
 	}
 	return &Routed{SessionID: sess.ID, Started: true}
+}
+
+// adoptSlackLead gives the channel's Slack channel connection that has no
+// session (one the bot joined on its own) its @lead.
+func (a *App) adoptSlackLead(ctx context.Context, channelID, sessionID int64) {
+	conns, err := a.Store.SlackConnections(ctx, channelID)
+	if err != nil {
+		return
+	}
+	for _, c := range conns {
+		if c.Scope == store.SlackChannel && c.SessionID == nil {
+			if err := a.Store.SetSlackSession(ctx, c.ID, &sessionID); err != nil {
+				log.Printf("slack: connection %d: %v", c.ID, err)
+			}
+		}
+	}
 }
 
 // toThread gives the thread's session the user's message: the conversation

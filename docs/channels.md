@@ -123,6 +123,23 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
   (reply in the request's Slack thread, post the outcome there). A handoff moves the connection to
   the new session.
 
+## Company Slack channels
+
+With Socket Mode on ([slack.md](slack.md) §8) every Slack channel the bot is invited to becomes
+a channel here on its own: named after it, its purpose as the topic, connected to the whole Slack
+channel, with a "Connected to Slack #…" line. Its `@lead` starts with the first message, from
+Slack or from you, and is the connection's session. In the sidebar it carries the Slack mark.
+
+- **Slack's messages** come to the channel under their authors and go to `@lead` (a few in a
+  row as one message); a reply in a Slack thread connected to a task of its own goes there.
+- **Your messages** in the channel go to Slack too, marked "_(iz assistenta)_", and to `@lead`.
+- **Members' replies** go to Slack marked with their handle (`*@reviewer:* …`): on the channel
+  in the thread of its latest Slack message, in a thread `@lead` started in the Slack thread the
+  work was asked in. A thread you moved there and the app's own lines (author *Channels*) stay
+  here; so do threads' sessions' own messages: `@lead` posts the outcome in Slack.
+- **Removed, archived or deleted** in Slack: the connection ends and the channel is done.
+- **Private channels** (made here) never post to Slack.
+
 A channel's `@lead` turns don't change the channel's status. A `@lead` runs on the computer
 where it started; a message written on another computer stays on the channel and the app says
 why it was not passed on. A hub routes nothing.

@@ -283,3 +283,46 @@ func (s *Store) SlackLastThread(ctx context.Context, channelID string, sessionID
 	}
 	return thread, err
 }
+
+// SlackLatestThread gives the Slack thread (its root's ts) of the latest
+// message people wrote in the channel that came to the task's thread, up to
+// the task message upTo (0: any); ErrNotFound if none.
+func (s *Store) SlackLatestThread(ctx context.Context, channelID string, taskID, upTo int64) (string, error) {
+	var thread string
+	err := s.db.QueryRowContext(ctx, `SELECT CASE sm.thread_ts WHEN '' THEN sm.ts ELSE sm.thread_ts END
+		FROM slack_messages sm JOIN task_messages m ON m.id = sm.task_message_id
+		WHERE sm.channel_id = ? AND m.task_id = ? AND m.author != ''
+			AND (? = 0 OR EXISTS (SELECT 1 FROM task_messages u WHERE u.id = ?
+				AND (m.created_at < u.created_at OR m.created_at = u.created_at AND m.id < u.id)))
+		ORDER BY sm.ts DESC LIMIT 1`, channelID, taskID, upTo, upTo).Scan(&thread)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return thread, err
+}
+
+// SlackRequestThread gives the Slack thread a channel's thread was asked for
+// in: for a thread whose root message a session of its channel posted (the
+// channel's @lead starting the work), the thread of the latest Slack message
+// the channel had by then. ErrNotFound if its root is not a session's of the
+// channel, or the channel had no Slack message.
+func (s *Store) SlackRequestThread(ctx context.Context, channelID string, threadTaskID int64) (string, error) {
+	var root, channel int64
+	var sess sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT id, task_id, session_id FROM task_messages WHERE thread_task_id = ? ORDER BY id LIMIT 1`,
+		threadTaskID).Scan(&root, &channel, &sess)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !sess.Valid {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	var on sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT task_id FROM sessions WHERE id = ?`, sess.Int64).Scan(&on); err != nil || on.Int64 != channel {
+		if err == nil || errors.Is(err, sql.ErrNoRows) {
+			err = ErrNotFound
+		}
+		return "", err
+	}
+	return s.SlackLatestThread(ctx, channelID, channel, root)
+}

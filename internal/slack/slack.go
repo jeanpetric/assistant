@@ -53,9 +53,16 @@ type Identity struct {
 }
 
 type Channel struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	IsMember bool   `json:"is_member"`
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	IsMember bool        `json:"is_member"`
+	Topic    ChannelText `json:"topic"`
+	Purpose  ChannelText `json:"purpose"`
+}
+
+// ChannelText is a channel's topic or purpose.
+type ChannelText struct {
+	Value string `json:"value"`
 }
 
 // Message is a message of a channel or a thread. A thread's root has

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jeanpetric/assistant/internal/slack"
@@ -27,6 +28,7 @@ const SlackFromUser = "_(iz assistenta)_"
 type slackTo struct {
 	c      store.SlackConnection
 	thread string
+	member string // a channel member's handle, marking its message
 }
 
 // slackTarget is where in Slack m goes (see PostOpts): a session's message
@@ -40,6 +42,11 @@ func (a *App) slackTarget(ctx context.Context, m store.TaskMessage, o PostOpts) 
 	}
 	if a.Slack == nil || m.Author != "" {
 		return nil, nil
+	}
+	if m.SessionID != nil {
+		if to, member, err := a.memberSlackTarget(ctx, m, o); member || err != nil {
+			return to, err
+		}
 	}
 	conns, err := a.Store.SlackConnections(ctx, m.TaskID)
 	if err != nil || len(conns) == 0 {
@@ -97,6 +104,78 @@ func (a *App) slackTarget(ctx context.Context, m store.TaskMessage, o PostOpts) 
 	return to, nil
 }
 
+// memberSlackTarget is where in Slack a channel member's message goes
+// (member: m is one); nil if nowhere. Only a channel connected to Slack as a
+// whole takes members' messages, marked with their handle: one on the
+// channel goes to the thread of its latest Slack message (reply_to and
+// top_level as for any), one in a thread of the channel to the Slack thread
+// its work was asked in (see Store.SlackRequestThread), else nowhere. A
+// private channel's never go to Slack.
+func (a *App) memberSlackTarget(ctx context.Context, m store.TaskMessage, o PostOpts) (to *slackTo, member bool, err error) {
+	sess, err := a.Store.Session(ctx, *m.SessionID)
+	if err != nil {
+		return nil, false, nil // postTaskMessage says why
+	}
+	agentID := store.AgentOfSession(sess)
+	if agentID == 0 {
+		return nil, false, nil
+	}
+	handle := "agent"
+	if ag, err := a.Store.Agent(ctx, agentID); err == nil {
+		handle = ag.Handle
+	}
+	task, err := a.Store.Task(ctx, m.TaskID)
+	if err != nil {
+		return nil, true, err
+	}
+	channel := task
+	if task.Kind != store.KindChannel {
+		if task.ParentID == nil {
+			return nil, true, nil
+		}
+		if channel, err = a.Store.Task(ctx, *task.ParentID); err != nil {
+			return nil, true, err
+		}
+	}
+	conns, err := a.Store.SlackConnections(ctx, channel.ID)
+	if err != nil {
+		return nil, true, err
+	}
+	i := slices.IndexFunc(conns, func(c store.SlackConnection) bool { return c.Scope == store.SlackChannel })
+	if i < 0 {
+		return nil, true, nil
+	}
+	to = &slackTo{c: conns[i], member: handle}
+	if task.ID != channel.ID {
+		to.thread, err = a.Store.SlackRequestThread(ctx, to.c.ChannelID, task.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, true, nil
+		}
+		return to, true, err
+	}
+	switch {
+	case o.ReplyTo != 0:
+		var ch string
+		r, err := a.Store.TaskMessage(ctx, o.ReplyTo)
+		if err == nil && r.TaskID == task.ID {
+			ch, to.thread, err = a.Store.SlackThreadOf(ctx, r.ID)
+		} else if err == nil {
+			err = store.ErrNotFound
+		}
+		if errors.Is(err, store.ErrNotFound) || err == nil && ch != to.c.ChannelID {
+			return nil, true, fmt.Errorf("%w: reply_to is not a message of the channel's Slack connection", ErrBadMessage)
+		}
+		return to, true, err
+	case o.TopLevel:
+		return to, true, nil
+	}
+	to.thread, err = a.Store.SlackLatestThread(ctx, to.c.ChannelID, task.ID, 0)
+	if errors.Is(err, store.ErrNotFound) {
+		err = nil
+	}
+	return to, true, err
+}
+
 // replyTarget is the connection of conns a reply in the channel's thread
 // goes to: the thread's own, else the channel's; nil if none.
 func replyTarget(conns []store.SlackConnection, channel, thread string) *slackTo {
@@ -127,7 +206,11 @@ func (a *App) postSlack(ctx context.Context, to slackTo, x store.TaskMessage) *S
 	out := &SlackSent{Channel: to.c.ChannelID, ThreadTS: to.thread}
 	thread := to.thread
 	var err error
-	for _, part := range splitSlack(slackBody(x), slack.MaxMarkdown) {
+	body := slackBody(x)
+	if to.member != "" {
+		body = "*" + to.member + ":* " + body
+	}
+	for _, part := range splitSlack(body, slack.MaxMarkdown) {
 		var ts string
 		if ts, err = a.Slack.PostMessage(ctx, to.c.ChannelID, part, thread); err != nil {
 			break

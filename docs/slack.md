@@ -13,7 +13,8 @@ A task in the assistant can have any number of **Slack connections**, each with 
   like a member of the team, and decides itself whether and where to answer (a turn may end
   without a post). Threads that have a connection of their own are not its.
 
-The channel is polled once for all its connections, of any tasks:
+A channel's messages are taken in once for all its connections, of any tasks (they come over
+Socket Mode, or by polling; see below):
 
 - a message in a thread with its own connection goes to that connection only;
 - any other goes to the channel's connection, if there is one; else it is not taken in;
@@ -39,7 +40,7 @@ sub-task that reports back to them with `report_to`, which is its own tmux sessi
 So the long-lived session's context fills slowly.
 
 ```
-Slack channel ──poll every ~5 s──▶ routing ──▶ thread connection ──▶ its session
+Slack channel ──Socket Mode event (or a poll)──▶ routing ──▶ thread connection ──▶ its session
                                        │                         (task A)
                                        └────▶ channel connection ──▶ its session
      ▲                                                            (task B) │ create_task +
@@ -48,9 +49,13 @@ Slack channel ──poll every ~5 s──▶ routing ──▶ thread connection
                                                    from the sub-agent's session
 ```
 
-There is no public endpoint, Socket Mode or websocket: the app polls the Slack Web API with a
-bot token. The Slack tables are local (not synced): a channel is read by the computer it is
-connected on, and a hub never polls.
+**Socket Mode** (with an app-level token): Slack's events come over an outgoing websocket, so
+there is still no public endpoint. Messages arrive as they are written (within a second, a few
+in a row together), and **every channel the bot is invited to is taken in on its own** (see
+[*Channels: auto-join*](#8-socket-mode-and-auto-join)). **Without an app-level token** the app
+polls the Slack Web API with the bot token every ~5 s, as before, with no auto-join. The Slack
+tables are local (not synced): a channel is read by the computer it is connected on, and a hub
+neither polls nor opens a socket.
 
 ## 1. The Slack app
 
@@ -67,25 +72,41 @@ Once per workspace.
    | `chat:write` | posting the task's thread to the channel |
    | `reactions:write` | :eyes: on the messages a session was given |
 
-   Nothing else (no files, events or Socket Mode). An app installed before `reactions:write`
-   was added needs it added under *OAuth & Permissions* (or the manifest pasted again) and
-   **Reinstall to Workspace**; the token stays the same. Until then messages still go to the
-   sessions, only without the reaction (the failure is logged).
-2. **Install to Workspace**, then copy the **Bot User OAuth Token** (`xoxb-…`) from
-   *OAuth & Permissions*.
-3. In each channel you will connect, invite the bot: `/invite @JeanBot`.
+   No files. The manifest turns on **Socket Mode** and subscribes the bot to these events:
 
-## 2. The token
+   | Event | For |
+   |---|---|
+   | `message.channels`, `message.groups` | messages of public / private channels the bot is in |
+   | `member_joined_channel` | the bot invited to a channel: auto-join |
+   | `member_left_channel`, `channel_left`, `group_left` | the bot removed from a channel |
+   | `channel_archive`, `group_archive`, `channel_deleted`, `group_deleted` | the channel archived or deleted |
+
+   **An app installed before** (polling only, or before `reactions:write`): paste the manifest
+   again under *App Manifest* (or add the scopes, turn on *Socket Mode* and add the events under
+   *Event Subscriptions* → *Subscribe to bot events*) and **Reinstall to Workspace**. The bot
+   token stays the same. Until the reinstall, messages still go to the sessions (by polling,
+   without the reaction; the failure is logged).
+2. **App-level token** for Socket Mode: *Basic Information* → *App-Level Tokens* → **Generate
+   Token and Scopes**, any name, scope `connections:write`; copy it (`xapp-…`). Without it the
+   app polls.
+3. **Install to Workspace**, then copy the **Bot User OAuth Token** (`xoxb-…`) from
+   *OAuth & Permissions*.
+4. Invite the bot to the channels it should take: `/invite @JeanBot`. With Socket Mode that is
+   all (each becomes a channel in the assistant); without it, connect each by hand (§3).
+
+## 2. The tokens
 
 ```sh
-printf '%s' 'xoxb-…' > ~/.assistant/slack_token
-chmod 600 ~/.assistant/slack_token
+printf '%s' 'xoxb-…' > ~/.assistant/slack_token       # the bot token
+printf '%s' 'xapp-…' > ~/.assistant/slack_app_token   # the app-level token (Socket Mode)
+chmod 600 ~/.assistant/slack_token ~/.assistant/slack_app_token
 ```
 
-That is the default path; another goes in `slack_token_file` in `~/.assistant/config.json` or
-`-slack-token-file`. A missing or empty file leaves Slack off: connecting answers
-"Slack is off: no bot token". The token is read at start, so restart the app after changing
-it. Never commit or log it.
+Those are the default paths; others go in `slack_token_file` / `slack_app_token_file` in
+`~/.assistant/config.json` or `-slack-token-file` / `-slack-app-token-file`. A missing or empty
+bot token file leaves Slack off: connecting answers "Slack is off: no bot token". A missing or
+empty app token file leaves Socket Mode off: the channels are polled. Both are read at start,
+so restart the app after changing them. Never commit or log them.
 
 ## 3. Connecting and disconnecting
 
@@ -154,7 +175,9 @@ channel's only those mentioning the bot (its session sees all of them anyway).
 
 ## 5. While the app is off
 
-Nothing is lost. A channel connection's cursor and each followed thread's last reply are in the
+Nothing is lost. With Socket Mode, every new connection (at start, after Slack's `disconnect`,
+after a dropped connection) starts with one poll that catches up on what came meanwhile, so the
+same applies. A channel connection's cursor and each followed thread's last reply are in the
 database; on the next start the first poll takes in everything since (all top-level messages
 after the cursor, page by page, and new replies of the threads it follows) and hands each
 connection's to its session as one message. A session that was running when the app stopped
@@ -167,9 +190,12 @@ status and notifies once; it is not retried.
 
 ## 6. Limits
 
-- **Latency:** polling every ~5 s, plus the session's turn. A channel connection takes in
+- **Latency:** with Socket Mode about a second (events wait a second for others to come with
+  them), plus the session's turn; polling every ~5 s without it. A channel connection takes in
   replies to a thread once its root is known (posted after connecting) or in view.
-- **Rate limits:** a poll is one `conversations.history` per channel, however many connections
+- **Rate limits:** with Socket Mode the channels are polled only on each new connection and every
+  5 minutes (a safety net; it also ends the connections of tasks done here), so 20–30 channels
+  stay far below Tier 3. A poll is one `conversations.history` per channel, however many connections
   it has, plus `conversations.replies` only for threads with new replies, at most 10 a poll (the
   rest wait for the next). A connected thread whose root is older than the channel's latest 100
   messages can't be seen changing: it is read every 30 s. On a 429 the client waits
@@ -184,7 +210,7 @@ status and notifies once; it is not retried.
 - No allowlist: anyone in the channel can give a connection's session work, which runs with
   the app's permission mode. Connect only channels whose members you trust.
 
-## 7. Manual check
+## 7. Manual check (polling and connecting by hand)
 
 On a test instance, never your own: a worktree build on another port, with its own config
 (no sync), an empty DB and a workdir in `/tmp`, the real token file.
@@ -215,3 +241,50 @@ go build -o /tmp/slack-e2e/assistant ./cmd/assistant
 7. [ ] *Open in terminal* on a connection opens its session's tmux session.
 8. [ ] Disconnect the thread: its replies go to the channel's session again. Mark the task done:
        the next poll ends its connections, nothing more comes in or goes out.
+
+## 8. Socket Mode and auto-join
+
+With an app-level token the app keeps one Socket Mode connection (`internal/slack/socket.go` on
+our own websocket client, `internal/websocket`): `apps.connections.open` gives the websocket's
+URL; every envelope is acknowledged at once and its event taken in after; Slack's `disconnect`
+(it refreshes connections every few hours) opens a new one at once; a dropped or silent
+connection (no answer to two pings, 30 s apart) is opened again after 1 s, doubling to a minute
+while it keeps failing. The first failure in a row notifies; the log has each.
+
+- **Messages** go where polling sends them (§ intro): a thread's reply to its thread's
+  connection, else the channel's; the bot's own, edits, deletions and the channel's own
+  messages (joins, topic …) are left out. Events within a second of each other reach a session
+  as one message.
+- **Invited** (`member_joined_channel` for the bot): the channel becomes a **channel** in the
+  assistant (Channels app, [channels.md](channels.md)): a task of kind `channel` named after
+  it (`ops_team` → `#ops-team`; a name an open channel has already gets `-2`; a name that is
+  no channel name, e.g. with `č`, becomes `slack-<id>`), its purpose (else topic) as the
+  topic, in project 1, with a connection to the whole channel. The channel gets a line
+  "Connected to Slack #…" and you a notification. No session starts: its `@lead` starts with
+  the first message, from Slack or from you in the Channels app, and is the connection's
+  session from then on. Public and private Slack channels alike. A channel connected as a
+  whole already (by hand) is left as it is.
+- **Removed** (`channel_left`, `group_left`, `member_left_channel` for the bot), **archived**
+  or **deleted**: every connection to the channel ends; a channel task connected to the whole
+  of it is **done** (a line says why), another task's connection ends with a notification and
+  the task stays as it was.
+- **Members' replies** (agents of [channels.md](channels.md)) in a Slack channel go to Slack,
+  marked with their handle (`*@reviewer:* …`): on the channel in the thread of its latest
+  Slack message, in a thread `@lead` started in the Slack thread the work was asked in (the
+  thread of the channel's latest Slack message when `@lead` started it). A thread you moved
+  into the channel, and the app's own lines (author *Channels*: joins, holds, events), stay in
+  the assistant. Private channels (made in the assistant) never post to Slack.
+- Channels the bot was in before Socket Mode are not taken on their own: connect them by hand
+  (§3), or remove the bot and invite it again. Polling has no auto-join.
+- Removed and invited again, a channel gets a new channel task (the old one stays done).
+
+Manual check, on a test instance with a **test workspace's** app (never your own instance or
+the company workspace's tokens):
+
+1. [ ] Start with both token files: the log has no socket error; *Notifications* shows none.
+2. [ ] `/invite @JeanBot` in a test channel: a channel of its name appears in the Channels app
+       with the line "Connected to Slack #…"; no session started.
+3. [ ] Write in Slack mentioning the bot: within a few seconds the message is in the channel,
+       :eyes: on it, a `@lead` session starts and answers in the Slack thread.
+4. [ ] Stop the app, write two messages, start it: both come in once.
+5. [ ] Archive the Slack channel: the channel is done in the assistant, with the line why.

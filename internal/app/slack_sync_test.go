@@ -35,6 +35,7 @@ type fakeSlack struct {
 	fail     map[string]string   // method → its ok:false error
 	reacted  map[string][]string // "channel ts" → the bot's reactions
 	next     int64               // the latest ts's seconds
+	purpose  map[string]string   // channel id → its purpose
 }
 
 func newFakeSlack(t *testing.T) (*fakeSlack, *slack.Client) {
@@ -112,7 +113,7 @@ func (f *fakeSlack) serve(w http.ResponseWriter, r *http.Request) {
 		reply(map[string]any{"user": map[string]any{"name": strings.ToLower(f.users[u]), "profile": map[string]any{"display_name": f.users[u]}}})
 	case "conversations.info":
 		if name, ok := f.channels[ch]; ok {
-			reply(map[string]any{"channel": map[string]any{"id": ch, "name": name, "is_member": true}})
+			reply(map[string]any{"channel": map[string]any{"id": ch, "name": name, "is_member": true, "purpose": map[string]any{"value": f.purpose[ch]}}})
 		} else if name, ok := f.others[ch]; ok {
 			reply(map[string]any{"channel": map[string]any{"id": ch, "name": name, "is_member": false}})
 		} else {

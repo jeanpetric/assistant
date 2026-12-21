@@ -291,14 +291,7 @@ func (a *App) slackNote(ctx context.Context, sess store.Session) (string, error)
 func (a *App) DisconnectSlack(ctx context.Context, connID int64) error {
 	a.slackMu.Lock() // not in the middle of a poll of it
 	defer a.slackMu.Unlock()
-	if err := a.Store.DeleteSlackConnection(ctx, connID); err != nil {
-		return err
-	}
-	delete(a.slackOldRead, connID)
-	a.mu.Lock()
-	delete(a.slackStatus, connID)
-	a.mu.Unlock()
-	return nil
+	return a.endSlackConnection(ctx, connID)
 }
 
 // slackHistory is how many of a channel's latest top-level messages a poll
@@ -327,45 +320,15 @@ func (a *App) SyncSlack(ctx context.Context) error {
 	}
 	a.slackMu.Lock()
 	defer a.slackMu.Unlock()
-	all, err := a.Store.SlackConnections(ctx, 0)
-	if err != nil {
+	conns, err := a.liveSlackConnections(ctx)
+	if err != nil || len(conns) == 0 {
 		return err
 	}
-	var conns []store.SlackConnection
-	for _, c := range all {
-		task, err := a.Store.Task(ctx, c.TaskID)
-		if err != nil {
-			return err
-		}
-		if task.ArchivedAt == nil && task.StoredStatus != store.TaskDone {
-			conns = append(conns, c)
-			continue
-		}
-		if err := a.Store.DeleteSlackConnection(ctx, c.ID); err != nil {
-			return err
-		}
-		delete(a.slackOldRead, c.ID)
-		a.mu.Lock()
-		delete(a.slackStatus, c.ID)
-		a.mu.Unlock()
-	}
-	if len(conns) == 0 {
-		return nil
-	}
-	if a.slackMe == nil {
-		me, err := a.Slack.AuthTest(ctx)
-		if err == nil {
-			a.slackMe = &me
-			a.mu.Lock()
-			a.slackURL = me.URL
-			a.mu.Unlock()
-		}
+	if err := a.slackIdentity(ctx); err != nil {
 		for _, c := range conns {
 			a.setSlackStatus(ctx, c, err, nil)
 		}
-		if err != nil {
-			return err
-		}
+		return err
 	}
 	var channels []string
 	byChannel := map[string][]store.SlackConnection{}
@@ -387,6 +350,59 @@ func (a *App) SyncSlack(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// liveSlackConnections ends the connections of tasks done or archived and
+// returns the others. Under slackMu.
+func (a *App) liveSlackConnections(ctx context.Context) ([]store.SlackConnection, error) {
+	all, err := a.Store.SlackConnections(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	var conns []store.SlackConnection
+	for _, c := range all {
+		task, err := a.Store.Task(ctx, c.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		if task.ArchivedAt == nil && task.StoredStatus != store.TaskDone {
+			conns = append(conns, c)
+			continue
+		}
+		if err := a.endSlackConnection(ctx, c.ID); err != nil {
+			return nil, err
+		}
+	}
+	return conns, nil
+}
+
+// endSlackConnection deletes the connection and forgets its state. Under
+// slackMu.
+func (a *App) endSlackConnection(ctx context.Context, id int64) error {
+	if err := a.Store.DeleteSlackConnection(ctx, id); err != nil {
+		return err
+	}
+	delete(a.slackOldRead, id)
+	a.mu.Lock()
+	delete(a.slackStatus, id)
+	a.mu.Unlock()
+	return nil
+}
+
+// slackIdentity learns who the bot is, once. Under slackMu.
+func (a *App) slackIdentity(ctx context.Context) error {
+	if a.slackMe != nil {
+		return nil
+	}
+	me, err := a.Slack.AuthTest(ctx)
+	if err != nil {
+		return err
+	}
+	a.slackMe = &me
+	a.mu.Lock()
+	a.slackURL = me.URL
+	a.mu.Unlock()
+	return nil
 }
 
 // slackName names the connection for the user: #channel, or a thread of it.
@@ -542,6 +558,17 @@ func (a *App) pollSlack(ctx context.Context, cs []store.SlackConnection) (map[in
 		readThread(c.ThreadTS, last, threads[c.ThreadTS])
 	}
 
+	delivery, err := a.takeInSlack(ctx, channel, cs, in, lastReply, whole, newCursor)
+	return delivery, errors.Join(append(errs, err)...)
+}
+
+// takeInSlack takes in the new messages of the channel with the connections
+// cs: each to its connection's task's thread, and each connection's to its
+// session in one message. Then the threads' latest replies (by root ts) and
+// the channel connection whole's cursor move on. It returns how passing them
+// went, by connection (see pollSlack).
+func (a *App) takeInSlack(ctx context.Context, channel string, cs []store.SlackConnection, in []slackIn, lastReply map[string]string, whole *store.SlackConnection, newCursor string) (map[int64]*string, error) {
+	var errs []error
 	// Recorded before the thread's latest reply and the cursor move past
 	// them, so a poll cut short takes nothing in twice and loses nothing.
 	slices.SortStableFunc(in, func(x, y slackIn) int { return tsCmp(x.msg.TS, y.msg.TS) })
@@ -580,13 +607,15 @@ func (a *App) pollSlack(ctx context.Context, cs []store.SlackConnection) (map[in
 			return nil, err
 		}
 	}
-	if whole != nil && newCursor != cursor {
+	if whole != nil && newCursor != whole.Cursor {
 		if err := a.Store.SetSlackCursor(ctx, whole.ID, newCursor); err != nil {
 			return nil, err
 		}
+		whole.Cursor = newCursor
 	}
 	delivery := map[int64]*string{}
-	for _, c := range cs {
+	for i := range cs {
+		c := &cs[i]
 		if len(lines[c.ID]) == 0 {
 			continue
 		}
@@ -605,9 +634,21 @@ func (a *App) pollSlack(ctx context.Context, cs []store.SlackConnection) (map[in
 }
 
 // deliverSlack passes a poll's new messages to the connection's session as
-// one message, queued while it works. It returns why they could not go ("":
-// they did).
-func (a *App) deliverSlack(ctx context.Context, c store.SlackConnection, text string) string {
+// one message, queued while it works. A channel task's connection without a
+// session (one the bot joined on its own) gets its channel's @lead, started
+// for them if there is none. It returns why they could not go ("": they
+// did).
+func (a *App) deliverSlack(ctx context.Context, c *store.SlackConnection, text string) string {
+	if c.SessionID == nil && c.Scope == store.SlackChannel {
+		if task, err := a.Store.Task(ctx, c.TaskID); err == nil && task.Kind == store.KindChannel {
+			r := a.leadText(ctx, task, text)
+			if r.Error != "" {
+				return r.Error
+			}
+			c.SessionID = &r.SessionID
+			return ""
+		}
+	}
 	if c.SessionID == nil {
 		return "the connection has no session"
 	}

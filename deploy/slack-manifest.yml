@@ -1,8 +1,9 @@
 # Slack app for the assistant's Slack integration (docs/slack.md).
 # Create it at https://api.slack.com/apps → Create New App → From an app manifest.
+# Changing an installed app's scopes or events needs Reinstall to Workspace.
 display_information:
   name: JeanBot
-  description: Connects a Slack channel to a task in the assistant
+  description: Connects Slack channels to the assistant's channels and tasks
 features:
   bot_user:
     display_name: JeanBot
@@ -18,6 +19,20 @@ oauth_config:
       - chat:write
       - reactions:write
 settings:
+  # Socket Mode: events over an outgoing websocket, opened with an app-level
+  # token (Basic Information → App-Level Tokens, scope connections:write).
+  event_subscriptions:
+    bot_events:
+      - message.channels
+      - message.groups
+      - member_joined_channel
+      - member_left_channel
+      - channel_left
+      - group_left
+      - channel_archive
+      - group_archive
+      - channel_deleted
+      - group_deleted
   org_deploy_enabled: false
-  socket_mode_enabled: false
+  socket_mode_enabled: true
   token_rotation_enabled: false

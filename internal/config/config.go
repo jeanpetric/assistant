@@ -31,6 +31,10 @@ type Config struct {
 	// SlackTokenFile holds the Slack bot token (xoxb-…); a missing or empty
 	// file leaves Slack off.
 	SlackTokenFile string `json:"slack_token_file"`
+	// SlackAppTokenFile holds the Slack app-level token (xapp-…, scope
+	// connections:write) for Socket Mode; a missing or empty file leaves the
+	// app polling the channels instead (and without auto-join).
+	SlackAppTokenFile string `json:"slack_app_token_file"`
 	// Tmux is the tmux binary that runs claude sessions on tasks, each in its
 	// own tmux session; empty runs them in print mode (claude -p).
 	Tmux string `json:"tmux"`
@@ -48,18 +52,19 @@ type Config struct {
 
 func Defaults(home string) Config {
 	return Config{
-		Port:           6767,
-		DB:             filepath.Join(home, ".assistant", "assistant.db"),
-		Claude:         "claude",
-		Gemini:         "gemini",
-		Workdir:        home,
-		Agent:          "claude",
-		Mode:           "bypassPermissions",
-		SyncKey:        filepath.Join(home, ".assistant", "sync_ed25519"),
-		SlackTokenFile: filepath.Join(home, ".assistant", "slack_token"),
-		Tmux:           "tmux",
-		IdleMinutes:    30,
-		Terminal:       "Terminal",
+		Port:              6767,
+		DB:                filepath.Join(home, ".assistant", "assistant.db"),
+		Claude:            "claude",
+		Gemini:            "gemini",
+		Workdir:           home,
+		Agent:             "claude",
+		Mode:              "bypassPermissions",
+		SyncKey:           filepath.Join(home, ".assistant", "sync_ed25519"),
+		SlackTokenFile:    filepath.Join(home, ".assistant", "slack_token"),
+		SlackAppTokenFile: filepath.Join(home, ".assistant", "slack_app_token"),
+		Tmux:              "tmux",
+		IdleMinutes:       30,
+		Terminal:          "Terminal",
 	}
 }
 

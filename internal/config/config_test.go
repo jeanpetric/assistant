@@ -80,8 +80,11 @@ func TestLoadSlackTokenFile(t *testing.T) {
 	if err != nil || c.SlackTokenFile != "/home/me/.assistant/slack_token" {
 		t.Fatalf("default: %+v %v", c, err)
 	}
-	os.WriteFile(path, []byte(`{"slack_token_file": "/etc/slack"}`), 0o600)
-	if c, err := Load(path, "/home/me"); err != nil || c.SlackTokenFile != "/etc/slack" {
+	if c.SlackAppTokenFile != "/home/me/.assistant/slack_app_token" {
+		t.Fatalf("default app token: %+v", c)
+	}
+	os.WriteFile(path, []byte(`{"slack_token_file": "/etc/slack", "slack_app_token_file": "/etc/slack-app"}`), 0o600)
+	if c, err := Load(path, "/home/me"); err != nil || c.SlackTokenFile != "/etc/slack" || c.SlackAppTokenFile != "/etc/slack-app" {
 		t.Fatalf("got %+v %v", c, err)
 	}
 }

@@ -1,9 +1,9 @@
 # Plan: channels — a Slack-like front door for the assistant
 
-Status: phase 1 (model and API, task #556), phase 2 (the Channels app, task #557), phase 3
-(search, task #558), phase 4 (the router, task #559) and phase 5 (agents, teams and soft limits,
-task #560) are built; see [channels.md](channels.md).
-The rest is a plan (task #555).
+Status: all six phases are built: phase 1 (model and API, task #556), phase 2 (the Channels
+app, task #557), phase 3 (search, task #558), phase 4 (the router, task #559), phase 5 (agents,
+teams and soft limits, task #560) and phase 6 (company Slack: Socket Mode and auto-join, task
+#561); see [channels.md](channels.md) and [slack.md](slack.md). Planned in task #555.
 
 ## Why
 
@@ -391,10 +391,11 @@ Same model, existing connections:
   `github.com/coder/websocket` (formerly nhooyr.io/websocket; small, no dependencies of its
   own, context-aware) or about 300 lines of our own (RFC 6455 handshake, masked client frames,
   fragmentation, ping/pong, close) plus tests. Either way about 200 lines of Socket Mode on top
-  (`apps.connections.open`, envelopes and their acks, reconnect on `disconnect`). To decide
-  with phase 5.
+  (`apps.connections.open`, envelopes and their acks, reconnect on `disconnect`). Decided: our
+  own client (see phase 6 below).
 - A Slack thread connection is the Slack form of a thread sub-task: the router makes one
-  when it starts work from a Slack message.
+  when it starts work from a Slack message. (Dropped in phase 4: `@lead` posts the outcome in
+  the request's Slack thread instead.)
 
 ## Phases
 
@@ -589,6 +590,45 @@ team; 6 brings the company Slack in.
   confirms like any proposal.
 - **Daily budget** is the members' daily turn caps, not dollars: a full turn's cost is known only
   after it.
+
+## Decided in phase 6 (company Slack, task #561)
+
+- **Our own websocket client** (`internal/websocket`, RFC 6455: handshake, masked client frames,
+  fragmentation, ping/pong, close; no extensions), no new module; its server side (`Accept`) is
+  there for the fakes. Socket Mode is `internal/slack/socket.go`, its fake server
+  `internal/slack/slacktest`.
+- **Events take messages in; polls catch up.** Message events go through the same routing,
+  recording and delivery as a poll (`takeInSlack`), deduplicated by `(channel, ts)`. Each new
+  connection (hello) kicks one poll, which takes in what came while there was none (the app off,
+  a reconnect); otherwise the channels are polled every 5 minutes as a safety net (and to end
+  the connections of tasks done here). Without an app-level token everything is as before:
+  polling every 5 s, no auto-join.
+- **Batching:** an event waits a second (`App.SlackBatch`) for others, so lines typed in a row
+  reach a session as one message, as a poll's did.
+- **Ack first:** every envelope is acknowledged as it is read, before its event is handled (Slack
+  retries after 3 s); a retried event is taken in once (the dedup).
+- **Auto-join** makes the channel task and a connection *without a session*; the `@lead` starts
+  lazily with the first message (Slack's: `deliverSlack` starts it with them; yours: the router
+  starts it), and a `@lead` started or found for a channel adopts its session-less Slack
+  connection before its turn, so its first turn already has the Slack note. Joining does not
+  cost a turn. A name taken by an open channel gets `-2`, `-3` …; one that is no channel name
+  becomes `slack-<id>`. Project 1. Channels the bot was in before are not scanned for.
+- **Leaving** (`channel_left`/`group_left`/`member_left_channel` for the bot, `*_archive`,
+  `*_deleted`) ends every connection to the channel; only a *channel* task connected to the whole
+  of it is marked done (`SetStatus`, so a workflow stops too). A board task connected by hand
+  keeps its status and gets a notification: marking someone's task done because a Slack channel
+  closed would surprise.
+- **No Slack thread connection per thread** (as phase 4 decided, against the task's first
+  wording): `@lead` posts a thread's outcome in the Slack thread it came from.
+- **Members' replies go to Slack** marked `*@handle:*`: on the channel, in the thread of its
+  latest Slack message (`reply_to`/`top_level` as for any session); in a thread, in the Slack
+  thread its work was asked in, which is worked out without a new column: the thread's root must
+  be a session's of the channel (`@lead` started it) and the Slack thread is that of the latest
+  Slack message the channel had then (`Store.SlackRequestThread`). Otherwise (a thread you moved
+  in) it stays here. The app's own lines (author `Channels`) stay here, and private channels
+  never post to Slack.
+- **No migration**, no new API or MCP tool: the new state is config (`slack_app_token_file`) and
+  rows the existing tables hold.
 
 ## Open questions
 

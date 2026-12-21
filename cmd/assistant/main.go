@@ -43,6 +43,7 @@ func main() {
 	flag.StringVar(&f.SyncServer, "sync-server", "", "sync hub to keep this node in sync with, e.g. https://assistant.example.com; empty: no sync (config: sync_server)")
 	flag.StringVar(&f.SyncKey, "sync-key", "", "Ed25519 key signing sync requests, created if missing (config: sync_key)")
 	flag.StringVar(&f.SlackTokenFile, "slack-token-file", "", "file holding the Slack bot token; missing or empty: Slack off (config: slack_token_file)")
+	flag.StringVar(&f.SlackAppTokenFile, "slack-app-token-file", "", "file holding the Slack app-level token (xapp-…) for Socket Mode; missing or empty: polling (config: slack_app_token_file)")
 	flag.StringVar(&f.Tmux, "tmux", "", "tmux binary claude sessions on tasks run in, each in its own tmux session; \"\" (config only) runs them with claude -p (config: tmux)")
 	flag.IntVar(&f.IdleMinutes, "idle-minutes", 0, "stop a tmux session's claude after this many minutes without a turn; 0 never (config: idle_minutes, default 30)")
 	flag.StringVar(&f.Terminal, "terminal", "", "terminal app \"Open in terminal\" uses: Terminal, iTerm or Ghostty (config: terminal)")
@@ -94,6 +95,8 @@ func main() {
 			cfg.SyncKey = f.SyncKey
 		case "slack-token-file":
 			cfg.SlackTokenFile = f.SlackTokenFile
+		case "slack-app-token-file":
+			cfg.SlackAppTokenFile = f.SlackAppTokenFile
 		case "tmux":
 			cfg.Tmux = f.Tmux
 		case "idle-minutes":
@@ -178,7 +181,17 @@ func main() {
 		log.Fatal(err)
 	} else if sc != nil {
 		a.Slack = sc
-		if a.SyncRole != app.RoleHub { // a hub is only the shared database
+		socket, err := slackSocket(cfg.SlackAppTokenFile)
+		switch {
+		case err != nil:
+			log.Fatal(err)
+		case a.SyncRole == app.RoleHub: // a hub is only the shared database
+		case socket != nil:
+			// Socket Mode: events as they come; a poll on each connection
+			// (to catch up) and every few minutes.
+			a.SlackSocket, a.SlackBatch = socket, app.DefaultSlackBatch
+			go a.RunSlackSocket(ctx, app.SlackSocketPoll)
+		default:
 			go a.RunSlackSync(ctx, 5*time.Second)
 		}
 	}

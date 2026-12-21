@@ -87,13 +87,20 @@ type App struct {
 	memoryLocks   map[int64]*sync.Mutex        // one update of a memory at a time
 	filling       map[int64]context.CancelFunc // memories being written from a task's sessions (see FillMemory)
 
-	Slack        SlackClient // nil: Slack off
-	slackMu      sync.Mutex  // one poll at a time
-	slackKick    chan struct{}
-	slackStatus  map[int64]SlackStatus // by connection id
-	slackOldRead map[int64]time.Time   // when a connected thread out of view was read, by connection id; under slackMu
-	slackMe      *slack.Identity       // the bot, once known
-	slackURL     string                // the workspace's URL, once known; under mu
+	Slack SlackClient // nil: Slack off
+	// SlackSocket brings Slack's events over Socket Mode (see
+	// RunSlackSocket); nil: the channels are polled.
+	SlackSocket *slack.Socket
+	// SlackBatch is how long a Socket Mode event waits for others to be
+	// taken in with it.
+	SlackBatch     time.Duration
+	slackSocketErr string     // the latest Socket Mode failure since a connection; under mu
+	slackMu        sync.Mutex // one poll at a time
+	slackKick      chan struct{}
+	slackStatus    map[int64]SlackStatus // by connection id
+	slackOldRead   map[int64]time.Time   // when a connected thread out of view was read, by connection id; under slackMu
+	slackMe        *slack.Identity       // the bot, once known
+	slackURL       string                // the workspace's URL, once known; under mu
 
 	// SyncRole is this node's part in sync: RoleOff, RoleHub or RoleClient.
 	// A hub is only the shared database: it runs no bots, reminders or
