@@ -1209,6 +1209,9 @@ func (a *App) sessionPrompt(ctx context.Context, sess store.Session) (string, er
 		return prompt, err
 	}
 	prompt = strings.TrimSpace(prompt + "\n\n" + fmt.Sprintf(ActivityNote, sess.TaskID, sess.ID))
+	if a.inChannels(ctx, sess.TaskID) {
+		prompt += "\n\n" + ChannelsNote
+	}
 	note, noteErr := a.slackNote(ctx, sess)
 	if note == "" && noteErr == nil {
 		if task, err := a.Store.Task(ctx, sess.TaskID); err == nil {

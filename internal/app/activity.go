@@ -212,6 +212,30 @@ func (a *App) checkNotArchived(ctx context.Context, taskID int64) error {
 	return fmt.Errorf("%w: #%s is archived: unarchive it to post", ErrBadMessage, name)
 }
 
+// JeanHandle is the user's handle in Channels: writing it notifies him.
+const JeanHandle = "@jean"
+
+// ChannelsNote follows the ActivityNote of a session on a channel or a
+// thread: there the user is asked by name, never with a question.
+const ChannelsNote = `In Channels nothing is asked with question: true: when you need Jean's decision, write @jean in your message (post_task_message), which notifies him, and end your turn; his reply comes to you as your next message. ` +
+	`A question: true posted here is turned into such a message.`
+
+// inChannels reports whether the task is a channel or one of its threads.
+func (a *App) inChannels(ctx context.Context, taskID int64) bool {
+	t, err := a.Store.Task(ctx, taskID)
+	if err != nil {
+		return false
+	}
+	if t.Kind == store.KindChannel {
+		return true
+	}
+	if t.ParentID == nil {
+		return false
+	}
+	p, err := a.Store.Task(ctx, *t.ParentID)
+	return err == nil && p.Kind == store.KindChannel
+}
+
 func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo int64) (PostedMessage, error) {
 	if m.SessionID != nil {
 		if answerTo != 0 {
@@ -222,6 +246,14 @@ func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo
 			return PostedMessage{}, fmt.Errorf("%w: unknown session_id", ErrBadMessage)
 		} else if err != nil {
 			return PostedMessage{}, err
+		}
+		if m.Question && a.inChannels(ctx, m.TaskID) {
+			// Channels have no questions: the agent's mentions Jean, which
+			// notifies him, and his reply goes where any of his goes.
+			m.Question = false
+			if !store.MentionsJean(m.Body) {
+				m.Body = JeanHandle + " " + m.Body
+			}
 		}
 		x, err := a.Store.AddTaskMessage(ctx, m)
 		if err != nil || !m.Question {

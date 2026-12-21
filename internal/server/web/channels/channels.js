@@ -522,12 +522,13 @@ function routedToast(res) {
   else if (r.started) toast(`Started session #${r.session_id} for it`);
 }
 
-// Agents and teams, for @-mentions and invites: loaded once per page load.
+// Agents, teams and you (@jean), for @-mentions and invites: loaded once per page load.
 let mentionablesP = null;
 function mentionables() {
   if (!mentionablesP) {
     mentionablesP = Promise.all([api('GET', '/api/agents'), api('GET', '/api/teams')])
-      .then(([agents, teams]) => [...(agents || []).map(a => ({ ...a, kind: 'agent' })), ...(teams || []).map(t => ({ ...t, kind: 'team', role: t.name || 'team' }))])
+      .then(([agents, teams]) => [...(agents || []).map(a => ({ ...a, kind: 'agent' })), ...(teams || []).map(t => ({ ...t, kind: 'team', role: t.name || 'team' })),
+        { handle: '@jean', name: 'Jean', role: 'you', kind: 'user' }])
       .catch(err => { mentionablesP = null; throw err; });
   }
   return mentionablesP;
@@ -623,7 +624,7 @@ function composer({ placeholder, send, editLast }) {
       editLast();
     }
   });
-  return { el: h('div', { class: 'chat-composer' }, mention.el, input, h('div', { class: 'muted small chat-composer-hint' }, 'Enter sends, ⇧Enter a new line, ↑ edits your last message, @ mentions an agent, /invite @agent and /kick @agent')), input, mention };
+  return { el: h('div', { class: 'chat-composer' }, mention.el, input, h('div', { class: 'muted small chat-composer-hint' }, 'Enter sends, ⇧Enter a new line, ↑ edits your last message, @ mentions an agent or you (@jean), /invite @agent and /kick @agent')), input, mention };
 }
 
 // Keeps a list scrolled to its end when it was there before a redraw.
@@ -811,7 +812,7 @@ async function threadPanel(taskId) {
         h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
       h('div', { class: 'chat-thread-name' }, `#${t.id} ${t.title}`),
       h('div', { class: 'chat-thread-meta' }, statusBadge(t.status), kindBadge(t.kind)),
-      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', members.map(m => m.handle).join(', ')) : null,
+      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', ['@jean', ...members.map(m => m.handle)].join(', ')) : null,
       limitsEl(t.id, limits, () => reload(true))].filter(Boolean));
   };
   const reload = async force => {
@@ -974,7 +975,7 @@ async function slashCommand(taskId, body) {
   return true;
 }
 
-// A channel's members, in a popover under its header: you, @lead, the agents (with their team) and a
+// A channel's members, in a popover under its header: you (@jean), @lead, the agents (with their team) and a
 // box to invite one; count is the header's button.
 function memberList(taskId) {
   const el = h('div', { class: 'chat-members hidden' });
@@ -989,7 +990,7 @@ function memberList(taskId) {
       const m = /@?([\w-]*)$/.exec(v);
       return { start: v.length - m[0].length, query: m[1] };
     },
-    only: x => !(x.kind === 'agent' && x.id === 1) && !members.has(x.handle),
+    only: x => x.kind !== 'user' && !(x.kind === 'agent' && x.id === 1) && !members.has(x.handle),
     insert: (x, at) => spliceInput(input, at.start, x.handle + ' '),
   });
   const invite = async () => {
@@ -1007,7 +1008,7 @@ function memberList(taskId) {
   const draw = ms => {
     count.textContent = '👤 ' + (ms.length + 2);
     el.replaceChildren(h('strong', {}, 'Members'),
-      h('div', { class: 'chat-member' }, h('span', {}, 'You')),
+      h('div', { class: 'chat-member' }, h('span', {}, '@jean'), h('span', { class: 'muted small' }, 'you: agents write @jean to ask you')),
       h('div', { class: 'chat-member' }, h('a', { href: '#/agents/1' }, '@lead'), h('span', { class: 'muted small' }, 'the channel\'s router, in every channel')),
       ...ms.map(m => h('div', { class: 'chat-member' + (m.paused ? ' muted' : '') },
         h('a', { href: '#/agents/' + m.agent_id, title: m.role || null }, m.handle),

@@ -355,7 +355,7 @@ replies['GET /api/teams'] = [{ id: 7, handle: '@coding' }];
 await membersBtn.fire('click');
 eq(pop.classList.contains('hidden'), false, 'popover open');
 const rows = pop.querySelectorAll('.chat-member');
-eq(rows.map(r => r.text.replace('Remove', '').trim()), ['You', "@leadthe channel's router, in every channel", '@devwith @coding', '@qapaused'], 'member rows');
+eq(rows.map(r => r.text.replace('Remove', '').trim()), ['@jeanyou: agents write @jean to ask you', "@leadthe channel's router, in every channel", '@devwith @coding', '@qapaused'], 'member rows');
 // The invite box's picker: agents and teams not yet in the channel (nor @lead), filtered as you type.
 const inviteBox = find(pop, x => x.tag === 'input');
 const invitePick = find(pop, x => x.classList.contains('chat-mention'));
@@ -401,7 +401,7 @@ eq(agentMatches(roster, '').length, 4, 'empty query lists all');
 const ta = box, menu = find(p.el, x => x.classList.contains('chat-mention') && x.classList.contains('up'));
 ta.value = 'ask @'; ta.selectionStart = 5;
 await ta.fire('input');
-eq([menu.classList.contains('hidden'), picked(menu)], [false, ['@lead', '@dev', '@coding']], 'composer dropdown');
+eq([menu.classList.contains('hidden'), picked(menu)], [false, ['@lead', '@dev', '@coding', '@jean']], 'composer dropdown');
 await ta.fire('keydown', { key: 'ArrowDown' });
 eq(menu.querySelectorAll('.selected').map(x => x.children[0].text), ['@dev'], 'arrow moves');
 calls.length = 0;

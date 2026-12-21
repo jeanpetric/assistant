@@ -204,8 +204,8 @@ func (a *App) hold(ctx context.Context, thread store.Task, p *store.MemberPair, 
 	if err != nil {
 		log.Printf("thread %d: %v", thread.ID, err)
 	}
-	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: thread.ID, Author: SystemAuthor, Question: true,
-		Body: fmt.Sprintf("Held (decision #%d): %s. Agents' messages wake nobody here until you let it go (Let go on the thread, or set_limits held false); your own messages still reach them.", d.ID, why)}); err != nil {
+	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: thread.ID, Author: SystemAuthor,
+		Body: fmt.Sprintf(JeanHandle+" Held (decision #%d): %s. Agents' messages wake nobody here until you let it go (Let go on the thread, or set_limits held false); your own messages still reach them.", d.ID, why)}); err != nil {
 		log.Printf("thread %d: %v", thread.ID, err)
 	}
 }

@@ -37,8 +37,8 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   its `@lead` (see [The router](#the-router-lead)).
 - **Thread panel** (right): the root message and replies, the task's status and kind, *Follow*,
   *Mute*, *Move…*, *Open task ↗* and *Terminal* (its latest session's tmux). A reply goes on the
-  task's thread; with an open question it answers it, and the session that asked continues;
-  otherwise it goes to the thread's session.
+  task's thread and goes to the thread's session. Channels have no questions (see
+  [Asking Jean](#asking-jean)).
 - **#inbox:** each task in no channel, as a thread, by last activity. It has no composer;
   `⌥⇧M` on an open one moves it to a channel, a new channel, or back.
 - **All unreads:** the new messages of every channel, each with *Mark read*.
@@ -103,12 +103,24 @@ message becomes its root, *anchored*, and the reply its first message, in one tr
 is a thread like any: summary under the message, Threads, Follow, Move…, work. Messages in a
 thread and #inbox rows have no *Reply in thread* (threads don't nest).
 
-Who gets your reply: a root with an open question is answered by it (the session that asked
-continues); a thread with a session of its own gets it as any thread does; otherwise the
+Who gets your reply: a root a session wrote that names `@jean` sends it to that session (every
+reply, as `The user answered your question …`); a thread with a session of its own gets it as any thread does; otherwise the
 channel's `@lead` (started if it has none) gets `[#name] Jean in thread #N (reply to task_message
 M) — task_message K: …` with the replied message, and passes it to the agent it concerns, answers
-in the thread, starts work on the thread, or, when no agent can answer, asks you there with a
-question (so you are notified). Nothing of a reply thread goes to company Slack.
+in the thread, starts work on the thread, or, when no agent can answer, asks you there by
+writing `@jean` (so you are notified). Nothing of a reply thread goes to company Slack.
+
+## Asking Jean
+
+Channels have no questions (task #566): nothing there turns a thread *needs you* or waits on an
+answer. An agent that needs you writes `@jean` in its message, which notifies you; every session
+on a channel or its thread is told so (`ChannelsNote`), and a `question: true` posted there is
+stored as a plain message with `@jean` put in front. The app's own "Held" line names `@jean` too.
+Your reply goes where any of yours goes: in the channel to `@lead`, in a thread to its session or
+members, and in a reply thread to the session whose `@jean` message you replied to. You are
+listed as `@jean` among the members of every channel and thread. Questions stay as they were on
+tasks outside Channels. Upgrading closed the open questions of channels and their threads and let
+their sessions stop waiting; the messages stay.
 
 Agents answer in threads too, so the channel keeps one message per idea: a session's
 `post_task_message` on a channel (one with no Slack connection it goes to) answers your latest
@@ -179,7 +191,7 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
 - **Reply threads** (see [Reply in thread](#reply-in-thread)): while one has no session of its
   own, your replies in it come to `@lead` with the message replied to; it answers, passes them
   on (`send_message` to the session concerned, or a member's `@handle`), starts work on the thread
-  (`start_workflow` / `start_session` with `report_to` itself), or asks you with `question: true`
+  (`start_workflow` / `start_session` with `report_to` itself), or asks you by writing `@jean`
   when no agent can answer.
 - **Company Slack:** a channel task connected to a Slack channel has one `@lead`: the
   connection's session (connecting takes the existing `@lead`, or starts one). It gets the Slack

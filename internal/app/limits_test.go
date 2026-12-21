@@ -185,8 +185,9 @@ func TestSoftLimitsAndBackstop(t *testing.T) {
 		t.Fatalf("decisions = %+v", ds)
 	}
 	msgs, _ = a.Store.TaskMessages(ctx, f.th.ID)
-	if q := msgs[len(msgs)-1]; !q.Question || !strings.HasPrefix(q.Body, fmt.Sprintf("Held (decision #%d)", ds[0].ID)) {
-		t.Fatalf("hold question = %+v", q)
+	// Jean is told by name, not asked a question (task #566).
+	if q := msgs[len(msgs)-1]; q.Question || !strings.HasPrefix(q.Body, fmt.Sprintf("@jean Held (decision #%d)", ds[0].ID)) {
+		t.Fatalf("hold message = %+v", q)
 	}
 	stuck := f.post(t, f.revS, "@dev finding 7")
 	if f.woke(t, f.dev.ID, stuck.ID) != nil {

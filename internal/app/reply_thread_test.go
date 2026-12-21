@@ -61,7 +61,7 @@ func TestReplyThreadGoesToLead(t *testing.T) {
 	if got := lastPrompt(t, r, a, lead); got != want {
 		t.Fatalf("lead got %q, want %q", got, want)
 	}
-	for _, s := range []string{"post_task_message with task_id", "send_message", "start_workflow", "question: true"} {
+	for _, s := range []string{"post_task_message with task_id", "send_message", "start_workflow", "@jean"} {
 		if !strings.Contains(want, s) {
 			t.Fatalf("ReplyMessage lacks %q", s)
 		}
@@ -118,8 +118,9 @@ func TestReplyThreadStartsLead(t *testing.T) {
 	}
 }
 
-// A reply to a message asking the user something answers it: the session
-// that asked continues with the answer; @lead hears nothing.
+// In a channel a session's question becomes a message to @jean, which
+// leaves no one waiting (task #566); a reply in thread to it goes to the
+// session that wrote it, every time; @lead hears nothing.
 func TestReplyThreadAnswersRootQuestion(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
@@ -131,29 +132,28 @@ func TestReplyThreadAnswersRootQuestion(t *testing.T) {
 	}
 	a.Wait()
 	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Roll back or fix forward?", Question: true}, PostOpts{TopLevel: true})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || q.Question || q.Body != "@jean Roll back or fix forward?" {
+		t.Fatalf("question = %+v, %v", q, err)
+	}
+	if s, _ := a.Store.Session(ctx, asker.ID); s.NeedsInput != "" {
+		t.Fatalf("asker needs input: %q", s.NeedsInput)
+	}
+	if ps := prompts(r, a, asker.ID); len(ps) == 0 || !strings.Contains(ps[len(ps)-1].SystemPrompt, ChannelsNote) {
+		t.Fatal("the asker's system prompt lacks the channels note")
 	}
 	n := len(prompts(r, a, lead))
 	x := replyInThread(t, a, q.ID, "fix forward")
-	if x.Message.AnsweredID == nil || *x.Message.AnsweredID != q.ID || x.Message.Routed != nil || x.Message.TaskID != x.TaskID {
+	if x.Message.AnsweredID != nil || x.Message.Routed == nil || x.Message.Routed.SessionID != asker.ID || x.Message.Routed.Error != "" {
 		t.Fatalf("reply = %+v", x.Message)
 	}
-	if got, _ := a.Store.TaskMessage(ctx, q.ID); got.AnsweredAt == nil || !got.Anchored {
-		t.Fatalf("question = %+v", got)
-	}
-	if got := lastPrompt(t, r, a, asker.ID); got != fmt.Sprintf(AnswerPrompt, "Roll back or fix forward?", "fix forward") {
+	if got := lastPrompt(t, r, a, asker.ID); got != fmt.Sprintf(AnswerPrompt, "@jean Roll back or fix forward?", "fix forward") {
 		t.Fatalf("asker got %q", got)
 	}
+	if y := say(t, a, x.TaskID, "and tell me when done"); y.Routed == nil || y.Routed.SessionID != asker.ID {
+		t.Fatalf("the next reply routed %+v", y.Routed)
+	}
 	if len(prompts(r, a, lead)) != n {
-		t.Fatal("the lead got the answer")
-	}
-	if s, _ := a.Store.Session(ctx, asker.ID); s.NeedsInput != "" {
-		t.Fatalf("asker still needs input: %q", s.NeedsInput)
-	}
-	// Answered: the next reply goes to @lead.
-	if y := say(t, a, x.TaskID, "and tell me when done"); y.Routed == nil || y.Routed.SessionID != lead {
-		t.Fatalf("after the answer routed %+v", y.Routed)
+		t.Fatal("the lead got the reply")
 	}
 }
 

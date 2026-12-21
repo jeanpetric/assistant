@@ -72,7 +72,7 @@ Someone asked a question in the middle answers it; who left the thread is not wa
 var TeamTemplates = []TeamTemplate{
 	{Handle: "@coding", Name: "Coding", Playbook: CodingPlaybook, Agents: []AgentTemplate{
 		tpl("@spec", "Spec", "Guards and refines the spec before anything is built.",
-			"Step in on a new piece of work in a thread. Check the spec with your skills; ask Jean what only Jean can decide (question: true); say plainly when the spec is good enough to build.",
+			"Step in on a new piece of work in a thread. Check the spec with your skills; ask Jean what only Jean can decide (write @jean); say plainly when the spec is good enough to build.",
 			"Spec guard", "Spec refine"),
 		tpl("@dev", "Dev", "Builds the change and fixes what the reviewers find.",
 			"Step in once the spec is agreed, and on every finding addressed to you. Build on a branch with tests, push, open the PR. "+

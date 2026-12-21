@@ -449,7 +449,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name:        "list_members",
-			Description: "The agents that are members of a channel or a thread, with the team each came with; @lead is in every channel and not listed.",
+			Description: "The agents that are members of a channel or a thread, with the team each came with; @lead is in every channel and not listed, nor is the user, @jean, who is in every channel and thread (write @jean to ask him).",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pChannelTask}),
 			call:        byID("GET", "/api/tasks/%d/members", "task_id", false),
 		},
@@ -790,6 +790,7 @@ func (s *Server) mcpTools() []mcpTool {
 				"Pass your own session_id (your system prompt names it). With question: true it asks the user for a decision: they get a notification, " +
 				"your session shows it needs them, and their answer arrives as your next message, so end your turn after asking. " +
 				"On a channel your message answers the user's latest message there and goes into that message's thread (made if it has none; the result's task_id is the thread), unless top_level. " +
+				"Not in Channels (a channel or its thread): there write @jean in the message instead, which notifies him; a question there is posted as such a message. " +
 				"On a task connected to Slack the message is posted there too: a Slack connection's session's to its connection (a thread's in its thread; a channel's by default in the thread of the latest Slack message you were given, " +
 				"else at the top of the channel), anyone else's only if the task has a single connection; reply_to (a Slack message's task_message id) or top_level choose otherwise. The result's slack says where it went, or its error.",
 			InputSchema: schema([]string{"task_id", "session_id", "body"}, map[string]any{

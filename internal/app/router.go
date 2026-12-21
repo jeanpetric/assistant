@@ -62,7 +62,7 @@ const ReplyMessage = "[#%[1]s] Jean in thread #%[2]d (reply to task_message %[3]
 	"answer it yourself in the thread (post_task_message with task_id %[2]d, session_id %[8]d); " +
 	"pass it to the agent it concerns: send_message to its session (the one that wrote the message, or one working on what it is about), or name a member with its @handle in the thread; " +
 	"or start work on the thread (start_workflow on task %[2]d, or start_session on it with report_to %[8]d). " +
-	"If no agent can answer it, ask Jean: post_task_message with task_id %[2]d, session_id %[8]d and question: true, so he is notified; his answer comes back to you."
+	"If no agent can answer it, ask Jean: post_task_message with task_id %[2]d, session_id %[8]d, writing @jean in it, so he is notified; his answer comes back to you."
 
 // LeadStart opens the first prompt of a channel's first @lead session.
 const LeadStart = "You are the new @lead of the channel #%s. Its first message for you follows."
@@ -234,6 +234,17 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 			return &Routed{SessionID: *root.SessionID, Error: err.Error()}
 		}
 		return &Routed{SessionID: *root.SessionID, Queued: queued, answered: root.ID}
+	}
+	// A reply to a session's message that asks Jean by name (in Channels
+	// they ask so, task #566) goes to that session.
+	if anchored && root.SessionID != nil && store.MentionsJean(root.Body) {
+		queued, err := a.SendMessage(ctx, *root.SessionID, fmt.Sprintf(AnswerPrompt, root.Body, m.Body))
+		if err == nil {
+			return &Routed{SessionID: *root.SessionID, Queued: queued}
+		}
+		if !errors.Is(err, ErrNoResume) {
+			return &Routed{SessionID: *root.SessionID, Error: err.Error()}
+		}
 	}
 	target, err := a.threadSession(ctx, task)
 	if err != nil {

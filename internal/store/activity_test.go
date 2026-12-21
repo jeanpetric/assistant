@@ -229,3 +229,57 @@ func TestOpenQuestionNeedsASession(t *testing.T) {
 		t.Fatalf("open question: %v", err)
 	}
 }
+
+// Upgrading closes the open questions of channels and their threads (task
+// #566) and lets their sessions stop waiting; every message stays, and a
+// question on a task outside Channels stays open.
+func TestChannelQuestionsMigrationKeepsData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := migrationWith(t, "UPDATE sessions SET needs_input = '' WHERE needs_input = 'asked a question on the task'")
+	for _, m := range migrations[:n] {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		fmt.Sprintf(`PRAGMA user_version = %d`, n),
+		`INSERT INTO tasks (id, title, kind, lane_id, position, project_id, created_at, updated_at) VALUES
+			(1, 'ops', 'channel', 1, 0, 1, 0, 0), (3, 'Loose', '', 1, 2, 1, 0, 0)`,
+		`INSERT INTO tasks (id, title, parent_id, lane_id, position, project_id, created_at, updated_at) VALUES (2, 'Fix it', 1, 1, 1, 1, 0, 0)`,
+		`INSERT INTO sessions (id, task_id, title, status, mode, needs_input, created_at, updated_at) VALUES
+			(7, 2, 'In thread', 'idle', 'plan', 'asked a question on the task', 0, 0),
+			(8, 3, 'Loose', 'idle', 'plan', 'asked a question on the task', 0, 0)`,
+		`INSERT INTO task_messages (id, task_id, session_id, author, body, question, answered_at, created_at) VALUES
+			(10, 2, 7, '', 'Which API?', 1, NULL, 100),
+			(11, 1, NULL, 'Channels', 'Held.', 1, NULL, 200),
+			(12, 3, 8, '', 'A or B?', 1, NULL, 300),
+			(13, 2, NULL, '', 'my reply', 0, NULL, 400)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	for id, answered := range map[int64]bool{10: true, 11: true, 12: false, 13: false} {
+		m, err := s.TaskMessage(ctx, id)
+		if err != nil || (m.AnsweredAt != nil) != answered {
+			t.Fatalf("message %d = %+v, %v", id, m, err)
+		}
+	}
+	for id, waits := range map[int64]bool{7: false, 8: true} {
+		if sess, err := s.Session(ctx, id); err != nil || (sess.NeedsInput != "") != waits {
+			t.Fatalf("session %d = %+v, %v", id, sess, err)
+		}
+	}
+}
