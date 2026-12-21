@@ -1125,6 +1125,13 @@ UPDATE task_messages SET answered_at = created_at
 	// The emoji the user puts on a message, a JSON array; ✅ retires the
 	// message's task. Every message so far has none.
 	`ALTER TABLE task_messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '[]';`,
+	// Workspaces, as in Slack: a project belongs to one, by name, and
+	// Channels shows one workspace's channels at a time. Every project goes
+	// to Work but the private ones (task #579).
+	`
+ALTER TABLE projects ADD COLUMN workspace TEXT NOT NULL DEFAULT 'Work';
+UPDATE projects SET workspace = 'Private' WHERE name IN ('Private', 'Fina');
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

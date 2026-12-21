@@ -22,7 +22,7 @@ func decodeOptional(r *http.Request, v any) error {
 }
 
 // listChannels lists the open channels (?all=1: the done and archived ones
-// too) with their new messages, and #inbox's.
+// too) with their new messages and workspaces, #inbox's, and the projects.
 func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	chans, inbox, err := s.app.Store.Channels(ctx, r.URL.Query().Get("all") == "1")
@@ -50,7 +50,22 @@ func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, 200, map[string]any{"channels": out, "inbox": inbox})
+	// The projects, in order, give the workspaces and where a new channel goes.
+	projects, err := s.app.Store.Projects(ctx)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	type project struct {
+		ID        int64  `json:"id"`
+		Name      string `json:"name"`
+		Workspace string `json:"workspace"`
+	}
+	ps := make([]project, len(projects))
+	for i, p := range projects {
+		ps[i] = project{p.ID, p.Name, p.Workspace}
+	}
+	writeJSON(w, 200, map[string]any{"channels": out, "inbox": inbox, "projects": ps})
 }
 
 // editTaskMessage changes a message's body: the user's own (no

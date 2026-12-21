@@ -2034,14 +2034,16 @@ async function renderSettings() {
 
   const projects = h('div', { class: 'panel' }, h('h2', {}, 'Projects'),
     h('p', { class: 'muted small' }, 'Each project has its own tasks; pick one at the top. Workflows and auto-archive apply to all of them. ' +
-      "Agents on a project's tasks run in its directory unless the task or session picks another."),
+      "Agents on a project's tasks run in its directory unless the task or session picks another. " +
+      'Its workspace (Work, Private, …) decides where its channels show in Channels.'),
     b.projects.map((p, i) => {
       const name = h('input', { value: p.name });
       const color = h('input', { type: 'color', value: p.color || '#888888', style: 'width:42px;padding:2px' });
       const workdir = localWorkdirSelect(p, `App default (${state.meta.workdir})`, { title: 'Default working directory for agents' });
+      const workspace = h('input', { value: p.workspace || 'Work', list: 'project-workspaces', style: 'width:110px', title: 'Workspace: Channels shows one workspace\'s channels at a time' });
       const saveProject = async () => {
         try {
-          await api('PATCH', `/api/projects/${p.id}`, { name: name.value, color: color.value, workdir: workdir.value });
+          await api('PATCH', `/api/projects/${p.id}`, { name: name.value, color: color.value, workdir: workdir.value, workspace: workspace.value });
         } catch {
           rerender(); // back to what is saved
           return;
@@ -2051,6 +2053,7 @@ async function renderSettings() {
       name.addEventListener('change', saveProject);
       color.addEventListener('change', saveProject);
       workdir.addEventListener('change', saveProject);
+      workspace.addEventListener('change', saveProject);
       const move = async d => {
         const ids = b.projects.map(x => x.id);
         [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
@@ -2058,7 +2061,7 @@ async function renderSettings() {
         rerender();
       };
       return h('div', { style: 'margin-bottom:10px' },
-        h('div', { class: 'row' }, color, h('div', { class: 'grow' }, name), h('div', { class: 'grow' }, workdir),
+        h('div', { class: 'row' }, color, h('div', { class: 'grow' }, name), workspace, h('div', { class: 'grow' }, workdir),
           h('button', { class: 'ghost', disabled: i === 0, onclick: () => move(-1) }, '↑'),
           h('button', { class: 'ghost', disabled: i === b.projects.length - 1, onclick: () => move(1) }, '↓'),
           h('button', {
@@ -2066,6 +2069,7 @@ async function renderSettings() {
             onclick: async () => { await api('DELETE', `/api/projects/${p.id}`); rerender(); },
           }, 'Delete')));
     }),
+    h('datalist', { id: 'project-workspaces' }, [...new Set(b.projects.map(p => p.workspace || 'Work'))].map(w => h('option', { value: w }))),
     h('input', {
       placeholder: '+ New project (Enter)', onkeydown: async e => {
         if (e.key === 'Enter' && e.target.value.trim()) { await api('POST', '/api/projects', { name: e.target.value }); rerender(); }

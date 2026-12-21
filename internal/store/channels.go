@@ -641,6 +641,7 @@ type Channel struct {
 	Name           string    `json:"name"`
 	Topic          string    `json:"topic"`
 	ProjectID      int64     `json:"project_id"`
+	Workspace      string    `json:"workspace"` // its project's
 	Status         string    `json:"status"`
 	Archived       bool      `json:"archived"`
 	Notify         string    `json:"notify"`
@@ -652,7 +653,7 @@ type Channel struct {
 // ones too), and #inbox's counts: those of its tasks, each a thread.
 func (s *Store) Channels(ctx context.Context, all bool) ([]Channel, Counts, error) {
 	var inbox Counts
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.description, t.project_id, t.status, t.archived_at IS NOT NULL,
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.description, t.project_id, (SELECT p.workspace FROM projects p WHERE p.id = t.project_id), t.status, t.archived_at IS NOT NULL,
 		MAX(t.created_at, COALESCE((SELECT MAX(m.created_at) FROM task_messages m WHERE m.task_id = t.id
 			OR m.task_id IN (SELECT id FROM tasks c WHERE c.parent_id = t.id)), 0))
 		FROM tasks t WHERE t.kind = 'channel' AND (? OR t.status != 'done' AND t.archived_at IS NULL) ORDER BY t.title, t.id`, all)
@@ -663,7 +664,7 @@ func (s *Store) Channels(ctx context.Context, all bool) ([]Channel, Counts, erro
 	for rows.Next() {
 		var c Channel
 		var last int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.Topic, &c.ProjectID, &c.Status, &c.Archived, &last); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.Topic, &c.ProjectID, &c.Workspace, &c.Status, &c.Archived, &last); err != nil {
 			rows.Close()
 			return nil, inbox, err
 		}
@@ -910,7 +911,8 @@ type FollowedThread struct {
 	Kind         string     `json:"kind"`
 	Status       string     `json:"status"`
 	ParentID     *int64     `json:"parent_id"`
-	Channel      string     `json:"channel"` // its channel's name; "inbox" without one
+	Channel      string     `json:"channel"`   // its channel's name; "inbox" without one
+	Workspace    string     `json:"workspace"` // its project's
 	OpenQuestion bool       `json:"open_question"`
 	LastReplyAt  *time.Time `json:"last_reply_at"`
 	Counts
@@ -924,6 +926,7 @@ type FollowedThread struct {
 // channel threads' hard counts.
 func (s *Store) FollowedThreads(ctx context.Context) ([]FollowedThread, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.kind, `+effectiveStatus+`, t.parent_id, COALESCE(c.title, 'inbox'),
+		(SELECT p.workspace FROM projects p WHERE p.id = t.project_id),
 		COALESCE((SELECT notify FROM channel_reads cr WHERE cr.task_id = c.id), 'default'),
 		EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id AND m.question AND m.answered_at IS NULL),
 		(SELECT MAX(m.created_at) FROM task_messages m WHERE m.task_id = t.id), COALESCE(r.followed, 0)
@@ -942,7 +945,7 @@ func (s *Store) FollowedThreads(ctx context.Context) ([]FollowedThread, error) {
 	for rows.Next() {
 		var r row
 		var parent, last sql.NullInt64
-		if err := rows.Scan(&r.x.TaskID, &r.x.Title, &r.x.Kind, &r.x.Status, &parent, &r.x.Channel, &r.notify, &r.x.OpenQuestion, &last, &r.followed); err != nil {
+		if err := rows.Scan(&r.x.TaskID, &r.x.Title, &r.x.Kind, &r.x.Status, &parent, &r.x.Channel, &r.x.Workspace, &r.notify, &r.x.OpenQuestion, &last, &r.followed); err != nil {
 			rows.Close()
 			return nil, err
 		}

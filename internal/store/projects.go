@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Project is a board of its own: it shows only its tasks, on the shared lanes.
@@ -13,7 +14,10 @@ type Project struct {
 	Name     string `json:"name"`
 	Color    string `json:"color"`
 	Position int    `json:"position"`
-	Workdir  string `json:"workdir"` // agents on its tasks run here unless the task or session says otherwise
+	// The workspace it belongs to (Channels shows one at a time); a name,
+	// DefaultWorkspace if left empty.
+	Workspace string `json:"workspace"`
+	Workdir   string `json:"workdir"` // agents on its tasks run here unless the task or session says otherwise
 	// The workdir it was created with, shared by every computer; Workdir is
 	// this computer's own if it has one (see local_paths.go).
 	WorkdirDefault string `json:"workdir_default"`
@@ -22,7 +26,18 @@ type Project struct {
 	HiddenLanes []int64 `json:"-"` // from before statuses; kept, unused
 }
 
-var projectCols = `id, name, color, position, ` + localWorkdir("project", "projects") + `,
+// DefaultWorkspace is the workspace of a project that names none.
+const DefaultWorkspace = "Work"
+
+// WorkspaceName is ws trimmed, DefaultWorkspace if empty.
+func WorkspaceName(ws string) string {
+	if ws = strings.TrimSpace(ws); ws == "" {
+		return DefaultWorkspace
+	}
+	return ws
+}
+
+var projectCols = `id, name, color, position, workspace, ` + localWorkdir("project", "projects") + `,
 	(SELECT COUNT(*) FROM tasks WHERE tasks.project_id = projects.id AND tasks.watched AND tasks.archived_at IS NULL)`
 
 var (
@@ -40,7 +55,7 @@ func (s *Store) Projects(ctx context.Context) ([]Project, error) {
 	out := []Project{}
 	for rows.Next() {
 		var p Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.Color, &p.Position, &p.Workdir, &p.WorkdirDefault, &p.Watched); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Color, &p.Position, &p.Workspace, &p.Workdir, &p.WorkdirDefault, &p.Watched); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -63,7 +78,7 @@ func (s *Store) Projects(ctx context.Context) ([]Project, error) {
 func (s *Store) Project(ctx context.Context, id int64) (Project, error) {
 	var p Project
 	err := s.db.QueryRowContext(ctx, `SELECT `+projectCols+` FROM projects WHERE id = ?`, id).
-		Scan(&p.ID, &p.Name, &p.Color, &p.Position, &p.Workdir, &p.WorkdirDefault, &p.Watched)
+		Scan(&p.ID, &p.Name, &p.Color, &p.Position, &p.Workspace, &p.Workdir, &p.WorkdirDefault, &p.Watched)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -102,8 +117,8 @@ func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		id, err = s.insertTx(ctx, tx, "projects",
-			`INSERT INTO projects (id, name, color, workdir, position) VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM projects))`,
-			p.Name, p.Color, p.Workdir)
+			`INSERT INTO projects (id, name, color, workspace, workdir, position) VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM projects))`,
+			p.Name, p.Color, WorkspaceName(p.Workspace), p.Workdir)
 		if err != nil {
 			return err
 		}
@@ -115,12 +130,12 @@ func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
 	return s.Project(ctx, id)
 }
 
-// UpdateProject saves name, colour, workdir (this computer's, see
+// UpdateProject saves name, colour, workspace, workdir (this computer's, see
 // setLocalWorkdir) and hidden lanes; the position stays. Every hidden lane
 // must exist and at least one lane stay shown.
 func (s *Store) UpdateProject(ctx context.Context, p Project) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if err := affected(tx.ExecContext(ctx, `UPDATE projects SET name = ?, color = ? WHERE id = ?`, p.Name, p.Color, p.ID)); err != nil {
+		if err := affected(tx.ExecContext(ctx, `UPDATE projects SET name = ?, color = ?, workspace = ? WHERE id = ?`, p.Name, p.Color, WorkspaceName(p.Workspace), p.ID)); err != nil {
 			return err
 		}
 		if err := setLocalWorkdir(ctx, tx, "project", "projects", p.ID, p.Workdir); err != nil {

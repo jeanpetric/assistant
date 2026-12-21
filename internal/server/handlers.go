@@ -203,6 +203,8 @@ type projectInput struct {
 	Name    string  `json:"name"`
 	Color   string  `json:"color"`
 	Workdir *string `json:"workdir"` // nil keeps the saved one
+	// The workspace it belongs to; nil keeps the saved one (Work for a new one).
+	Workspace *string `json:"workspace"`
 }
 
 func (in *projectInput) validate() error {
@@ -229,6 +231,9 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := store.Project{Name: in.Name, Color: in.Color}
+	if in.Workspace != nil {
+		p.Workspace = *in.Workspace
+	}
 	if in.Workdir != nil {
 		p.Workdir = *in.Workdir
 	}
@@ -261,6 +266,9 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Name, p.Color = in.Name, in.Color
+	if in.Workspace != nil {
+		p.Workspace = *in.Workspace
+	}
 	if in.Workdir != nil {
 		p.Workdir = *in.Workdir
 	}

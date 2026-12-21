@@ -341,6 +341,22 @@ As in Slack: once a channel's work is done, archive it to cut the noise. *Archiv
 
 Auto-archive of done tasks archives a done channel alone, not its threads.
 
+## Workspaces
+
+As in Slack, e.g. one for work and one for private projects. A workspace is a name on a project
+(Settings → Projects, MCP `create_project`/`update_project` `workspace`; `Work` unless set), and a
+channel is in its project's workspace. With more than one workspace the sidebar starts with a rail
+of them, each tile marked bold (and with its notifying count) when its channels or threads have
+something new; a click switches, remembered on this browser.
+
+- The sidebar, `⌥↑`/`⌥↓`, *All unreads*, *Threads* and *Move to channel* show the workspace on view;
+  `⌘K` lists the other workspaces' channels too, with the workspace's name, and opening one (or a
+  link to it) switches to its workspace. `#inbox` (the board's tasks) is in every workspace.
+- A new channel goes to the workspace's first project.
+- The app's badge and notifications count every workspace. Agents are shared: you invite them per
+  channel, as before.
+- Upgrading put the projects *Private* and *Fina* in `Private`, every other in `Work`.
+
 ## What is what
 
 - **Channel**: a task of kind `channel`. Its title is its name, its description its topic.

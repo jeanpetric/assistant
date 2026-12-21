@@ -114,6 +114,7 @@ var (
 	pWorkdir   = prop("string", "Absolute working directory for agent sessions on this computer")
 	pReportTo  = prop("integer", "Session id told how each of this session's turns ends: its final reply, its error, the question it asked on its task's thread, "+
 		"or that it was cancelled, as that session's next message (queued while it works). Use it to hear back from sessions you start")
+	pWorkspace      = prop("string", "The workspace the project belongs to, by name (e.g. Work, Private): Channels shows one workspace's channels at a time; left out keeps it (Work for a new project)")
 	pProjectWorkdir = prop("string", "Default working directory on this computer for agent sessions on the project's tasks; empty means the app default")
 	pSkillBody      = prop("string", "Instructions for the agent (Markdown), e.g. how a summary should look and where to write it. "+
 		"A prompt template: {{.Task.Title}}, {{.Task.ID}}, {{.Fields.pull_request}}, {{.Context}}")
@@ -538,14 +539,14 @@ func (s *Server) mcpTools() []mcpTool {
 			Name:        "create_project",
 			Description: "Add a project: a separate list of tasks.",
 			InputSchema: schema([]string{"name"}, map[string]any{"name": prop("string", "Project name"), "color": prop("string", "CSS colour, e.g. #3b82f6"),
-				"workdir": pProjectWorkdir}),
+				"workdir": pProjectWorkdir, "workspace": pWorkspace}),
 			call: fixed("POST", "/api/projects", true),
 		},
 		{
 			Name:        "update_project",
-			Description: "Rename or recolour a project, or change its default workdir (left out keeps it).",
+			Description: "Rename or recolour a project, or change its default workdir or its workspace (left out keeps them).",
 			InputSchema: schema([]string{"project_id", "name"}, map[string]any{"project_id": pProjectID, "name": prop("string", "Project name"), "color": prop("string", "CSS colour"),
-				"workdir": pProjectWorkdir}),
+				"workdir": pProjectWorkdir, "workspace": pWorkspace}),
 			call: byID("PATCH", "/api/projects/%d", "project_id", true),
 		},
 		{

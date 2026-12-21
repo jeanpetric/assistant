@@ -574,6 +574,13 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-sidebar { background: #3f0e40; color: #e8dfe8; display: flex; flex-direction: column; overflow-y: auto; padding: 10px 8px; gap: 8px; }
 .chat-sidebar a { color: inherit; }
 .chat-sidebar button.ghost { color: inherit; border-color: rgba(255, 255, 255, .25); }
+.chat-workspaces { display: flex; gap: 4px; padding: 0 2px 8px; border-bottom: 1px solid rgba(255, 255, 255, .12); flex-wrap: wrap; }
+.chat-ws { display: flex; align-items: center; gap: 6px; background: none; border: 0; color: inherit; padding: 3px 8px 3px 3px; border-radius: 8px; opacity: .7; cursor: pointer; }
+.chat-ws:hover { opacity: 1; background: rgba(255, 255, 255, .08); }
+.chat-ws.active { opacity: 1; background: rgba(255, 255, 255, .16); }
+.chat-ws.unread { opacity: 1; font-weight: 700; }
+.chat-ws-tile { width: 24px; height: 24px; border-radius: 6px; background: rgba(255, 255, 255, .2); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+.chat-ws.active .chat-ws-tile { background: #fff; color: #3f0e40; }
 .chat-side-head { display: flex; align-items: center; gap: 6px; padding: 0 6px; }
 .chat-side-head strong { flex: 1; font-size: 16px; color: #fff; }
 .chat-jump { background: rgba(255, 255, 255, .12); border: 0; color: #e8dfe8; text-align: left; display: flex; justify-content: space-between; }

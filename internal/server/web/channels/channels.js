@@ -13,7 +13,8 @@
 // #/agents/new a new one, #/agents/team/<id> or #/agents/team/new a team.
 
 const chat = {
-  data: { channels: [], inbox: { unread: 0, hard: 0 }, threads: [] },
+  // workspace: the one the sidebar shows (remembered); projects give every workspace.
+  data: { channels: [], inbox: { unread: 0, hard: 0 }, threads: [], projects: [], workspace: '' },
   cur: { view: 'channel', id: 'inbox', thread: 0 },
   pageKey: '', // the main page drawn: view and id
   page: null, // its controller: { el, reload, markRead, focus, editLast }
@@ -116,13 +117,41 @@ function agentMatches(xs, q, limit = 8) {
   }).filter(([r]) => r >= 0).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, limit).map(([, , x]) => x);
 }
 
-// The ⌘K switcher's items: the sidebar's entries and the done channels, then the recent threads
-// (tasks that are not channels nor archived, the latest first).
+// The workspaces, in the order of their projects, each with the new messages of its channels and
+// threads: Slack's rail of workspaces.
+function workspacesOf(d) {
+  const out = [];
+  for (const p of d.projects || []) if (!out.some(w => w.name === p.workspace)) out.push({ name: p.workspace, unread: 0, hard: 0 });
+  for (const x of [...d.channels, ...d.threads]) {
+    const w = out.find(w => w.name === x.workspace);
+    if (w) { w.unread += x.unread; w.hard += x.hard; }
+  }
+  return out;
+}
+
+// The workspace to show: the one asked for if it still exists, else the first.
+function pickWorkspace(d, want) {
+  const ws = workspacesOf(d);
+  return ws.some(w => w.name === want) ? want : ws[0]?.name || '';
+}
+
+// d narrowed to its workspace: the channels and threads of its projects. #inbox is every
+// workspace's (the board's tasks).
+function scoped(d) {
+  if (!d.workspace) return d;
+  return { ...d, channels: d.channels.filter(c => c.workspace === d.workspace), threads: d.threads.filter(t => t.workspace === d.workspace) };
+}
+
+// The ⌘K switcher's items: the sidebar's entries, the other workspaces' channels and the done
+// channels, then the recent threads (tasks that are not channels nor archived, the latest first).
 function switcherItems(d, allChannels, recent) {
-  const open = new Set(d.channels.map(c => c.id));
+  const shown = new Set(scoped(d).channels.map(c => c.id));
   const name = id => allChannels.find(c => c.id === id)?.name;
   return {
-    places: [...sidebarEntries(d), ...allChannels.filter(c => !open.has(c.id)).map(c => ({ view: 'channel', id: c.id, name: c.name, channel: true, done: true, archived: c.archived, unread: 0, hard: 0 }))],
+    places: [...sidebarEntries(d), ...allChannels.filter(c => !shown.has(c.id)).map(c => ({
+      view: 'channel', id: c.id, name: c.name, channel: true, done: c.status === 'done' || c.archived, archived: c.archived,
+      workspace: d.workspace && c.workspace !== d.workspace ? c.workspace : '', unread: 0, hard: 0,
+    }))],
     threads: recent.filter(t => t.kind !== 'channel' && !t.archived_at).map(t => ({
       view: 'thread', id: t.id, parent_id: t.parent_id, name: t.title, status: t.status, where: '#' + (t.parent_id ? name(t.parent_id) || 'channel' : 'inbox'),
     })),
@@ -145,6 +174,7 @@ function threadHash(taskId, parentId) {
 
 // The sidebar's entries, top to bottom, which ⌥↑/⌥↓ step through.
 function sidebarEntries(d) {
+  d = scoped(d);
   return [
     { view: 'unreads', id: 0, name: 'All unreads', unread: d.channels.reduce((n, c) => n + c.unread, 0), hard: 0 },
     { view: 'threads', id: 0, name: 'Threads', unread: d.threads.reduce((n, t) => n + t.unread, 0), hard: d.threads.reduce((n, t) => n + t.hard, 0) },
@@ -290,9 +320,17 @@ function drawSidebar() {
   };
   const perm = 'Notification' in window && Notification.permission === 'default'
     ? h('button', { class: 'ghost small chat-perm', onclick: () => Notification.requestPermission().then(drawSidebar) }, 'Turn on notifications') : null;
+  const workspaces = workspacesOf(d);
+  const rail = workspaces.length > 1 ? h('div', { class: 'chat-workspaces' }, workspaces.map(w => h('button', {
+    class: 'chat-ws' + (w.name === d.workspace ? ' active' : '') + (w.unread && w.name !== d.workspace ? ' unread' : ''),
+    title: `${w.name} workspace` + (w.hard ? ` · ${w.hard} new` : w.unread ? ' · new messages' : ''),
+    onclick: () => switchWorkspace(w.name),
+  }, h('span', { class: 'chat-ws-tile' }, [...w.name][0]?.toUpperCase() || '?'), h('span', { class: 'chat-ws-name' }, w.name),
+  w.name !== d.workspace ? countBadge(w.hard) : null))) : null;
   el.replaceChildren(
+    ...(rail ? [rail] : []),
     h('div', { class: 'chat-side-head' },
-      h('strong', {}, 'Channels'),
+      h('strong', {}, workspaces.length > 1 ? d.workspace : 'Channels'),
       h('a', { href: '/', target: 'assistant-board', class: 'small', title: 'The board, in its own window' }, 'Board ↗'),
       h('button', { class: 'ghost small', title: 'New channel (⌥N)', onclick: () => newChannelDialog() }, '+'),
       h('button', { class: 'ghost small', title: 'Keyboard shortcuts (?)', onclick: shortcutsDialog }, '?')),
@@ -701,13 +739,13 @@ async function unreadsPage() {
   const list = h('div', { class: 'chat-list' });
   let shown = '';
   const reload = async () => {
-    const chans = chat.data.channels.filter(c => c.unread > 0);
+    const chans = scoped(chat.data).channels.filter(c => c.unread > 0);
     const pages = await Promise.all(chans.map(c => api('GET', `/api/channels/${c.id}/messages`)));
     const sections = chans.map((c, i) => ({ c, msgs: pages[i].messages.filter(m => m.id > pages[i].last_read_id && !isMine(m)) })).filter(s => s.msgs.length);
     const j = JSON.stringify(sections.map(s => s.msgs));
     if (j === shown) return;
     shown = j;
-    const threads = chat.data.threads.filter(t => t.unread);
+    const threads = scoped(chat.data).threads.filter(t => t.unread);
     list.replaceChildren(...(sections.length ? sections.map(s => h('section', { class: 'chat-unread-sec' },
       h('div', { class: 'chat-unread-head' }, h('a', { href: '#/c/' + s.c.id }, '# ' + s.c.name),
         h('button', { class: 'ghost small', onclick: async () => { await api('POST', `/api/tasks/${s.c.id}/read`); await refreshChat(); reload(); } }, 'Mark read')),
@@ -716,14 +754,14 @@ async function unreadsPage() {
     ...(threads.length ? [h('p', { class: 'small chat-empty' }, h('a', { href: '#/threads' }, `${threads.length} thread${threads.length === 1 ? '' : 's'} with new replies →`))] : []));
   };
   const markRead = async () => {
-    await Promise.all(chat.data.channels.filter(c => c.unread > 0).map(c => api('POST', `/api/tasks/${c.id}/read`)));
+    await Promise.all(scoped(chat.data).channels.filter(c => c.unread > 0).map(c => api('POST', `/api/tasks/${c.id}/read`)));
     await refreshChat();
     reload();
   };
   await reload();
   return {
     el: h('div', { class: 'chat-page' }, h('header', { class: 'chat-head' }, h('div', { class: 'chat-head-title' }, h('h2', {}, 'All unreads'),
-      h('span', { class: 'muted small chat-topic' }, 'New messages of every channel; Esc marks them all read.'))), list),
+      h('span', { class: 'muted small chat-topic' }, 'New messages of every channel of the workspace; Esc marks them all read.'))), list),
     reload, markRead,
   };
 }
@@ -732,7 +770,7 @@ async function threadsPage() {
   const list = h('div', { class: 'chat-list' });
   let shown = '';
   const reload = async force => {
-    const xs = chat.data.threads;
+    const xs = scoped(chat.data).threads;
     const j = JSON.stringify(xs);
     if (j === shown && !force) return;
     shown = j;
@@ -1174,7 +1212,9 @@ async function agentsPage(id) {
 async function refreshChat() {
   try {
     const [lists, threads] = await Promise.all([api('GET', '/api/channels'), api('GET', '/api/threads')]);
-    chat.data = { channels: lists.channels, inbox: lists.inbox, threads };
+    const d = { channels: lists.channels, inbox: lists.inbox, threads, projects: lists.projects || [] };
+    d.workspace = pickWorkspace(d, chat.data.workspace || recall('chat.workspace'));
+    chat.data = d;
   } catch (_) { return; /* server restarting */ }
   drawSidebar();
   drawBadge();
@@ -1195,6 +1235,8 @@ async function chatRoute() {
     return;
   }
   remember('chat.last', chatHashOf(r, 0));
+  const inOther = r.view === 'channel' && chat.data.channels.find(c => c.id === r.id && c.workspace !== chat.data.workspace);
+  if (inOther) setWorkspace(inOther.workspace); // a link or ⌘K into another workspace's channel opens that workspace
   const main = document.getElementById('chat-main');
   const key = r.view + ':' + r.id;
   const panelChanged = panelKey(r) !== panelKey(chat.cur);
@@ -1237,6 +1279,23 @@ async function chatRoute() {
 
 // ---------- actions (the shortcuts table calls these) ----------
 
+// Shows a workspace's channels in the sidebar (remembered).
+function setWorkspace(name) {
+  chat.data.workspace = name;
+  remember('chat.workspace', name);
+}
+
+// A click on the rail: the workspace's channels; a channel of another workspace in view gives way
+// to #inbox, a page of the workspace's unreads or threads redraws.
+function switchWorkspace(name) {
+  if (name === chat.data.workspace) return;
+  setWorkspace(name);
+  const cur = chat.cur;
+  if (cur.view === 'channel' && cur.id !== 'inbox' && !scoped(chat.data).channels.some(c => c.id === cur.id)) location.hash = '#/c/inbox';
+  else chat.page?.reload(true);
+  drawSidebar();
+}
+
 function stepChat(by, unreadOnly) {
   const e = stepEntry(sidebarEntries(chat.data), chat.cur, by, unreadOnly);
   if (e) location.hash = chatHashOf(e, 0);
@@ -1254,6 +1313,7 @@ async function chatSwitcher() {
     label: e => e.view === 'thread'
       ? [h('span', { class: 'muted' }, '↳ '), `#${e.id} ${e.name}`, h('span', { class: 'small task-search-note' }, ` · ${e.where} · ${statusText[e.status] || e.status}`)]
       : [e.channel ? '# ' + e.name : e.name, countBadge(e.hard), e.done ? h('span', { class: 'small task-search-note' }, e.archived ? ' · archived' : ' · done') : null,
+        e.workspace ? h('span', { class: 'small task-search-note' }, ' · ' + e.workspace) : null,
         e.unread && !e.hard ? h('span', { class: 'small task-search-note' }, ' · new') : null],
     help: 'Type to filter (bf finds budget-forecast), ↑/↓ to choose, Enter opens it, Esc closes. ⌘G searches messages.',
     filter: e => e.name, match: q => switcherMatches(items, q),
@@ -1358,7 +1418,9 @@ function newChannelDialog({ moveTask } = {}) {
       await api('POST', `/api/tasks/${moveTask}/channel`, { new_channel: { name: name.value, topic: topic.value } });
       id = (await api('GET', `/api/tasks/${moveTask}`)).task.parent_id;
     } else {
-      id = (await api('POST', '/api/channels', { name: name.value, topic: topic.value })).id;
+      // In the workspace on view: its first project's.
+      const project = (chat.data.projects || []).find(p => p.workspace === chat.data.workspace);
+      id = (await api('POST', '/api/channels', { name: name.value, topic: topic.value, ...(project ? { project_id: project.id } : {}) })).id;
       if (first.value.trim()) await api('POST', `/api/tasks/${id}/messages`, { body: first.value.trim() });
     }
     dlg.close();
@@ -1381,7 +1443,7 @@ async function moveToChannelDialog() {
   const t = (await api('GET', `/api/tasks/${taskId}`)).task;
   if (t.kind === 'channel') { toast('A channel can\'t go into another channel'); return; }
   const items = [{ new: true, name: 'New channel…' }, ...(t.parent_id ? [{ inbox: true, name: 'inbox' }] : []),
-    ...chat.data.channels.filter(c => c.id !== t.parent_id).map(c => ({ id: c.id, name: c.name }))];
+    ...scoped(chat.data).channels.filter(c => c.id !== t.parent_id).map(c => ({ id: c.id, name: c.name }))];
   pickerDialog({
     title: `Move #${t.id} ${trunc(t.title, 60)} to…`, items, start: 0,
     label: x => [x.new ? '+ New channel…' : '# ' + x.name],
