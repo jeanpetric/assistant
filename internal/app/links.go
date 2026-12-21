@@ -104,4 +104,5 @@ func (a *App) recordPR(ctx context.Context, taskID int64, prs openedPRs) {
 		return
 	}
 	a.memberEvent(ctx, taskID, "PR opened: "+add["pull_request"])
+	a.checkPush(ctx, taskID)
 }

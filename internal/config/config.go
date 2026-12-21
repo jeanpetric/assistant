@@ -40,6 +40,10 @@ type Config struct {
 	// Terminal is the app "Open in terminal" opens a tmux session in:
 	// Terminal, iTerm or Ghostty.
 	Terminal string `json:"terminal"`
+	// PushCheck is a command run after every push to the PR of a channel's
+	// thread with members, its result posted there (a template: {{.Task.ID}},
+	// {{.Fields.pull_request}}); empty: off.
+	PushCheck string `json:"push_check"`
 }
 
 func Defaults(home string) Config {

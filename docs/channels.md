@@ -201,6 +201,15 @@ what should start, and you or `@lead` start it. Members' turns don't change a th
   on the thread opens one, and `Workflow step "<name>": pass|fail. <summary>` when a step of its
   workflow ends.
 
+- **The push check** (config `push_check`, flag `-push-check`; empty: off) is a command the app
+  runs, with no model, after a push to the PR of a thread with members: when a session's turn on
+  the thread ends, or a PR is recorded, and the PR's head (`gh pr view`) is one it has not checked.
+  A template like a workflow command step's (`{{.Task.ID}}`, `{{.Fields.pull_request}}`), run with
+  `sh -c` in the task's directory, at most 10 minutes. The thread gets `<command> on \`abc1234\`:
+  passed`, or `failed (exit N)` with the end of its output, for the members' attention (e.g.
+  `@dev`'s and the reviewers'). Set it to your checker, e.g. `verify check --pr
+  {{.Fields.pull_request}} --task {{.Task.ID}} --format agent`.
+
 Attention runs on the computer where the message was written; messages that arrive by sync
 wake nobody.
 

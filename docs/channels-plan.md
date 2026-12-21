@@ -564,6 +564,12 @@ team; 6 brings the company Slack in.
 - **Events** are system lines only in threads with members (a PR recorded, a workflow step's
   pass/fail), so threads without members stay as they were.
 
+- **`verify check` as a system event** is the generic *push check*: a configured command
+  (`push_check`), since the checker is the user's own tool and not part of this repo. "After a
+  push" is detected without webhooks: at the end of each turn on a thread with members and a
+  PR, the PR's head is asked with `gh pr view`; a head not checked yet (in memory, so once more
+  after a restart) runs the command.
+
 ## Open questions
 
 - The default soft limit (3 rounds a pair) and the hard backstop (2× and $20 a thread).

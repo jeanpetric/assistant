@@ -143,6 +143,10 @@ type App struct {
 	ChannelDailyTurns int
 	attn              map[int64]*attention // batches waiting, by task; under mu
 	afterLead         map[int64][]func()   // members' work waiting for a @lead's turn; under mu
+	// PushCheck is run after a push to a thread's PR when the thread has
+	// members (pushcheck.go); empty: off.
+	PushCheck  string
+	pushChecks map[int64]string // the head checked last, by task; under mu
 }
 
 const (
@@ -806,6 +810,9 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		}
 		if sess.Trigger == LeadTrigger {
 			a.leadDone(sess.ID)
+		}
+		if sess.TaskID != 0 && status == store.StatusIdle {
+			a.checkPush(bg, sess.TaskID)
 		}
 	}()
 	return nil

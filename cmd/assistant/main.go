@@ -46,6 +46,7 @@ func main() {
 	flag.StringVar(&f.Tmux, "tmux", "", "tmux binary claude sessions on tasks run in, each in its own tmux session; \"\" (config only) runs them with claude -p (config: tmux)")
 	flag.IntVar(&f.IdleMinutes, "idle-minutes", 0, "stop a tmux session's claude after this many minutes without a turn; 0 never (config: idle_minutes, default 30)")
 	flag.StringVar(&f.Terminal, "terminal", "", "terminal app \"Open in terminal\" uses: Terminal, iTerm or Ghostty (config: terminal)")
+	flag.StringVar(&f.PushCheck, "push-check", "", "command run after a push to the PR of a channel's thread with members, e.g. a checker taking {{.Fields.pull_request}} (config: push_check)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: assistant [flags]\n       assistant [flags] sync <command> (assistant sync for the commands)\n")
 		flag.PrintDefaults()
@@ -99,6 +100,8 @@ func main() {
 			cfg.IdleMinutes = f.IdleMinutes
 		case "terminal":
 			cfg.Terminal = f.Terminal
+		case "push-check":
+			cfg.PushCheck = f.PushCheck
 		}
 	})
 	if flag.Arg(0) == "sync" {
@@ -148,6 +151,7 @@ func main() {
 	}
 	a := app.New(st, runner, cfg.Workdir, cfg.Mode)
 	a.DefaultAgent = cfg.Agent
+	a.PushCheck = cfg.PushCheck
 	if tmux != nil {
 		a.Terminals = tmux
 		a.IdleTimeout = time.Duration(cfg.IdleMinutes) * time.Minute
