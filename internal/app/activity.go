@@ -100,6 +100,9 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 	if err == nil && m.SessionID == nil && m.Author == "" && x.AnsweredID == nil {
 		x.routed(a.route(ctx, x.TaskMessage))
 	}
+	if err == nil && m.SessionID == nil && m.Author == "" {
+		a.lookedAt(ctx, &x)
+	}
 	return x, err
 }
 
@@ -182,6 +185,7 @@ func (a *App) ReplyInThread(ctx context.Context, msgID int64, m store.TaskMessag
 	out.Message.TaskMessage = *r.Reply
 	if m.SessionID == nil {
 		out.Message.routed(a.route(ctx, *r.Reply))
+		a.lookedAt(ctx, &out.Message)
 	}
 	return out, nil
 }

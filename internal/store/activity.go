@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,9 +37,11 @@ type TaskMessage struct {
 	// Proposal is the agent proposal the message carries as a card, if any
 	// (filled in by the API's channel and thread views).
 	Proposal *AgentProposal `json:"proposal,omitempty"`
-	// Reactions are the emoji the user put on the message, in the order
-	// added. ✅ (Done) retires the message's task (see app.React).
-	Reactions []string `json:"reactions"`
+	// Reactions are the emoji on the message, each once with who put it
+	// on, in the order first put on. The user's ✅ (Done) retires the
+	// message's task (see app.React); an agent puts 👀 (Looked) on the
+	// user's message it takes up.
+	Reactions []Reaction `json:"reactions"`
 }
 
 const taskMessageCols = `m.id, m.task_id, m.session_id, m.author, COALESCE(s.title, ''),
@@ -59,10 +62,7 @@ func scanTaskMessage(row interface{ Scan(...any) error }) (TaskMessage, error) {
 	}
 	x.SessionID, x.AnsweredAt, x.CreatedAt = fromNullID(sess), fromNullMillis(answered), fromMillis(created)
 	x.ThreadTaskID = fromNullID(thread)
-	x.Reactions = []string{}
-	if err := json.Unmarshal([]byte(reactions), &x.Reactions); err != nil || x.Reactions == nil {
-		x.Reactions = []string{}
-	}
+	x.Reactions = groupReactions(parseReactions(reactions))
 	return x, nil
 }
 
@@ -206,32 +206,106 @@ func (s *Store) EditTaskMessage(ctx context.Context, id int64, sessionID *int64,
 // Done is the reaction that marks a message's task done and retires it.
 const Done = "✅"
 
-// ToggleReaction puts the emoji on the message, or takes it off when it is
-// there already; added says which.
-func (s *Store) ToggleReaction(ctx context.Context, id int64, emoji string) (m TaskMessage, added bool, err error) {
-	emoji = strings.TrimSpace(emoji)
-	if emoji == "" || len(emoji) > 32 || strings.ContainsAny(emoji, " \t\n") {
-		return m, false, ChannelError{"emoji is required: one emoji"}
+// Looked is the reaction an agent puts on the user's message it takes up
+// (see app.lookedAt), so the user sees at a glance that someone has read it.
+const Looked = "👀"
+
+// Reaction is one emoji on a message and who put it on, oldest first: ""
+// is the user, else an agent's name (its session's title, e.g. "@lead").
+type Reaction struct {
+	Emoji string   `json:"emoji"`
+	By    []string `json:"by"`
+}
+
+// reacted is one emoji one reactor put on, as task_messages.reactions keeps
+// it: a JSON array of these, in the order put on. The first version kept
+// the user's emoji as plain strings; those read as the user's.
+type reacted struct {
+	Emoji string `json:"emoji"`
+	By    string `json:"by,omitempty"`
+}
+
+func parseReactions(raw string) []reacted {
+	var items []json.RawMessage
+	if json.Unmarshal([]byte(raw), &items) != nil {
+		return nil
 	}
-	if m, err = s.TaskMessage(ctx, id); err != nil {
-		return m, false, err
-	}
-	next := make([]string, 0, len(m.Reactions)+1)
-	added = true
-	for _, r := range m.Reactions {
-		if r == emoji {
-			added = false
+	out := make([]reacted, 0, len(items))
+	for _, it := range items {
+		var r reacted
+		if json.Unmarshal(it, &r.Emoji) != nil && json.Unmarshal(it, &r) != nil {
 			continue
 		}
-		next = append(next, r)
+		if r.Emoji != "" {
+			out = append(out, r)
+		}
 	}
-	if added {
-		next = append(next, emoji)
+	return out
+}
+
+// groupReactions gives each emoji once, in the order first put on, with
+// everyone who put it on.
+func groupReactions(rs []reacted) []Reaction {
+	out := []Reaction{}
+	for _, r := range rs {
+		i := slices.IndexFunc(out, func(x Reaction) bool { return x.Emoji == r.Emoji })
+		if i < 0 {
+			out = append(out, Reaction{Emoji: r.Emoji, By: []string{}})
+			i = len(out) - 1
+		}
+		out[i].By = append(out[i].By, r.By)
 	}
-	b, _ := json.Marshal(next)
-	if _, err = s.db.ExecContext(ctx, `UPDATE task_messages SET reactions = ? WHERE id = ?`, string(b), id); err != nil {
-		return m, false, err
+	return out
+}
+
+// ToggleReaction puts the user's emoji on the message, or takes it off when
+// the user's is there already; added says which.
+func (s *Store) ToggleReaction(ctx context.Context, id int64, emoji string) (TaskMessage, bool, error) {
+	return s.react(ctx, id, emoji, "", true)
+}
+
+// AddReaction puts by's emoji on the message; added is false when by's is
+// there already (then nothing changes).
+func (s *Store) AddReaction(ctx context.Context, id int64, emoji, by string) (TaskMessage, bool, error) {
+	if strings.TrimSpace(by) == "" {
+		return TaskMessage{}, false, ChannelError{"who reacts is required"}
 	}
-	m, err = s.TaskMessage(ctx, id)
-	return m, added, err
+	return s.react(ctx, id, emoji, strings.TrimSpace(by), false)
+}
+
+func (s *Store) react(ctx context.Context, id int64, emoji, by string, toggle bool) (TaskMessage, bool, error) {
+	emoji = strings.TrimSpace(emoji)
+	if emoji == "" || len(emoji) > 32 || strings.ContainsAny(emoji, " \t\n") {
+		return TaskMessage{}, false, ChannelError{"emoji is required: one emoji"}
+	}
+	added, changed := true, true
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT reactions FROM task_messages WHERE id = ?`, id).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		rs := parseReactions(raw)
+		if i := slices.Index(rs, reacted{emoji, by}); i >= 0 {
+			added = false
+			if !toggle {
+				changed = false
+				return nil
+			}
+			rs = slices.Delete(rs, i, i+1)
+		} else {
+			rs = append(rs, reacted{emoji, by})
+		}
+		b, _ := json.Marshal(rs)
+		_, err = tx.ExecContext(ctx, `UPDATE task_messages SET reactions = ? WHERE id = ?`, string(b), id)
+		return err
+	})
+	if err != nil {
+		return TaskMessage{}, false, err
+	}
+	m, err := s.TaskMessage(ctx, id)
+	return m, added && changed, err
 }

@@ -116,6 +116,26 @@ message there and goes into that message's thread, made by the first answer as a
 asked there is answered in the thread. Only `top_level: true`, for news that is an idea of its
 own, keeps it at the top.
 
+### Reactions
+
+Hover a message → ☺ puts an emoji on it (✅ 👍 👀 ❤️ 🎉 🙏). Reactions show under the message as
+chips, each with how many put it on and, on hover, who (*You*, or an agent's name); clicking a chip
+puts yours on or takes it off.
+
+- **✅ retires a task.** Your ✅ on a thread's message, or on the channel message a thread hangs on,
+  marks the thread's task done (a workflow under way stops) and archives it, so finished ideas leave
+  the board; on an ordinary task's message it retires that task. On a channel message without a
+  thread it is just an emoji (a channel is never archived). Taking the ✅ off brings the task back on
+  the board, still done.
+- **👀 means an agent has taken your message up.** The app puts it on, not the agent's prompt: the
+  channel's `@lead` when the router hands it your message, the thread's session it goes to, the
+  session whose question it answers (by its title when that is an `@handle`, else *session #N*),
+  and each member as it is woken to work on it (by its handle). A message nobody takes (a note on a
+  task with no open question) gets none.
+
+Reactions are kept on the message (`task_messages.reactions`, a JSON array of `{emoji, by}` in the
+order put on; `by` empty is you). Agents don't react through MCP.
+
 ## The router (`@lead`)
 
 Each channel has a long-lived agent session, `@lead` (a session on the channel's task with the
@@ -398,6 +418,7 @@ come by sync.
 | `GET /api/threads` | followed threads with new replies or an open question, and threads not followed (not archived) whose new replies notify, latest first: `[{task_id, title, kind, status, parent_id, channel, open_question, last_reply_at, unread, hard}]` |
 | `PATCH /api/task-messages/{id}` | `{body, session_id?}`: edits a message by its author only (the user's without `session_id`, else that session's), 403 otherwise; not Slack messages nor a thread's root (400); an edit does not reach Slack |
 | `POST /api/task-messages/{id}/thread` | `{body, session_id?}`: a reply in thread to a channel's message; a message without a thread gets one (the message its anchored root, `body` its first message), else `body` goes to its thread → `{task_id, message}` (201; `message` as `POST /api/tasks/{id}/messages` returns it). 400: empty body, a message in a thread or in #inbox, a closed channel; 404: no such message. MCP: `reply_in_thread` |
+| `POST /api/task-messages/{id}/reactions` | `{emoji}`: puts your emoji on the message or takes it off → `{message, retired?, restored?}`; your ✅ on a thread's message (or a channel message's thread) marks its task done and archives it (`retired`: its id), taking it off unarchives it (`restored`). 400: no emoji; 404: no such message. A message's `reactions` is `[{emoji, by: [names]}]`, `""` being you |
 | `POST /api/tasks/{id}/read` | `{last_read_id?}` (default: the latest) → read state |
 | `POST /api/channels/inbox/read`, `POST /api/channels/read-all` | 204 |
 | `PUT /api/tasks/{id}/notify` | `{notify}` → read state |

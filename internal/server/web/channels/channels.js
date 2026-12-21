@@ -322,15 +322,27 @@ function chatMessageEl(m, { first, onThread, onReply, isNew }) {
 // The emoji offered to react with; ✅ marks the message's task done and retires it (archives it).
 const REACTIONS = ['✅', '👍', '👀', '❤️', '🎉', '🙏'];
 
-// The message's reactions as chips: clicking one takes it off.
+// Who put a reaction on, for its tooltip: "You" for the user, else the agent's name.
+function reactorNames(by) {
+  return by.map(b => b === '' ? 'You' : b).join(', ');
+}
+
+// The message's reactions as chips, each with how many put it on and, on hover, who; clicking one
+// puts the user's on or takes it off.
 function reactionsEl(m) {
   const row = h('div', { class: 'chat-reactions' });
   row.draw = () => {
-    row.replaceChildren(...(m.reactions || []).map(e => h('button', {
-      class: 'chat-reaction' + (e === '✅' ? ' done' : ''), title: e === '✅' ? 'Done: take it off to bring the task back' : 'Take it off',
-      onclick: () => toggleReaction(m, e, row),
-    }, e)));
-    row.classList.toggle('hidden', !(m.reactions || []).length);
+    const rs = m.reactions || [];
+    row.replaceChildren(...rs.map(r => {
+      const mine = r.by.includes('');
+      const what = r.emoji === '✅' ? (mine ? ' — take it off to bring the task back' : ' — marks the task done and retires it') : '';
+      return h('button', {
+        class: 'chat-reaction' + (mine ? ' mine' : '') + (r.emoji === '✅' ? ' done' : ''),
+        title: reactorNames(r.by) + what,
+        onclick: () => toggleReaction(m, r.emoji, row),
+      }, r.emoji, r.by.length > 1 ? h('span', { class: 'chat-reaction-n' }, String(r.by.length)) : null);
+    }));
+    row.classList.toggle('hidden', !rs.length);
   };
   row.draw();
   return row;

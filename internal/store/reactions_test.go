@@ -23,22 +23,29 @@ func TestToggleReaction(t *testing.T) {
 	if err != nil || m.Reactions == nil || len(m.Reactions) != 0 {
 		t.Fatalf("new message = %+v, %v", m, err)
 	}
+	user := func(e ...string) []Reaction {
+		out := []Reaction{}
+		for _, x := range e {
+			out = append(out, Reaction{Emoji: x, By: []string{""}})
+		}
+		return out
+	}
 	for _, c := range []struct {
 		emoji string
 		added bool
-		want  []string
+		want  []Reaction
 	}{
-		{"👍", true, []string{"👍"}},
-		{" ✅ ", true, []string{"👍", "✅"}},
-		{"👍", false, []string{"✅"}},
-		{"❤️", true, []string{"✅", "❤️"}},
+		{"👍", true, user("👍")},
+		{" ✅ ", true, user("👍", "✅")},
+		{"👍", false, user("✅")},
+		{"❤️", true, user("✅", "❤️")},
 	} {
 		got, added, err := s.ToggleReaction(ctx, m.ID, c.emoji)
 		if err != nil || added != c.added || !reflect.DeepEqual(got.Reactions, c.want) {
 			t.Fatalf("toggle %q = %v, %v, %v; want %v, %v", c.emoji, got.Reactions, added, err, c.want, c.added)
 		}
 	}
-	if got, _ := s.TaskMessage(ctx, m.ID); !reflect.DeepEqual(got.Reactions, []string{"✅", "❤️"}) {
+	if got, _ := s.TaskMessage(ctx, m.ID); !reflect.DeepEqual(got.Reactions, user("✅", "❤️")) {
 		t.Fatalf("stored = %v", got.Reactions)
 	}
 	for _, bad := range []string{"", "  ", "a b"} {
@@ -48,6 +55,55 @@ func TestToggleReaction(t *testing.T) {
 	}
 	if _, _, err := s.ToggleReaction(ctx, 999, "👍"); err != ErrNotFound {
 		t.Fatalf("unknown message: %v", err)
+	}
+}
+
+// Agents' reactions say who put them on: each emoji once, with its
+// reactors in order; an agent's twice is one, and the user's toggle leaves
+// the agents' alone. Emoji kept as plain strings (the first version) read
+// as the user's.
+func TestAddReaction(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	c, err := s.CreateChannel(ctx, NewChannel{Name: "general"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.AddTaskMessage(ctx, TaskMessage{TaskID: c.ID, Body: "anyone?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, by := range []string{"@lead", "@coder", "@lead"} {
+		if _, _, err := s.AddReaction(ctx, m.ID, Looked, by); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, added, err := s.AddReaction(ctx, m.ID, Looked, "@lead"); err != nil || added {
+		t.Fatalf("again = %v, %v", added, err)
+	}
+	s.ToggleReaction(ctx, m.ID, Looked)
+	got, _, err := s.ToggleReaction(ctx, m.ID, "👍")
+	want := []Reaction{{Looked, []string{"@lead", "@coder", ""}}, {"👍", []string{""}}}
+	if err != nil || !reflect.DeepEqual(got.Reactions, want) {
+		t.Fatalf("reactions = %+v, %v", got.Reactions, err)
+	}
+	got, _, _ = s.ToggleReaction(ctx, m.ID, Looked)
+	if want[0].By = want[0].By[:2]; !reflect.DeepEqual(got.Reactions, want) {
+		t.Fatalf("user's 👀 off = %+v", got.Reactions)
+	}
+	if _, _, err := s.AddReaction(ctx, m.ID, Looked, " "); err == nil {
+		t.Fatal("no reactor accepted")
+	}
+
+	if _, err := s.db.Exec(`UPDATE task_messages SET reactions = ? WHERE id = ?`, `["✅",{"emoji":"👀","by":"@lead"},"👍"]`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.TaskMessage(ctx, m.ID)
+	if want := []Reaction{{Done, []string{""}}, {Looked, []string{"@lead"}}, {"👍", []string{""}}}; !reflect.DeepEqual(got.Reactions, want) {
+		t.Fatalf("old format = %+v", got.Reactions)
+	}
+	if got, _, _ = s.ToggleReaction(ctx, m.ID, Done); len(got.Reactions) != 2 || got.Reactions[0].Emoji != Looked {
+		t.Fatalf("old ✅ off = %+v", got.Reactions)
 	}
 }
 

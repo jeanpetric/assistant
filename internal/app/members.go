@@ -415,6 +415,7 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 		if _, err := a.SendMessage(ctx, sess.ID, text); err == nil {
 			w.SessionID = &sess.ID
 			a.logWork(ctx, w)
+			a.lookAtUsers(ctx, ag, fresh)
 			return
 		} else if !errors.Is(err, ErrNoResume) {
 			log.Printf("%s: session %d: %v", ag.Handle, sess.ID, err)
@@ -448,6 +449,17 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 	_ = a.Store.SetMemberSession(ctx, task.ID, ag.ID, &started.ID)
 	w.SessionID = &started.ID
 	a.logWork(ctx, w)
+	a.lookAtUsers(ctx, ag, fresh)
+}
+
+// lookAtUsers puts the member's 👀 on the user's messages it was just given
+// to work on (see App.lookedAt).
+func (a *App) lookAtUsers(ctx context.Context, ag store.Agent, msgs []store.TaskMessage) {
+	for _, m := range msgs {
+		if isUsers(m) {
+			a.look(ctx, m.ID, ag.Handle)
+		}
+	}
 }
 
 func (a *App) logWork(ctx context.Context, w store.MemberWake) {

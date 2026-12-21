@@ -23,7 +23,7 @@ func TestReactionsAPI(t *testing.T) {
 		Restored *int64            `json:"restored"`
 	}
 	c.do("POST", "/api/task-messages/"+itoa(msg.ID)+"/reactions", map[string]any{"emoji": "✅"}, 200, &x)
-	if x.Retired == nil || *x.Retired != tk.ID || len(x.Message.Reactions) != 1 || x.Message.Reactions[0] != "✅" {
+	if x.Retired == nil || *x.Retired != tk.ID || len(x.Message.Reactions) != 1 || x.Message.Reactions[0].Emoji != "✅" || len(x.Message.Reactions[0].By) != 1 || x.Message.Reactions[0].By[0] != "" {
 		t.Fatalf("react = %+v", x)
 	}
 	got, err := c.app.Store.Task(t.Context(), tk.ID)

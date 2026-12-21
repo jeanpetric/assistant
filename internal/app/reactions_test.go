@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jeanpetric/assistant/internal/store"
@@ -72,5 +74,70 @@ func TestReactDoneRetiresTask(t *testing.T) {
 	x, err = a.React(ctx, note.ID, " ✅ ")
 	if got := task(tk.ID); err != nil || x.Retired == nil || got.ArchivedAt == nil || got.Status != store.TaskDone {
 		t.Fatalf("✅ on a task = %+v, %v; task %+v", x, err, got)
+	}
+}
+
+func looked(m store.TaskMessage) []string {
+	for _, r := range m.Reactions {
+		if r.Emoji == store.Looked {
+			return r.By
+		}
+	}
+	return nil
+}
+
+// The agent that takes up the user's message puts 👀 on it by itself: the
+// channel's @lead, a member woken for it (by its handle), the session whose
+// question it answers. An agent's own message gets none.
+func TestLookedAtReaction(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+
+	x := say(t, a, ch.ID, "let's plan the importer")
+	if x.Routed == nil || x.Routed.SessionID == 0 || !slices.Equal(looked(x.TaskMessage), []string{LeadTitle}) {
+		t.Fatalf("channel message = %+v, routed %+v", x.Reactions, x.Routed)
+	}
+	if got, _ := a.Store.TaskMessage(ctx, x.ID); !slices.Equal(looked(got), []string{LeadTitle}) {
+		t.Fatalf("stored = %+v", got.Reactions)
+	}
+	lead := x.Routed.SessionID
+
+	// A thread left to its members: the woken member's 👀.
+	th, _ := a.Store.CreateTask(ctx, store.Task{Title: "Importer", ParentID: &ch.ID})
+	x = say(t, a, th.ID, "@reviewer look at the importer")
+	a.Wait()
+	if got, _ := a.Store.TaskMessage(ctx, x.ID); x.Routed == nil || !x.Routed.Members || !slices.Equal(looked(got), []string{ag.Handle}) {
+		t.Fatalf("thread message = %+v, routed %+v", got.Reactions, x.Routed)
+	}
+
+	// @lead's own message on the channel: nobody looks at it.
+	own, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "Planned.", Question: true}, PostOpts{TopLevel: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	if got, _ := a.Store.TaskMessage(ctx, own.ID); looked(got) != nil {
+		t.Fatalf("agent's message = %+v", got.Reactions)
+	}
+
+	// An answer to a question of a session not titled by a handle.
+	tk, _ := a.Store.CreateTask(ctx, store.Task{Title: "Idea", ProjectID: ch.ProjectID})
+	sess, err := a.StartSession(ctx, StartOpts{TaskID: tk.ID, Title: "Idea", Prompt: "go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	if _, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: tk.ID, SessionID: &sess.ID, Body: "which CSV?", Question: true}, PostOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	x = say(t, a, tk.ID, "the big one")
+	if want := []string{fmt.Sprintf("session #%d", sess.ID)}; x.AnsweredID == nil || !slices.Equal(looked(x.TaskMessage), want) {
+		t.Fatalf("answer = %+v, answered %v", x.Reactions, x.AnsweredID)
+	}
+	// A note that answers nothing on a plain task: nobody takes it.
+	x = say(t, a, tk.ID, "thanks")
+	if looked(x.TaskMessage) != nil {
+		t.Fatalf("plain note = %+v", x.Reactions)
 	}
 }

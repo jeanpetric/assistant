@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"strings"
 
 	"github.com/jeanpetric/assistant/internal/store"
@@ -60,4 +62,51 @@ func (a *App) reactionTask(ctx context.Context, m store.TaskMessage) (int64, err
 		return 0, err
 	}
 	return t.ID, nil
+}
+
+// lookedAt puts 👀 (store.Looked) on the user's message x from the session
+// it went to, so the user sees that an agent has taken it up: the session
+// whose question it answers, else the one the router gave it to (the
+// channel's @lead, the thread's session). A message left to a thread's
+// members gets theirs as each is woken (see work). x shows the reaction.
+func (a *App) lookedAt(ctx context.Context, x *PostedMessage) {
+	var sid int64
+	switch {
+	case x.AnsweredID != nil:
+		q, err := a.Store.TaskMessage(ctx, *x.AnsweredID)
+		if err != nil || q.SessionID == nil {
+			return
+		}
+		sid = *q.SessionID
+	case x.Routed != nil && x.Routed.Error == "" && x.Routed.SessionID != 0:
+		sid = x.Routed.SessionID
+	default:
+		return
+	}
+	sess, err := a.Store.Session(ctx, sid)
+	if err != nil {
+		return
+	}
+	if m, ok := a.look(ctx, x.ID, reactorName(sess)); ok {
+		x.Reactions = m.Reactions
+	}
+}
+
+// look puts by's 👀 on the message; ok when the message was read back.
+func (a *App) look(ctx context.Context, msgID int64, by string) (store.TaskMessage, bool) {
+	m, _, err := a.Store.AddReaction(ctx, msgID, store.Looked, by)
+	if err != nil {
+		log.Printf("message %d: 👀 by %s: %v", msgID, by, err)
+		return m, false
+	}
+	return m, true
+}
+
+// reactorName names a session as the one who reacted: an agent's handle
+// (its sessions are titled by it, as "@lead"), else "session #N".
+func reactorName(sess store.Session) string {
+	if strings.HasPrefix(sess.Title, "@") {
+		return sess.Title
+	}
+	return fmt.Sprintf("session #%d", sess.ID)
 }
