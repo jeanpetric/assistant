@@ -303,6 +303,15 @@ func TestChannelsAskByJean(t *testing.T) {
 		t.Fatalf("pings = %q", got)
 	}
 
+	// A thread that is done still pings him: the mention stays unread.
+	if _, err := a.Store.SetTaskStatus(ctx, th.ID, store.TaskDone); err != nil {
+		t.Fatal(err)
+	}
+	post("@jean reopened by the hotfix?", false)
+	if ns, _ := a.Store.Notifications(ctx, true); len(ns) == 0 || ns[0].Message != "@coder mentioned you: @jean reopened by the hotfix?" {
+		t.Fatalf("unread after done = %+v", ns)
+	}
+
 	// Its prompt says to ask by @jean; a board task's keeps question: true.
 	p, _ := a.sessionPrompt(ctx, sess)
 	if !strings.Contains(p, fmt.Sprintf(ChannelsActivityNote, th.ID, sess.ID)) || strings.Contains(p, "question: true") {

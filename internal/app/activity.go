@@ -381,13 +381,17 @@ func (a *App) inChannel(ctx context.Context, sess store.Session) bool {
 }
 
 // pingJean notifies the user of a session's message in Channels that names
-// him (@jean), as Slack does a mention.
+// him (@jean), as Slack does a mention: also in a thread that is done.
 func (a *App) pingJean(ctx context.Context, sessionID int64, body string) {
 	sess, err := a.Store.Session(ctx, sessionID)
 	if err != nil {
 		return
 	}
-	a.notifySession(ctx, sess, fmt.Sprintf("%s mentioned you: %s", sess.Title, body))
+	var taskID *int64
+	if sess.TaskID != 0 {
+		taskID = &sess.TaskID
+	}
+	a.Store.NotifyMention(ctx, taskID, &sess.ID, fmt.Sprintf("%s mentioned you: %s", sess.Title, body))
 }
 
 // tagJean makes sure the body tags the user, so a message that would have
