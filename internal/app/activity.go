@@ -18,12 +18,13 @@ var ErrBadMessage = errors.New("bad task message")
 const ActivityNote = activityHead +
 	`When you need the user's decision, post it as a question (question: true) and end your turn instead of guessing: their answer comes as your next message.`
 
-// ChannelActivityNote is the ActivityNote of a session in a channel (see
-// inChannel): there no question waits on the user, who is tagged instead.
-const ChannelActivityNote = activityHead + JeanNote
+// ChannelsActivityNote is the ActivityNote of a session in Channels (a
+// channel or one of its threads; see InChannels): there no question waits on
+// the user, who is asked by name (@jean), as in Slack.
+const ChannelsActivityNote = activityHead + JeanNote
 
-// JeanNote is how a session in a channel reaches the user.
-const JeanNote = `To reach Jean (the user), write @jean in your message; nothing waits for his answer, and his reply in the thread comes to you as any message does.`
+// JeanNote is how a session in Channels asks the user.
+const JeanNote = `When you need the user's decision, ask him by name in a normal message: write @jean in it (post_task_message without question), which pings him, and end your turn instead of guessing; nothing waits on him, and his reply in the thread comes as your next message.`
 
 const activityHead = `This task has an activity thread: a short chat between its agent sessions and the user, which get_task returns as activity; read it before you start. ` +
 	`At the end of every turn, and whenever you hand work over to another session, post one short message on it with post_task_message (task_id %d, session_id %d): ` +
@@ -56,6 +57,7 @@ type PostOpts struct {
 	AnswerTo int64
 	ReplyTo  int64
 	TopLevel bool
+	pinged   bool // the message in Channels was settled and Jean pinged already
 }
 
 // PostTaskMessage adds a message to the task's activity thread.
@@ -87,11 +89,25 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 	if err != nil {
 		return PostedMessage{}, err
 	}
-	if m.Question && m.SessionID != nil && isChannelTask(task) {
-		if sess, err := a.Store.Session(ctx, *m.SessionID); err == nil && sess.Trigger != WorkflowTrigger {
+	// In Channels a session asks the user by name, as in Slack: its question
+	// is a plain message that names him, and any of its messages that names
+	// him pings him once (the first post, not again on the way to a thread).
+	ping := false
+	if m.SessionID != nil && !o.pinged && a.InChannels(ctx, task) {
+		if m.Question {
 			m.Question, m.Body = false, tagJean(m.Body)
 		}
+		ping, o.pinged = store.MentionsJean(m.Body), true
 	}
+	x, err := a.postTaskMessageIn(ctx, task, m, o)
+	if err == nil && ping {
+		a.pingJean(ctx, *m.SessionID, m.Body)
+	}
+	return x, err
+}
+
+// postTaskMessageIn is PostTaskMessage once a message in Channels is settled.
+func (a *App) postTaskMessageIn(ctx context.Context, task store.Task, m store.TaskMessage, o PostOpts) (PostedMessage, error) {
 	if isUsers(m) {
 		if err := a.checkNotArchived(ctx, m.TaskID); err != nil {
 			return PostedMessage{}, err
@@ -135,7 +151,7 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 func (a *App) answerInThread(ctx context.Context, root store.TaskMessage, m store.TaskMessage) (PostedMessage, error) {
 	if root.ThreadTaskID != nil {
 		m.TaskID = *root.ThreadTaskID
-		return a.PostTaskMessage(ctx, m, PostOpts{})
+		return a.PostTaskMessage(ctx, m, PostOpts{pinged: true})
 	}
 	sess, err := a.Store.Session(ctx, *m.SessionID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -149,7 +165,7 @@ func (a *App) answerInThread(ctx context.Context, root store.TaskMessage, m stor
 	}
 	if r.Reply == nil {
 		m.TaskID = r.TaskID
-		return a.PostTaskMessage(ctx, m, PostOpts{})
+		return a.PostTaskMessage(ctx, m, PostOpts{pinged: true})
 	}
 	out := PostedMessage{TaskMessage: *r.Reply}
 	if m.Question {
@@ -209,6 +225,11 @@ func (a *App) ReplyInThread(ctx context.Context, msgID int64, m store.TaskMessag
 		return out, err
 	}
 	out.Message.TaskMessage = *r.Reply
+	if m.SessionID != nil && store.MentionsJean(m.Body) {
+		if task, err := a.Store.Task(ctx, r.TaskID); err == nil && a.InChannels(ctx, task) {
+			a.pingJean(ctx, *m.SessionID, m.Body)
+		}
+	}
 	if m.SessionID == nil {
 		out.Message.routed(a.route(ctx, *r.Reply))
 		a.lookedAt(ctx, &out.Message)
@@ -332,26 +353,42 @@ func (a *App) waitsForAnswer(ctx context.Context, sessionID int64) bool {
 	return err == nil && open
 }
 
-// isChannelTask reports whether the task is a channel or one of its threads.
-func isChannelTask(t store.Task) bool {
-	return t.Kind == store.KindChannel || t.ParentID != nil
+// InChannels reports whether the task is a channel or one of its threads,
+// where the user is asked with @jean rather than with a question.
+func (a *App) InChannels(ctx context.Context, task store.Task) bool {
+	if task.Kind == store.KindChannel {
+		return true
+	}
+	if task.ParentID == nil {
+		return false
+	}
+	parent, err := a.Store.Task(ctx, *task.ParentID)
+	return err == nil && parent.Kind == store.KindChannel
 }
 
-// inChannel reports whether the session talks in a channel: it is on a
-// channel or a thread and is not a workflow's step or fixer, which waits on
-// the user by design. In a channel no question waits on the user: a
-// session's question: true is a plain message that tags @jean (see
-// tagJean), and a turn that ends asking leaves no needs_input.
+// inChannel reports whether the session is on a task in Channels: there no
+// question waits on the user (see PostTaskMessage), and a turn that ends
+// asking leaves no needs_input.
 func (a *App) inChannel(ctx context.Context, sess store.Session) bool {
-	if sess.TaskID == 0 || sess.Trigger == WorkflowTrigger {
+	if sess.TaskID == 0 {
 		return false
 	}
 	t, err := a.Store.Task(ctx, sess.TaskID)
-	return err == nil && isChannelTask(t)
+	return err == nil && a.InChannels(ctx, t)
+}
+
+// pingJean notifies the user of a session's message in Channels that names
+// him (@jean), as Slack does a mention.
+func (a *App) pingJean(ctx context.Context, sessionID int64, body string) {
+	sess, err := a.Store.Session(ctx, sessionID)
+	if err != nil {
+		return
+	}
+	a.notifySession(ctx, sess, fmt.Sprintf("%s mentioned you: %s", sess.Title, body))
 }
 
 // tagJean makes sure the body tags the user, so a message that would have
-// been a question still notifies him.
+// been a question still pings him.
 func tagJean(body string) string {
 	if store.MentionsJean(body) {
 		return body

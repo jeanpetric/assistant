@@ -37,9 +37,9 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   its `@lead` (see [The router](#the-router-lead)).
 - **Thread panel** (right): the root message and replies, the task's status and kind, *Follow*,
   *Mute*, *Move…*, *Open task ↗* and *Terminal* (its latest session's tmux). A reply goes on the
-  task's thread; with an open question (only a workflow's step or fixer asks one in a channel,
-  see [@jean](#jean-no-questions-in-channels)) it answers it, and the session that asked
-  continues; otherwise it goes to the thread's session.
+  task's thread; with an open question (none are asked in Channels any more, see
+  [@jean](#jean-no-questions-in-channels)) it answers it, and the session that asked continues;
+  otherwise it goes to the thread's session.
 - **#inbox:** each task in no channel, as a thread, by last activity. It has no composer;
   `⌥⇧M` on an open one moves it to a channel, a new channel, or back.
 - **All unreads:** the new messages of every channel, each with *Mark read*.
@@ -113,8 +113,7 @@ in the thread, starts work on the thread, or, when no agent can answer, tags you
 
 Agents answer in threads too, so the channel keeps one message per idea: a session's
 `post_task_message` on a channel (one with no Slack connection it goes to) answers your latest
-message there and goes into that message's thread, made by the first answer as above; a
-workflow's question asked there is answered in the thread. Only `top_level: true`, for news that is an idea of its
+message there and goes into that message's thread, made by the first answer as above. Only `top_level: true`, for news that is an idea of its
 own, keeps it at the top.
 
 ### Reactions
@@ -155,8 +154,9 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
   like `@coder` just builds, and a spec agent, if one is a member, decides on its own whether a
   request needs checking first. So the process isn't declared by a kind's workflow but follows
   from who is in the channel.
-- **Workflows only when asked:** `@lead` runs `start_workflow` only when your message asks for a
-  workflow (the one it names). With no member fit for the work it starts a plain session on the
+- **No workflows from `@lead`:** only you start a workflow in Channels (see
+  [@jean](#jean-no-questions-in-channels)); when your message asks for one, `@lead` says in the
+  thread which should run. With no member fit for the work it starts a plain session on the
   thread (`start_session` with `report_to` itself, `skill_id` when a skill fits; a skill named in
   the message is the one it uses) and says in the channel which agent was missing, so you can
   invite one.
@@ -180,7 +180,7 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
 - **Reply threads** (see [Reply in thread](#reply-in-thread)): while one has no session of its
   own, your replies in it come to `@lead` with the message replied to; it answers, passes them
   on (`send_message` to the session concerned, or a member's `@handle`), starts work on the thread
-  (`start_workflow` / `start_session` with `report_to` itself), or tags you with `@jean` when no
+  (`start_session` with `report_to` itself), or tags you with `@jean` when no
   agent can answer.
 - **Company Slack:** a channel task connected to a Slack channel has one `@lead`: the
   connection's session (connecting takes the existing `@lead`, or starts one). It gets the Slack
@@ -190,31 +190,37 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
 
 ## @jean: no questions in channels
 
-In channels and their threads nothing waits on you (task #586): no message becomes an open
-question, no conversation turns *needs you*. Whoever needs you writes `@jean` in the message: it
-notifies you (see [Read state and notifications](#read-state-and-notifications)), and your reply in the thread reaches the
-members and sessions as any message does.
+In channels and their threads nothing waits on you (tasks #582, #586): no message becomes an
+open question, no conversation turns *needs you*. Whoever needs you asks by name, as in Slack:
+`@jean` in the message. A session's message that names you sends you a notification (*@coder
+mentioned you: …*) and counts as hard (see [Read state and
+notifications](#read-state-and-notifications)), in a muted thread too; your reply in the thread
+reaches the members and sessions as any message does.
 
 - **You are a member** as the user: `@jean` is first in a channel's or thread's members
   (`GET /api/tasks/{id}/members`, `list_members`: `{"handle": "@jean", "name": "Jean", "user":
   true}`), without *Remove*, and first in the composer's @-dropdown. It is no stored member: nothing
   wakes, pairs or limits you, and `/invite @jean` or `/kick @jean` is refused (*@jean is the user,
   not an agent*). Writing `@jean` wakes no agent.
-- **A session in a channel** (`@lead`, a member's, a thread's own; see `App.inChannel`) that posts
-  with `question: true` gets a plain message instead: the flag is dropped, and `@jean ` is put in
-  front of the body when it doesn't tag you already. Its notes tell it to write `@jean`.
+- **A session in Channels** (any session on a channel or one of its threads; see
+  `App.InChannels`) that posts with `question: true` gets a plain message instead: the flag is
+  dropped, and `@jean ` is put in front of the body when it doesn't name you already. Its activity
+  note (`ChannelsActivityNote`) tells it to ask by `@jean`.
 - **Its turn's end** no longer flags *needs you* for a reply ending in `?` or AskUserQuestion; a
   tool refused for want of your permission, a plan to approve and a terminal waiting for your
   permission still do, because they block it until you act.
 - **A held thread** says `@jean Held (decision #N): … Let go on the thread, or set_limits held
   false …`, and `@lead`'s loop decision `@jean @lead paused … How should they go on?` (yours carries
   no `@jean`): plain messages, not questions. *Let go* still releases a held thread.
-- **A workflow's step or fixer** (session trigger `workflow`), even on a thread, still asks with
-  `question: true` and turns the workflow *needs you*: a run waits on you by design. So do sessions
-  on tasks that are not in a channel.
+- **Only you start a workflow in Channels.** An agent's `start_workflow` on a channel or a thread
+  is refused (400), and its `create_task` with `ready: true` there makes the task but leaves it in
+  the backlog with a `ready_error`; `@lead`'s and the members' notes say so. Elsewhere agents may
+  start workflows as before, and you may start one anywhere.
+- **Outside Channels** questions work as before: sessions on board tasks ask with
+  `question: true` and wait for your answer.
 
 Questions already open in channels and threads when this came were closed by a migration (rows
-kept, their sessions' *asked a question* waits cleared), but a workflow session's.
+kept, their sessions' *asked a question* waits cleared).
 
 ## Company Slack channels
 
@@ -300,7 +306,7 @@ starts with the thread's brief and the earlier messages. Its system prompt says 
 instructions, playbook, skills) and how members behave: post only what is theirs, short, `@lead`
 first, address findings with `@handle`. An agent that may not start work can't use
 `create_task`, `start_workflow`, `start_session`, `create_channel`, `move_to_channel`: it says
-what should start, and you or `@lead` start it. Members' turns don't change a thread's status.
+what should start, and you or `@lead` start it (a workflow: only you). Members' turns don't change a thread's status.
 
 - **`@lead` answers first:** when a member engages on your message in a channel while `@lead`
   works on it, the member's turn waits until `@lead`'s ends.
@@ -431,14 +437,14 @@ A new message *shows* (counted in `unread`) or *notifies* (counted in `unread` a
 | `default` | all show; questions and `@jean` notify | all show; questions, `@jean` and (followed) every reply notify |
 | `all` | all notify | all notify |
 | `mentions` | only questions and `@jean`, which notify | only questions, `@jean` and (followed) every reply, which notify |
-| `muted` | only questions and `@jean`, which notify | only questions, which notify |
+| `muted` | only questions and `@jean`, which notify | only questions and `@jean`, which notify |
 
 A muted channel also stops followed replies of its threads from notifying (questions and
 `@jean` still do). A channel's counts are its own messages only; replies count in their
 threads (*Threads*). #inbox's counts are the sum of its tasks' as threads.
 
 `@jean` is the word `@jean` in any case (`@Jean,` yes; `jean@x.com`, `@jeanne` no). A question
-notifies while it is unread; in channels only a workflow's step or fixer asks one (see
+notifies while it is unread; Channels have none any more (see
 [@jean](#jean-no-questions-in-channels)).
 
 Message ids come from each computer's own id blocks, so with sync a message made on one

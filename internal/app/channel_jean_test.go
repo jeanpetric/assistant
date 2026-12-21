@@ -11,8 +11,8 @@ import (
 
 // In a channel and its threads no question waits on the user (task #586):
 // a session's question: true is a plain message that tags @jean, its
-// session waits for nothing. A workflow's step or fixer still asks, and so
-// does any session on a plain task.
+// session waits for nothing, whatever started it. A plain task keeps its
+// questions.
 func TestNoQuestionsInChannels(t *testing.T) {
 	a, _ := newApp(t)
 	ctx := context.Background()
@@ -59,13 +59,10 @@ func TestNoQuestionsInChannels(t *testing.T) {
 		t.Fatal("the thread has an open question")
 	}
 
-	// A workflow's session on the thread waits on the user by design.
+	// A workflow's session (only Jean starts one there) asks no question either.
 	step := start(th.ID, WorkflowTrigger)
-	if x := ask(th.ID, step.ID, "Which API?"); !x.Question || x.Body != "Which API?" {
-		t.Fatalf("workflow question = %+v", x.TaskMessage)
-	}
-	if needs(step.ID) == "" {
-		t.Fatal("the workflow's session doesn't wait")
+	if x := ask(th.ID, step.ID, "Which API?"); x.Question || x.Body != "@jean Which API?" || needs(step.ID) != "" {
+		t.Fatalf("workflow question = %+v, needs %q", x.TaskMessage, needs(step.ID))
 	}
 
 	// A plain task keeps its questions.
@@ -128,16 +125,6 @@ func TestChannelTurnAskingWaitsOnNoOne(t *testing.T) {
 		t.Fatalf("denied: %q", got)
 	}
 
-	// A workflow's session on the thread still waits when it asks.
-	set("Which API?", nil, nil)
-	step, err := a.StartSession(ctx, StartOpts{TaskID: th.ID, Prompt: "work", Trigger: WorkflowTrigger})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
-	if got := needs(step.ID); got != "asked a question" {
-		t.Fatalf("workflow session: %q", got)
-	}
 }
 
 // @jean is the user: writing it wakes no member, and the user can't be

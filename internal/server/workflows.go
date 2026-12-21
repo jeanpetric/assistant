@@ -156,6 +156,10 @@ func (s *Server) readyTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := s.agentMayStart(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
 	if _, err := s.app.Ready(r.Context(), id, in.Prompt); err != nil {
 		writeErr(w, err)
 		return

@@ -64,8 +64,8 @@ func TestChannelMessageGoesToLead(t *testing.T) {
 	if len(reqs) != 1 || reqs[0].Prompt != want || !strings.HasSuffix(reqs[0].SystemPrompt, note) || !strings.Contains(note, "out of scope") {
 		t.Fatalf("requests = %+v", reqs)
 	}
-	// Work goes to the channel's members; a workflow only when asked for.
-	if !strings.Contains(note, "Hand the work to the channel's members") || !strings.Contains(note, "Don't start a workflow (start_workflow) unless the user asks for one") ||
+	// Work goes to the channel's members; only Jean starts a workflow.
+	if !strings.Contains(note, "Hand the work to the channel's members") || !strings.Contains(note, "You can't start a workflow in Channels (start_workflow, ready: true): only Jean starts one there") ||
 		!strings.Contains(note, "With no member fit for the work, start_session") {
 		t.Fatalf("lead note = %s", note)
 	}
@@ -108,15 +108,18 @@ func TestRouteOnlyUsersMessages(t *testing.T) {
 	if x := say(t, a, ch.ID, "hi"); x.Routed == nil {
 		t.Fatal("the user's message went to no @lead")
 	}
-	// Only a workflow's session asks in a channel (task #586).
-	asker, err := a.StartSession(ctx, StartOpts{TaskID: ch.ID, Prompt: "work", Trigger: WorkflowTrigger})
+	asker, err := a.StartSession(ctx, StartOpts{TaskID: ch.ID, Prompt: "work"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
 	n := len(r.requests())
-	if y, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Which team first?", Question: true}, PostOpts{TopLevel: true}); err != nil || y.Routed != nil || !y.Question {
+	if y, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "On it."}, PostOpts{TopLevel: true}); err != nil || y.Routed != nil {
 		t.Fatalf("routed = %+v, %v", y, err)
+	}
+	// A question asked before Channels asked by @jean.
+	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Which team first?", Question: true}); err != nil {
+		t.Fatal(err)
 	}
 	ans := say(t, a, ch.ID, "sales")
 	if ans.Routed != nil || ans.AnsweredID == nil {

@@ -61,7 +61,7 @@ func TestReplyThreadGoesToLead(t *testing.T) {
 	if got := lastPrompt(t, r, a, lead); got != want {
 		t.Fatalf("lead got %q, want %q", got, want)
 	}
-	for _, s := range []string{"post_task_message with task_id", "send_message", "start_workflow", "write @jean"} {
+	for _, s := range []string{"post_task_message with task_id", "send_message", "start_session on task", "only Jean starts a workflow", "write @jean"} {
 		if !strings.Contains(want, s) {
 			t.Fatalf("ReplyMessage lacks %q", s)
 		}
@@ -118,20 +118,19 @@ func TestReplyThreadStartsLead(t *testing.T) {
 	}
 }
 
-// A reply to a message asking the user something answers it: the session
-// that asked (a workflow's: only those ask in a channel) continues with the
-// answer; @lead hears nothing.
+// A reply to a question asked before Channels asked by @jean answers it:
+// the session that asked continues with the answer; @lead hears nothing.
 func TestReplyThreadAnswersRootQuestion(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
 	ch := newChannel(t, a, "ops")
 	lead := say(t, a, ch.ID, "hello").Routed.SessionID
-	asker, err := a.StartSession(ctx, StartOpts{TaskID: ch.ID, Prompt: "work", Trigger: WorkflowTrigger})
+	asker, err := a.StartSession(ctx, StartOpts{TaskID: ch.ID, Prompt: "work"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.Wait()
-	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Roll back or fix forward?", Question: true}, PostOpts{TopLevel: true})
+	q, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Roll back or fix forward?", Question: true})
 	if err != nil {
 		t.Fatal(err)
 	}

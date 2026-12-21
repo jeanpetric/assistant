@@ -61,7 +61,7 @@ const ReplyMessage = "[#%[1]s] Jean in thread #%[2]d (reply to task_message %[3]
 	"The thread has no session of its own, so his replies in it come to you. Give this one to whoever it concerns: " +
 	"answer it yourself in the thread (post_task_message with task_id %[2]d, session_id %[8]d); " +
 	"pass it to the agent it concerns: send_message to its session (the one that wrote the message, or one working on what it is about), or name a member with its @handle in the thread; " +
-	"or start work on the thread (start_workflow on task %[2]d, or start_session on it with report_to %[8]d). " +
+	"or start work on the thread (start_session on task %[2]d with report_to %[8]d; only Jean starts a workflow in Channels). " +
 	"If no agent can answer it, ask Jean: write @jean in your post on the thread (post_task_message with task_id %[2]d, session_id %[8]d), so he is notified; nothing waits for his answer, and his reply there comes back to you."
 
 // LeadStart opens the first prompt of a channel's first @lead session.
@@ -77,7 +77,7 @@ const leadWork = `Answer short things yourself: a question, a status, a quick fa
 	`(2) Hand the work to the channel's members: the agents of the channel follow its threads too (list_members). ` +
 	`Post in the new thread (post_task_message on it, session_id %[3]d) one short line that writes the handle of the member whose job it is and what to do ("@coder build what this thread's description asks"): that wakes it. ` +
 	`The members decide among themselves who else is needed (a spec agent, if one is a member, decides whether a request needs checking first); don't plan their steps for them. ` +
-	`Don't start a workflow (start_workflow) unless the user asks for one: a workflow the message names is the one to run. ` +
+	`You can't start a workflow in Channels (start_workflow, ready: true): only Jean starts one there; when the message asks for one, say in the thread which workflow should run, and he starts it. ` +
 	`With no member fit for the work, start_session on the thread with report_to %[3]d (skill_id when one of the user's skills fits, list_skills; a skill the message names is the one to use), and say in the channel in one line which agent was missing, so the user can invite one. ` +
 	`The thread's members and sessions post in the thread and the user's replies there go to them, not to you. ` +
 	`You get "Session #N … finished:", "failed:" or "asks:" from sessions you started with report_to, and "[#%[1]s] Thread #N …" when a thread's workflow is done or needs the user. ` +

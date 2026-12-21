@@ -83,7 +83,7 @@ You are woken only when a message is yours: your attention decided it, someone w
 
 // memberWorkRule is MemberNote's line on starting work.
 const (
-	memberMayStart = `You may start work yourself: create_task with parent_id the channel for a new thread, start_workflow or start_session on it. `
+	memberMayStart = `You may start work yourself: create_task with parent_id the channel for a new thread, start_session on it (only Jean starts a workflow in Channels). `
 	memberProposes = `You may not start work yourself (no new tasks, threads, workflows or sessions): when work should start, say so in the thread, and Jean or @lead starts it. `
 )
 

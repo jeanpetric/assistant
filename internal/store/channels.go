@@ -67,9 +67,6 @@ func channelNameErr(err error) error {
 const openChannel = `kind = 'channel' AND status != 'done' AND archived_at IS NULL`
 
 // jeanMessage is the condition of a task message (m) the user wrote.
-// MentionsJean reports whether the body tags the user (@jean).
-func MentionsJean(body string) bool { return mentionJean.MatchString(body) }
-
 const jeanMessage = `(m.session_id IS NULL AND m.author = '')`
 
 var (
@@ -77,6 +74,10 @@ var (
 	channelName   = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	mentionJean   = regexp.MustCompile(`(?i)(^|\W)@jean\b`)
 )
+
+// MentionsJean reports whether a message names the user: @jean, which
+// pings him in Channels.
+func MentionsJean(body string) bool { return mentionJean.MatchString(body) }
 
 // MaxChannelName is the longest a channel's name may be (Slack's limit).
 const MaxChannelName = 80
@@ -604,13 +605,13 @@ func (u unread) channelCounts(id int64) Counts {
 // threadCounts counts a thread's new replies; channelNotify is its
 // channel's notify level (default for #inbox). As a channel's, but a reply
 // in a followed thread notifies too, unless the channel is muted; a muted
-// thread shows nothing but questions, which notify.
+// thread shows nothing but questions and @jean, which notify.
 func (u unread) threadCounts(id int64, channelNotify string) Counts {
 	var c Counts
 	r := u.read(id)
 	for _, m := range u.msgs[id] {
 		if r.Notify == NotifyMuted {
-			if m.question {
+			if m.question || m.mention {
 				c.Unread++
 				c.Hard++
 			}

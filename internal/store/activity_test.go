@@ -231,15 +231,15 @@ func TestOpenQuestionNeedsASession(t *testing.T) {
 }
 
 // Questions open in channels and their threads are closed by the migration
-// of task #586, their sessions' waits cleared, every row kept; a workflow
-// session's question there and a plain task's stay open.
+// of task #586, their sessions' waits cleared, every row kept; a plain
+// task's stay open.
 func TestChannelQuestionsMigrationKeepsData(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := migrationWith(t, "AND task_id IN (SELECT id FROM tasks WHERE kind = 'channel' OR parent_id IS NOT NULL)")
+	n := migrationWith(t, "AND task_id IN (SELECT id FROM tasks WHERE kind = 'channel' OR parent_id IS NOT NULL);")
 	for _, m := range migrations[:n] {
 		if _, err := db.Exec(m); err != nil {
 			t.Fatal(err)
@@ -289,15 +289,15 @@ func TestChannelQuestionsMigrationKeepsData(t *testing.T) {
 	if len(byID) != 6 {
 		t.Fatalf("messages = %+v", byID)
 	}
-	for _, id := range []int64{10, 11, 12} {
+	for _, id := range []int64{10, 11, 12, 13} {
 		if m := byID[id]; m.AnsweredAt == nil || !m.Question {
 			t.Fatalf("channel question %d = %+v", id, m)
 		}
 	}
-	if byID[12].Body != "Held (decision #1): too costly." || byID[13].AnsweredAt != nil || byID[14].AnsweredAt != nil || byID[15].AnsweredAt != nil {
+	if byID[12].Body != "Held (decision #1): too costly." || byID[14].AnsweredAt != nil || byID[15].AnsweredAt != nil {
 		t.Fatalf("messages = %+v", byID)
 	}
-	for id, want := range map[int64]string{1: "", 2: "", 3: "asked a question on the task", 4: "asked a question on the task", 5: "needs permission for Bash"} {
+	for id, want := range map[int64]string{1: "", 2: "", 3: "", 4: "asked a question on the task", 5: "needs permission for Bash"} {
 		if sess, err := s.Session(ctx, id); err != nil || sess.NeedsInput != want {
 			t.Fatalf("session %d needs %q, want %q (%v)", id, sess.NeedsInput, want, err)
 		}

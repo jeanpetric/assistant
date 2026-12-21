@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -185,7 +186,8 @@ func (s *Server) mcpTools() []mcpTool {
 		{
 			Name: "create_task",
 			Description: "Add a task to the end of a project's backlog (the first project if project_id is left out). With ready: true it is made ready at once: its kind's workflow starts; " +
-				"ready_error in the result says why it could not, and the task stays in the backlog then. Make a task ready only when the user asked for the work to start.",
+				"ready_error in the result says why it could not, and the task stays in the backlog then. Make a task ready only when the user asked for the work to start; " +
+				"a thread of a channel is never made ready by an agent (only the user starts a workflow in Channels).",
 			InputSchema: schema([]string{"title"}, map[string]any{
 				"title": prop("string", "Short title"), "description": prop("string", "Markdown description"), "project_id": pProjectID,
 				"kind": pKind, "workdir": pWorkdir, "due_at": pDueAt, "fields": pFields, "context_from": pContextFrom,
@@ -954,7 +956,7 @@ func (s *Server) mcpTools() []mcpTool {
 			Name: "start_workflow",
 			Description: "Make the task ready: the workflow of its kind (the built-in Conversation if it has none) starts on it, the task is running and the first phase's steps start; " +
 				"prompt, if given, is the first message of its conversation. While it runs, the workflow alone sets the task's status: needs_you when it waits for the user, review once it is done. " +
-				"Only when the user asked for it.",
+				"Only when the user asked for it. Not on a channel or one of its threads: only the user starts a workflow in Channels (an agent's call is refused).",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID, "prompt": prop("string", "The first message of the workflow's conversation (default: the task with its context)")}),
 			call:        byID("POST", "/api/tasks/%d/ready", "task_id", true),
 		},
@@ -1154,7 +1156,7 @@ func (s *Server) callTool(r *http.Request, name string, args mcpArgs) (map[strin
 	if body != nil {
 		json.NewEncoder(&buf).Encode(body)
 	}
-	sub, err := http.NewRequestWithContext(r.Context(), method, path, &buf)
+	sub, err := http.NewRequestWithContext(context.WithValue(r.Context(), agentCall{}, true), method, path, &buf)
 	if err != nil {
 		return nil, err
 	}
@@ -1281,4 +1283,30 @@ func teamProps(extra map[string]any) map[string]any {
 		p[k] = v
 	}
 	return p
+}
+
+// agentCall marks a request an agent made through a tool, not the user.
+type agentCall struct{}
+
+// byAgent reports whether an agent made the request through a tool.
+func byAgent(ctx context.Context) bool { v, _ := ctx.Value(agentCall{}).(bool); return v }
+
+// errAgentWorkflowInChannels refuses an agent's start of a workflow in
+// Channels: only the user starts one there.
+var errAgentWorkflowInChannels = badRequest{"only Jean starts a workflow in Channels (a channel or one of its threads): say in the thread what should start, and he starts it"}
+
+// agentMayStart refuses an agent's start of the task's workflow when the
+// task is in Channels.
+func (s *Server) agentMayStart(ctx context.Context, taskID int64) error {
+	if !byAgent(ctx) {
+		return nil
+	}
+	t, err := s.app.Store.Task(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if s.app.InChannels(ctx, t) {
+		return errAgentWorkflowInChannels
+	}
+	return nil
 }

@@ -210,3 +210,38 @@ func TestConversationAPI(t *testing.T) {
 	}
 	c.app.Wait()
 }
+
+// Only the user starts a workflow in Channels: an agent's start_workflow or
+// create_task ready: true on a channel's thread is refused, the user's
+// own start goes on (task #586).
+func TestAgentStartsNoWorkflowInChannels(t *testing.T) {
+	c := newClient(t)
+	c.do("PUT", "/api/workflows/coding", map[string]any{"name": "Coding", "phases": []any{
+		map[string]any{"steps": []any{map[string]any{"name": "OK?", "type": "gate"}}}}}, 200, nil)
+	var ch, th, loose store.Task
+	c.do("POST", "/api/channels", map[string]any{"name": "ops"}, 201, &ch)
+	c.do("POST", "/api/tasks", map[string]any{"title": "Fix it", "kind": "coding", "parent_id": ch.ID}, 201, &th)
+	c.do("POST", "/api/tasks", map[string]any{"title": "Loose", "kind": "coding"}, 201, &loose)
+
+	for _, id := range []int64{th.ID, ch.ID} {
+		if out, isErr := c.tool("start_workflow", map[string]any{"task_id": id}); !isErr || !strings.Contains(out, "only Jean starts a workflow in Channels") {
+			t.Fatalf("start_workflow on %d = %s", id, out)
+		}
+	}
+	out, isErr := c.tool("create_task", map[string]any{"title": "Another", "kind": "coding", "parent_id": ch.ID, "ready": true})
+	if isErr || !strings.Contains(out, "only Jean starts a workflow in Channels") || !strings.Contains(out, `"status":"backlog"`) {
+		t.Fatalf("create_task ready = %s", out)
+	}
+	// Elsewhere an agent still may; the user may anywhere.
+	if out, isErr := c.tool("start_workflow", map[string]any{"task_id": loose.ID}); isErr {
+		t.Fatalf("start_workflow on a plain task = %s", out)
+	}
+	var st struct {
+		Run *store.WorkflowRun `json:"run"`
+	}
+	c.do("POST", "/api/tasks/"+itoa(th.ID)+"/ready", nil, 200, nil)
+	c.do("GET", "/api/tasks/"+itoa(th.ID)+"/workflow", nil, 200, &st)
+	if st.Run == nil {
+		t.Fatal("the user's start made no run")
+	}
+}

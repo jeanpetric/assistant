@@ -447,7 +447,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	out := createdTask{Task: t}
 	if in.Ready {
-		if _, err := s.app.Ready(r.Context(), t.ID, ""); err != nil {
+		if err := s.agentMayStart(r.Context(), t.ID); err != nil {
+			out.ReadyError = err.Error()
+		} else if _, err := s.app.Ready(r.Context(), t.ID, ""); err != nil {
 			out.ReadyError = err.Error()
 		}
 		if out.Task, err = s.app.Store.Task(r.Context(), t.ID); err != nil {
