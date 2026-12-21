@@ -42,10 +42,6 @@ type TaskMessage struct {
 	// message's task (see app.React); an agent puts 👀 (Looked) on the
 	// user's message it takes up.
 	Reactions []Reaction `json:"reactions"`
-	// Working names the agents still at work on the message: their 👀 is
-	// on it and their session's turn is running (filled in by the API's
-	// channel and thread views, see app.MarkWorking).
-	Working []string `json:"working,omitempty"`
 }
 
 const taskMessageCols = `m.id, m.task_id, m.session_id, m.author, COALESCE(s.title, ''),

@@ -343,7 +343,6 @@ function chatMessageEl(m, { first, onThread, onReply, isNew }) {
       : h('span', { class: 'chat-msg-time muted small', title: fmtTime(m.created_at) }, clock(m.created_at)),
     body,
     m.question ? h('span', { class: 'badge' + (open ? ' needs-input' : '') }, open ? '✋ question' : 'answered') : null,
-    workingEl(m.working),
     m.thread ? threadSummaryEl(m.thread, onThread) : null,
     m.proposal ? proposalCard(m.proposal) : null);
   el.msgId = m.id;
@@ -358,14 +357,6 @@ function chatMessageEl(m, { first, onThread, onReply, isNew }) {
     onclick: e => { e.stopPropagation(); reactionPicker(el, m, reactions); } }, '☺') : null;
   if (reply || edit || react) el.append(h('div', { class: 'chat-actions' }, react, reply, edit));
   return el;
-}
-
-// The agents still at work on the message (their 👀 is on it and their turn runs), so a message
-// without a thread of its own shows it too.
-function workingEl(working) {
-  if (!working?.length) return null;
-  return h('div', { class: 'chat-working muted small' }, h('span', { class: 'chat-working-dot' }),
-    `${working.join(', ')} ${working.length === 1 ? 'is' : 'are'} working on it…`);
 }
 
 // The emoji offered to react with; ✅ marks the message's task done and retires it (archives it).

@@ -184,9 +184,6 @@ func (s *Server) channelMessages(w http.ResponseWriter, r *http.Request) {
 			ptrs[i] = &msgs[i].TaskMessage
 		}
 		err = s.withProposals(r, ptrs...)
-		if err == nil {
-			err = s.app.MarkWorking(ctx, ptrs...)
-		}
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -208,9 +205,6 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 			ptrs = append(ptrs, &t.Replies[i])
 		}
 		err = s.withProposals(r, ptrs...)
-		if err == nil {
-			err = s.app.MarkWorking(r.Context(), ptrs...)
-		}
 	}
 	if err != nil {
 		writeErr(w, err)
