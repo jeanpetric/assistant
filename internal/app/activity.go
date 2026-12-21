@@ -90,11 +90,12 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 		return PostedMessage{}, err
 	}
 	// In Channels a session asks the user by name, as in Slack: its question
-	// is a plain message that names him, and any of its messages that names
-	// him pings him once (the first post, not again on the way to a thread).
+	// is a plain message that names him (a workflow's step or fixer still
+	// asks), and any of its messages that names him pings him once (the
+	// first post, not again on the way to a thread).
 	ping := false
 	if m.SessionID != nil && !o.pinged && a.InChannels(ctx, task) {
-		if m.Question {
+		if m.Question && !a.workflowSession(ctx, *m.SessionID) {
 			m.Question, m.Body = false, tagJean(m.Body)
 		}
 		ping, o.pinged = store.MentionsJean(m.Body), true
@@ -369,16 +370,29 @@ func (a *App) InChannels(ctx context.Context, task store.Task) bool {
 	return err == nil && parent.Kind == store.KindChannel
 }
 
-// inChannel reports whether the session is on a task in Channels: there no
-// question waits on the user (see PostTaskMessage), and a turn that ends
-// asking leaves no needs_input.
+// inChannel reports whether the session is on a task in Channels and no
+// workflow's step or fixer: there no question waits on the user (see
+// PostTaskMessage), and a turn that ends asking leaves no needs_input. A
+// workflow's session keeps its questions, which its run waits on by design.
 func (a *App) inChannel(ctx context.Context, sess store.Session) bool {
-	if sess.TaskID == 0 {
+	if sess.TaskID == 0 || sess.Trigger == WorkflowTrigger {
 		return false
 	}
 	t, err := a.Store.Task(ctx, sess.TaskID)
 	return err == nil && a.InChannels(ctx, t)
 }
+
+// workflowSession reports whether the session is a workflow's step or
+// fixer, which asks the user with questions even in Channels.
+func (a *App) workflowSession(ctx context.Context, id int64) bool {
+	sess, err := a.Store.Session(ctx, id)
+	return err == nil && sess.Trigger == WorkflowTrigger
+}
+
+// MentionedYou joins who named the user (@jean) and the message in the
+// notification of a mention: "@coder mentioned you: …". The Channels app
+// knows a mention's notification by it.
+const MentionedYou = " mentioned you: "
 
 // pingJean notifies the user of a session's message in Channels that names
 // him (@jean), as Slack does a mention: also in a thread that is done.
@@ -391,7 +405,7 @@ func (a *App) pingJean(ctx context.Context, sessionID int64, body string) {
 	if sess.TaskID != 0 {
 		taskID = &sess.TaskID
 	}
-	a.Store.NotifyMention(ctx, taskID, &sess.ID, fmt.Sprintf("%s mentioned you: %s", sess.Title, body))
+	a.Store.NotifyMention(ctx, taskID, &sess.ID, sess.Title+MentionedYou+body)
 }
 
 // tagJean makes sure the body tags the user, so a message that would have

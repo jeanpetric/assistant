@@ -437,11 +437,35 @@ function drawBadge() {
   fav.href = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#4a154b"/><text x="28" y="48" font-family="Helvetica,Arial" font-size="40" font-weight="700" fill="#fff" text-anchor="middle">#</text>${mark}</svg>`);
 }
 
-// A silent system notification for each thing that newly notifies.
-function announceHard() {
+// The key (as hardItems') of what the user is looking at: nothing notifies of it.
+const lookingKey = () => document.hasFocus() ? (chat.cur.thread ? 't' + chat.cur.thread : chat.cur.view === 'channel' ? 'c' + chat.cur.id : '') : '';
+
+// What a notification of a mention of the user says (see App.pingJean): "@coder mentioned you: …".
+const MENTIONED = ' mentioned you: ';
+
+// A mention of the user (@jean) pings as a question used to: a system notification with sound for
+// each new one since the last poll (none on the first), tagged as the board app's so the system
+// shows it once with both open. It returns the keys of what they are about, which announceHard
+// then leaves alone.
+function announceMentions(notes) {
+  const fresh = chat.lastNoteId == null ? [] : notes.filter(n => n.id > chat.lastNoteId && n.message.includes(MENTIONED) && n.task_id);
+  chat.lastNoteId = notes.reduce((m, n) => Math.max(m, n.id), chat.lastNoteId ?? 0);
+  const keys = new Set(fresh.flatMap(n => ['t' + n.task_id, 'c' + n.task_id]));
+  if (!('Notification' in window) || Notification.permission !== 'granted') return keys;
+  const looking = lookingKey();
+  for (const n of fresh.reverse()) {
+    if (looking === 't' + n.task_id || looking === 'c' + n.task_id) continue;
+    const x = new Notification(n.message, { body: n.task_title || '', tag: 'assistant-' + n.id });
+    x.onclick = () => { window.focus(); go('#/task/' + n.task_id); };
+  }
+  return keys;
+}
+
+// A silent system notification for each thing that newly notifies, but what a mention announced
+// already (the keys in pinged).
+function announceHard(pinged = new Set()) {
   const now = hardItems(chat.data);
-  const looking = document.hasFocus() ? (chat.cur.thread ? 't' + chat.cur.thread : chat.cur.view === 'channel' ? 'c' + chat.cur.id : '') : '';
-  const fresh = freshHard(chat.seenHard, now, looking);
+  const fresh = freshHard(chat.seenHard, now, lookingKey()).filter(x => !pinged.has(x.key));
   chat.seenHard = now;
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
   for (const x of fresh) {
@@ -1303,14 +1327,16 @@ async function agentsPage(id) {
 
 async function refreshChat() {
   try {
-    const [lists, threads] = await Promise.all([api('GET', '/api/channels'), api('GET', '/api/threads')]);
+    const [lists, threads, notes] = await Promise.all([api('GET', '/api/channels'), api('GET', '/api/threads'),
+      api('GET', '/api/notifications?unread=1').catch(() => null)]);
+    chat.notes = notes;
     const d = { channels: lists.channels, inbox: lists.inbox, threads, projects: lists.projects || [] };
     d.workspace = pickWorkspace(d, chat.data.workspace || recall('chat.workspace'));
     chat.data = d;
   } catch (_) { return; /* server restarting */ }
   drawSidebar();
   drawBadge();
-  announceHard();
+  announceHard(chat.notes ? announceMentions(chat.notes) : new Set());
   chat.page?.syncNotify?.();
 }
 

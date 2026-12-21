@@ -151,6 +151,10 @@ func TestSoftLimitsAndBackstop(t *testing.T) {
 	if q := msgs[len(msgs)-1]; q.Question || q.Body != "@jean @lead paused @reviewer and @dev after 4 rounds, going in circles: the same null check back and forth. How should they go on?" {
 		t.Fatalf("loop line = %+v", q)
 	}
+	// It pings him as an agent's mention does.
+	if ns, _ := a.Store.Notifications(ctx, true); len(ns) == 0 || ns[0].Message != SystemAuthor+MentionedYou+msgs[len(msgs)-1].Body || ns[0].TaskID == nil || *ns[0].TaskID != f.th.ID {
+		t.Fatalf("loop notification = %+v", ns)
+	}
 	if p := f.pair(t); !p.Paused {
 		t.Fatalf("loop left the pair going: %+v", p)
 	}
@@ -190,6 +194,9 @@ func TestSoftLimitsAndBackstop(t *testing.T) {
 	if q := msgs[len(msgs)-1]; q.Question || q.Body != want {
 		t.Fatalf("hold line = %+v", q)
 	}
+	if ns, _ := a.Store.Notifications(ctx, true); len(ns) == 0 || ns[0].Message != SystemAuthor+MentionedYou+want {
+		t.Fatalf("hold notification = %+v", ns)
+	}
 	stuck := f.post(t, f.revS, "@dev finding 7")
 	if f.woke(t, f.dev.ID, stuck.ID) != nil {
 		t.Fatal("a held thread woke a member")
@@ -219,6 +226,9 @@ func TestSoftLimitsAndBackstop(t *testing.T) {
 	msgs, _ = a.Store.TaskMessages(ctx, f.th.ID)
 	if q := msgs[len(msgs)-1]; q.Question || !strings.HasPrefix(q.Body, "Jean paused @reviewer and @dev") || strings.Contains(q.Body, "@jean") {
 		t.Fatalf("Jean's loop line = %+v", q)
+	}
+	if ns, _ := a.Store.Notifications(ctx, true); len(ns) > 0 && strings.HasPrefix(ns[0].Message, "Channels mentioned you: Jean paused") {
+		t.Fatalf("Jean's own line pinged him: %+v", ns[0])
 	}
 }
 
