@@ -356,7 +356,18 @@ await membersBtn.fire('click');
 eq(pop.classList.contains('hidden'), false, 'popover open');
 const rows = pop.querySelectorAll('.chat-member');
 eq(rows.map(r => r.text.replace('Remove', '').trim()), ['You', "@leadthe channel's router, in every channel", '@devwith @coding', '@qapaused'], 'member rows');
-eq(find(pop, x => x.tag === 'datalist').children.map(o => o.value), ['@coding', '@dev'], 'invite suggestions');
+// The invite box's picker: agents and teams not yet in the channel (nor @lead), filtered as you type.
+const inviteBox = find(pop, x => x.tag === 'input');
+const invitePick = find(pop, x => x.classList.contains('chat-mention'));
+const picked = l => l.querySelectorAll('.chat-mention-item').map(x => x.children[0].text);
+await new Promise(r => setTimeout(r));
+eq([invitePick.classList.contains('hidden'), picked(invitePick)], [false, ['@coding']], 'invite picker on open');
+inviteBox.value = 'zz'; await inviteBox.fire('input');
+eq(invitePick.classList.contains('hidden'), true, 'no match hides it');
+inviteBox.value = '@cod'; await inviteBox.fire('input');
+await inviteBox.fire('keydown', { key: 'Enter' });
+eq([inviteBox.value, invitePick.classList.contains('hidden')], ['@coding ', true], 'Enter picks the handle');
+inviteBox.value = '';
 replies['DELETE /api/tasks/10/members/%40dev'] = { agents: ['@dev'] };
 calls.length = 0;
 await find(rows[2], x => x.tag === 'button').fire('click');
@@ -366,6 +377,34 @@ inviteInput.value = '@qa';
 calls.length = 0;
 await find(pop, x => x.tag === 'button' && x.text === 'Invite').fire('click');
 eq(calls[0], ['POST', '/api/tasks/10/members', { handle: '@qa' }], 'Invite');
+
+// @-mentions in the message box.
+eq(mentionAt('hi @co', 6), { start: 3, query: 'co' }, 'mention at caret');
+eq(mentionAt('@', 1), { start: 0, query: '' }, 'bare @');
+eq(mentionAt('mail a@b', 8), null, 'email is no mention');
+eq(mentionAt('@dev done', 9), null, 'closed mention');
+const roster = [{ handle: '@lead', name: 'Lead' }, { handle: '@coder', name: 'Coder' }, { handle: '@qa', name: 'Quality' }, { handle: '@review-code', name: 'Code reviewer' }];
+eq(agentMatches(roster, 'co').map(x => x.handle), ['@coder', '@review-code'], 'matches by handle, prefix first');
+eq(agentMatches(roster, 'qual').map(x => x.handle), ['@qa'], 'matches by name');
+eq(agentMatches(roster, '').length, 4, 'empty query lists all');
+const ta = box, menu = find(p.el, x => x.classList.contains('chat-mention') && x.classList.contains('up'));
+ta.value = 'ask @'; ta.selectionStart = 5;
+await ta.fire('input');
+eq([menu.classList.contains('hidden'), picked(menu)], [false, ['@lead', '@dev', '@coding']], 'composer dropdown');
+await ta.fire('keydown', { key: 'ArrowDown' });
+eq(menu.querySelectorAll('.selected').map(x => x.children[0].text), ['@dev'], 'arrow moves');
+calls.length = 0;
+await ta.fire('keydown', { key: 'Tab' });
+eq([ta.value, menu.classList.contains('hidden'), calls.length], ['ask @dev ', true, 0], 'Tab inserts, sends nothing');
+ta.value = 'x @'; ta.selectionStart = 3;
+await ta.fire('input');
+await ta.fire('keydown', { key: 'Escape' });
+eq(menu.classList.contains('hidden'), true, 'Esc closes');
+ta.value = 'x @l'; ta.selectionStart = 4;
+await ta.fire('input');
+find(menu, x => x.classList.contains('chat-mention-item')).fire('mousedown');
+eq(ta.value, 'x @lead ', 'click picks');
+ta.value = '';
 
 // A proposal card: a new agent, Create / Edit… / Dismiss; an edit shows what it was.
 const prop = { id: 9, status: 'pending', reason: 'Jean asked', agent: { handle: '@qa', role: 'tests PRs', instructions: 'test it', skills: [] } };

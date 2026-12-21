@@ -99,6 +99,23 @@ function fuzzyRank(text, q) {
   return 3;
 }
 
+// The @-mention being typed at caret: '@co' right after the start, a space or '(' → { start, query: 'co' };
+// none (an email, a handle already closed by a space) gives null.
+function mentionAt(text, caret) {
+  const before = String(text || '').slice(0, caret ?? String(text || '').length);
+  const m = /(^|[\s(,])@([\w-]*)$/.exec(before);
+  return m ? { start: before.length - m[2].length - 1, query: m[2] } : null;
+}
+
+// Agents (and teams) matching what is typed after @, the best first: by handle, then by name; at most limit.
+function agentMatches(xs, q, limit = 8) {
+  return (xs || []).map((x, i) => {
+    const a = fuzzyRank(x.handle.replace(/^@/, ''), q), b = x.name ? fuzzyRank(x.name, q) : -1;
+    const r = a < 0 ? (b < 0 ? -1 : b + 4) : a;
+    return [r, i, x];
+  }).filter(([r]) => r >= 0).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, limit).map(([, , x]) => x);
+}
+
 // The ⌘K switcher's items: the sidebar's entries and the done channels, then the recent threads
 // (tasks that are not channels nor archived, the latest first).
 function switcherItems(d, allChannels, recent) {
@@ -458,12 +475,89 @@ function routedToast(res) {
   else if (r.started) toast(`Started session #${r.session_id} for it`);
 }
 
+// Agents and teams, for @-mentions and invites: loaded once per page load.
+let mentionablesP = null;
+function mentionables() {
+  if (!mentionablesP) {
+    mentionablesP = Promise.all([api('GET', '/api/agents'), api('GET', '/api/teams')])
+      .then(([agents, teams]) => [...(agents || []).map(a => ({ ...a, kind: 'agent' })), ...(teams || []).map(t => ({ ...t, kind: 'team', role: t.name || 'team' }))])
+      .catch(err => { mentionablesP = null; throw err; });
+  }
+  return mentionablesP;
+}
+
+// A dropdown of agents under (or above) an input, Slack-like: ↑↓ move, Enter or Tab picks, Esc
+// closes, a click picks; the caller runs update on input. query(input) says what is being typed ({ start, query } or null), only
+// filters the list (an agent invited, say), insert(x, at) puts the chosen one in.
+function agentPicker(input, { query, only = () => true, insert, up = false }) {
+  const list = h('ul', { class: 'chat-mention' + (up ? ' up' : '') + ' hidden', role: 'listbox' });
+  let items = [], sel = 0, at = null, seq = 0;
+  const open = () => !list.classList.contains('hidden');
+  const close = () => { list.classList.add('hidden'); items = []; at = null; };
+  const draw = () => list.replaceChildren(...items.map((x, i) => h('li', {
+    class: 'chat-mention-item' + (i === sel ? ' selected' : '') + (x.paused ? ' muted' : ''), role: 'option',
+    onmousedown: e => { e.preventDefault(); pick(i); },
+  }, h('strong', {}, x.handle), x.kind === 'team' ? h('span', { class: 'badge' }, 'team') : null,
+    x.name && x.name !== x.handle ? h('span', {}, x.name) : null,
+    x.role ? h('span', { class: 'muted small' }, x.role) : null)));
+  const pick = i => {
+    const x = items[i];
+    if (!x) return;
+    const where = at;
+    close();
+    insert(x, where);
+  };
+  const update = async () => {
+    const q = query(input);
+    if (!q) { close(); return; }
+    const my = ++seq;
+    let xs;
+    try { xs = await mentionables(); } catch { return; }
+    if (my !== seq) return;
+    at = q;
+    items = agentMatches(xs.filter(only), q.query);
+    sel = 0;
+    if (!items.length) { list.classList.add('hidden'); return; }
+    draw();
+    list.classList.remove('hidden');
+  };
+  // Returns true when the key was the picker's.
+  const key = e => {
+    if (!open() || e.isComposing) return false;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      draw();
+    } else if (e.key === 'Enter' || e.key === 'Tab') pick(sel);
+    else if (e.key === 'Escape') { close(); e.stopPropagation(); }
+    else return false;
+    e.preventDefault();
+    return true;
+  };
+  input.addEventListener('blur', close);
+  return { el: list, key, update, close, isOpen: open };
+}
+
+// Puts text in place of input's value from start to the caret, the caret after it.
+function spliceInput(input, start, text) {
+  const caret = input.selectionStart ?? input.value.length;
+  input.value = input.value.slice(0, start) + text + input.value.slice(caret);
+  const end = start + text.length;
+  input.setSelectionRange?.(end, end);
+  input.focus();
+}
+
 function composer({ placeholder, send, editLast }) {
   const input = h('textarea', { rows: 1, placeholder, class: 'chat-input' });
   const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 240) + 'px'; };
   let busy = false;
-  input.addEventListener('input', grow);
+  const mention = agentPicker(input, {
+    up: true,
+    query: i => mentionAt(i.value, i.selectionStart),
+    insert: (x, at) => { spliceInput(input, at.start, x.handle + ' '); grow(); },
+  });
+  input.addEventListener('input', () => { grow(); mention.update(); });
   input.addEventListener('keydown', async e => {
+    if (mention.key(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -482,7 +576,7 @@ function composer({ placeholder, send, editLast }) {
       editLast();
     }
   });
-  return { el: h('div', { class: 'chat-composer' }, input, h('div', { class: 'muted small chat-composer-hint' }, 'Enter sends, ⇧Enter a new line, ↑ edits your last message, /invite @agent and /kick @agent')), input };
+  return { el: h('div', { class: 'chat-composer' }, mention.el, input, h('div', { class: 'muted small chat-composer-hint' }, 'Enter sends, ⇧Enter a new line, ↑ edits your last message, @ mentions an agent, /invite @agent and /kick @agent')), input, mention };
 }
 
 // Keeps a list scrolled to its end when it was there before a redraw.
@@ -816,16 +910,31 @@ async function slashCommand(taskId, body) {
 function memberList(taskId) {
   const el = h('div', { class: 'chat-members hidden' });
   const count = h('span', {}, '👤 2');
-  let shown = '', known = null;
-  const input = h('input', { type: 'text', placeholder: '@agent or @team', list: 'chat-handles-' + taskId, autocomplete: 'off', spellcheck: 'false' });
-  const handles = h('datalist', { id: 'chat-handles-' + taskId });
+  let shown = '', members = new Set();
+  const input = h('input', { type: 'text', placeholder: '@agent or @team', autocomplete: 'off', spellcheck: 'false' });
+  // The last word typed, with or without @, is what the picker searches.
+  const picker = agentPicker(input, {
+    query: i => {
+      const v = i.value.slice(0, i.selectionStart ?? i.value.length);
+      if (/[\s,]$/.test(v) && v.trim()) return null; // a handle just finished: Enter invites
+      const m = /@?([\w-]*)$/.exec(v);
+      return { start: v.length - m[0].length, query: m[1] };
+    },
+    only: x => !(x.kind === 'agent' && x.id === 1) && !members.has(x.handle),
+    insert: (x, at) => spliceInput(input, at.start, x.handle + ' '),
+  });
   const invite = async () => {
     if (!input.value.trim()) { input.focus(); return; }
     await slashCommand(taskId, '/invite ' + input.value.trim());
     input.value = '';
     await reload(true);
   };
-  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); invite(); } });
+  input.addEventListener('keydown', e => {
+    if (picker.key(e)) return;
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); invite(); }
+  });
+  input.addEventListener('input', picker.update);
+  input.addEventListener('focus', picker.update);
   const draw = ms => {
     count.textContent = '👤 ' + (ms.length + 2);
     el.replaceChildren(h('strong', {}, 'Members'),
@@ -836,23 +945,20 @@ function memberList(taskId) {
         m.team_handle ? h('span', { class: 'muted small' }, 'with ' + m.team_handle) : null,
         m.paused ? h('span', { class: 'badge' }, 'paused') : null,
         h('button', { class: 'ghost small', title: 'Remove from channel (/kick ' + m.handle + ')', onclick: async () => { await slashCommand(taskId, '/kick ' + m.handle); reload(true); } }, 'Remove'))),
-      h('div', { class: 'chat-member-invite' }, input, handles, h('button', { class: 'small', onclick: invite }, 'Invite')),
+      h('div', { class: 'chat-member-invite' }, h('div', { class: 'chat-member-pick' }, input, picker.el), h('button', { class: 'small', onclick: invite }, 'Invite')),
       h('p', { class: 'muted small' }, 'Also /invite @agent and /kick @agent in the message box; a team brings each of its agents.'));
   };
   const reload = async force => {
     const ms = await api('GET', `/api/tasks/${taskId}/members`) || [];
     const j = JSON.stringify(ms);
+    members = new Set(ms.map(m => m.handle));
     if (j !== shown || force) { shown = j; draw(ms); }
   };
   const toggle = async () => {
     el.classList.toggle('hidden');
     if (el.classList.contains('hidden')) return;
-    if (!known) {
-      const [agents, teams] = await Promise.all([api('GET', '/api/agents'), api('GET', '/api/teams')]);
-      known = [...(teams || []), ...(agents || []).filter(a => a.id !== 1)].map(x => x.handle);
-      handles.replaceChildren(...known.map(x => h('option', { value: x })));
-    }
     input.focus();
+    picker.update();
   };
   draw([]);
   return { el, count, toggle, reload };

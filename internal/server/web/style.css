@@ -600,7 +600,15 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-member { display: flex; align-items: center; gap: 8px; }
 .chat-member button { margin-left: auto; }
 .chat-member-invite { display: flex; gap: 6px; margin-top: 4px; }
-.chat-member-invite input { flex: 1; }
+.chat-member-pick { position: relative; flex: 1; display: flex; }
+.chat-member-pick input { flex: 1; }
+.chat-mention { position: absolute; left: 0; right: 0; top: 100%; z-index: 20; list-style: none; margin: 2px 0 0; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); max-height: 280px; overflow-y: auto; }
+.chat-mention.up { top: auto; bottom: 100%; margin: 0 0 4px; }
+.chat-mention.hidden { display: none; }
+.chat-mention-item { display: flex; align-items: baseline; gap: 8px; padding: 5px 8px; border-radius: var(--radius); cursor: pointer; white-space: nowrap; overflow: hidden; }
+.chat-mention-item .muted { overflow: hidden; text-overflow: ellipsis; }
+.chat-mention-item.selected { background: #1164a3; color: #fff; }
+.chat-mention-item.selected .muted { color: inherit; opacity: .8; }
 .chat-thread-members { margin-top: 4px; }
 .chat-proposal { margin: 6px 0 4px; padding: 8px 12px; border: 1px solid var(--border); border-left: 4px solid #4a154b; border-radius: var(--radius); max-width: 640px; display: flex; flex-direction: column; gap: 4px; }
 .chat-proposal.decided { opacity: .7; border-left-color: var(--border); }
@@ -658,7 +666,7 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-status.status-needs_you { color: var(--warn); border-color: var(--warn); }
 .chat-status.status-review { color: var(--accent); border-color: var(--accent); }
 .chat-status.status-done { color: var(--muted); }
-.chat-composer { margin: 0 16px; border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 8px; }
+.chat-composer { position: relative; margin: 0 16px; border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 8px; }
 .chat-input { width: 100%; border: 0; resize: none; outline: none; background: transparent; min-height: 22px; }
 .chat-composer-hint { padding: 4px 16px 10px; }
 .chat-archived { display: flex; align-items: center; gap: 10px; margin: 0 16px 12px; padding: 8px 10px; border-radius: var(--radius); background: var(--surface-2); }
