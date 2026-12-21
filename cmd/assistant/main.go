@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jeanpetric/assistant/internal/agent"
+	"github.com/jeanpetric/assistant/internal/agentfiles"
 	"github.com/jeanpetric/assistant/internal/app"
 	"github.com/jeanpetric/assistant/internal/config"
 	"github.com/jeanpetric/assistant/internal/server"
@@ -47,6 +48,7 @@ func main() {
 	flag.StringVar(&f.Tmux, "tmux", "", "tmux binary claude sessions on tasks run in, each in its own tmux session; \"\" (config only) runs them with claude -p (config: tmux)")
 	flag.IntVar(&f.IdleMinutes, "idle-minutes", 0, "stop a tmux session's claude after this many minutes without a turn; 0 never (config: idle_minutes, default 30)")
 	flag.StringVar(&f.Terminal, "terminal", "", "terminal app \"Open in terminal\" uses: Terminal, iTerm or Ghostty (config: terminal)")
+	flag.StringVar(&f.AgentsDir, "agents-dir", "", "directory keeping Channels' agents and teams as files, committed and pushed when in a git repository; empty: database only (config: agents_dir)")
 	flag.StringVar(&f.PushCheck, "push-check", "", "command run after a push to the PR of a channel's thread with members, e.g. a checker taking {{.Fields.pull_request}} (config: push_check)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: assistant [flags]\n       assistant [flags] sync <command> (assistant sync for the commands)\n")
@@ -105,6 +107,8 @@ func main() {
 			cfg.Terminal = f.Terminal
 		case "push-check":
 			cfg.PushCheck = f.PushCheck
+		case "agents-dir":
+			cfg.AgentsDir = config.ExpandHome(f.AgentsDir, home)
 		}
 	})
 	if flag.Arg(0) == "sync" {
@@ -175,6 +179,16 @@ func main() {
 		if err := a.RecoverBots(ctx); err != nil {
 			log.Printf("bots: %v", err)
 		}
+	}
+	if cfg.AgentsDir != "" && a.SyncRole != app.RoleHub {
+		// The agents' files: read in (or written out, the first time) before
+		// anything serves, then kept in step.
+		files := agentfiles.New(st, cfg.AgentsDir)
+		if _, err := files.Sync(ctx); err != nil {
+			log.Printf("agents_dir: %v", err)
+		}
+		st.SetAgentsHook(files.Kick)
+		go files.Run(ctx, 5*time.Second)
 	}
 	go a.RunScheduler(ctx, 5*time.Second)
 	if sc, err := slackClient(cfg.SlackTokenFile); err != nil {

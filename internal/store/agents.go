@@ -118,6 +118,7 @@ const (
 	AgentByUser     = "user"
 	AgentByProposal = "proposal"
 	AgentByRestore  = "restore"
+	AgentByFile     = "file" // read from its file in agents_dir
 )
 
 const agentCols = `a.id, a.handle, a.name, a.role, a.instructions, a.model, a.skills, a.can_start_work, a.paused, a.max_rounds,
@@ -277,6 +278,7 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent, source string, session
 	if err != nil {
 		return Agent{}, err
 	}
+	s.agentsChanged()
 	return s.Agent(ctx, id)
 }
 
@@ -288,6 +290,7 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent, source string, session
 	if err != nil {
 		return Agent{}, err
 	}
+	s.agentsChanged()
 	return s.Agent(ctx, a.ID)
 }
 
@@ -411,7 +414,11 @@ func (s *Store) DeleteAgent(ctx context.Context, id int64) error {
 	if id == LeadAgentID {
 		return AgentError{"@lead can't be deleted"}
 	}
-	return affected(s.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id))
+	err := affected(s.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id))
+	if err == nil {
+		s.agentsChanged()
+	}
+	return err
 }
 
 // ---- teams ----
@@ -563,13 +570,18 @@ func (s *Store) SaveTeam(ctx context.Context, t Team) (Team, error) {
 	if err != nil {
 		return Team{}, err
 	}
+	s.agentsChanged()
 	return s.Team(ctx, t.ID)
 }
 
 // DeleteTeam removes a team; its agents stay, and so do their memberships
 // (no longer noted as the team's).
 func (s *Store) DeleteTeam(ctx context.Context, id int64) error {
-	return affected(s.db.ExecContext(ctx, `DELETE FROM teams WHERE id = ?`, id))
+	err := affected(s.db.ExecContext(ctx, `DELETE FROM teams WHERE id = ?`, id))
+	if err == nil {
+		s.agentsChanged()
+	}
+	return err
 }
 
 // ---- members ----

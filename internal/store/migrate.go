@@ -1154,6 +1154,18 @@ UPDATE sessions SET needs_input = ''
 	WHERE needs_input IN ('asked a question on the task', 'asked a question')
 	AND task_id IN (SELECT id FROM tasks WHERE kind = 'channel' OR parent_id IS NOT NULL);
 `,
+	// Agents kept as files in a git repository (task #48, docs/channels.md):
+	// what this computer last read from or wrote to each file (path
+	// relative to agents_dir), as hashes of the file and of the agent or
+	// team it matched, so either side's changes are told apart. Local; only
+	// adds.
+	`
+CREATE TABLE agent_files (
+	path TEXT PRIMARY KEY,
+	file_hash TEXT NOT NULL,
+	db_hash TEXT NOT NULL
+);
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

@@ -21,11 +21,25 @@ type Store struct {
 	// onMessage is told of each message added to a task's thread here (see
 	// SetMessageHook); not of those sync brings.
 	onMessage func(TaskMessage)
+	// onAgents is told when an agent or team is saved or deleted here (see
+	// SetAgentsHook).
+	onAgents func()
 }
 
 // SetMessageHook makes fn hear of every message added to a task's thread on
 // this node, after it is saved; fn must not block.
 func (s *Store) SetMessageHook(fn func(TaskMessage)) { s.onMessage = fn }
+
+// SetAgentsHook makes fn hear of every agent or team created, saved or
+// deleted on this node, after it is saved; not of those sync brings. fn
+// must not block.
+func (s *Store) SetAgentsHook(fn func()) { s.onAgents = fn }
+
+func (s *Store) agentsChanged() {
+	if s.onAgents != nil {
+		s.onAgents()
+	}
+}
 
 func (s *Store) messageAdded(m TaskMessage) {
 	if s.onMessage != nil {

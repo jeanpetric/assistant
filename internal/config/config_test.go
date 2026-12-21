@@ -88,3 +88,17 @@ func TestLoadSlackTokenFile(t *testing.T) {
 		t.Fatalf("got %+v %v", c, err)
 	}
 }
+
+func TestLoadAgentsDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if c, err := Load(path, "/home/me"); err != nil || c.AgentsDir != "" {
+		t.Fatalf("default: %q %v", c.AgentsDir, err)
+	}
+	os.WriteFile(path, []byte(`{"agents_dir": "~/workspace/assistant/agents"}`), 0o600)
+	if c, err := Load(path, "/home/me"); err != nil || c.AgentsDir != "/home/me/workspace/assistant/agents" {
+		t.Fatalf("got %q %v", c.AgentsDir, err)
+	}
+	if got := ExpandHome("/abs/agents", "/home/me"); got != "/abs/agents" {
+		t.Fatalf("absolute: %q", got)
+	}
+}

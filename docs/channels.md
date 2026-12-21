@@ -299,6 +299,64 @@ who follow the conversation and step in when it is their job.
   the session hears your decision. A confirmed proposal is a revision with source `proposal`.
   `create_agent` / `update_agent` change agents at once (for sessions you ask directly).
 
+### Agents as files in a repository (`agents_dir`)
+
+With `agents_dir` set (config key, or `-agents-dir`; a leading `~/` is the home directory) the
+agents and teams live as Markdown files there too, so computers share them through git. Jean's
+are in this repository, `agents/` (`"agents_dir": "~/workspace/assistant/agents"`). Empty: the
+database only, as before.
+
+- **One file per agent**, `<handle without @>.md` (`qa.md`, `lead.md`), **per team**
+  `teams/<handle>.md`. The file's name is the handle. A frontmatter holds the settings, the body is
+  the instructions (a team's playbook):
+
+  ```
+  ---
+  name: QA
+  role: Tests what a thread's work changed
+  model: opus
+  skills: ["Front testing"]
+  can_start_work: false
+  paused: false
+  max_rounds: 0
+  daily_turns: 0
+  ---
+
+  ## How I work
+  …
+  ```
+
+  A team has `name`, `max_rounds` and `agents: ["@dev", "@qa"]` (handles, in the playbook's order).
+  Skills go by name. A skill this computer doesn't have is left out of the agent but stays in the
+  file. A key the app doesn't know, a bad value or a team naming an unknown agent leaves the file
+  unread: the agent stays as it was, the log says why (once), and fixing the file reads it in.
+  A file named like no handle (`Bad_Name.md`) is skipped; `README.md` is allowed.
+- **Shared and local.** The definition (the fields above) is shared. Ids, revisions, channel and
+  thread memberships, wakes, sessions and cost stay in each computer's database.
+- **Keeping them in step** (`internal/agentfiles`): a pass runs when the app starts (before it
+  serves), every 5 seconds, and soon after any save in the app. It compares each file and each
+  agent with what this computer last synced (`agent_files`, local: the hashes of both sides):
+  - a changed file is read in, as a revision with source `file`; a new file adds its agent; a
+    deleted file deletes its agent, with its memberships (`@lead` stays and its file is written
+    again);
+  - an agent changed in the app (a save, a confirmed proposal, a restore, `update_agent`) is
+    written out; a new one gets its file; a deleted one loses its file; a rename deletes the old
+    file and writes the new one. A file renamed by hand is a delete and a new agent;
+  - changed on both sides since the last pass: the file wins;
+  - **the first pass on a computer** (nothing synced yet) reads in every file, which wins over that
+    computer's agent of the same handle, and writes out the agents that have no file yet. That
+    is the migration: the first computer writes all its agents out; the next ones take the repo's.
+  - a directory with no agent files though some were synced (a branch from before `agents/`
+    checked out, the directory removed) deletes nothing: the pass stops and logs it.
+- **Git.** When `agents_dir` is in a git work tree, a pass that changed something commits the
+  directory's changes, and only them (`git add -A -- .`, `git commit -- .`: what else is staged
+  stays staged), on the branch checked out, as `agents: wrote qa.md, …`, and pushes
+  (`git push`, never asking for credentials). A failed commit or push is logged and tried again a
+  minute later. The app never pulls: `git pull` brings the other computers' changes, and the next
+  pass reads them in.
+- Don't keep agents in step both ways at once: with hub sync (docs/sync.md) the agents' tables
+  already travel between computers, so set `agents_dir` on one computer only, or not at all.
+
 ### How members follow a channel
 
 Every message added on this computer to a channel or a thread with members (yours, sessions',
