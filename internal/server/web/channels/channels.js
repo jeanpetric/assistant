@@ -8,7 +8,8 @@
 // Addresses: #/c/<id> a channel, #/c/inbox #inbox, #/unreads All unreads, #/threads Threads,
 // #/search/<query> search; any of them with /t/<task id> has that thread open in the panel on the
 // right, a channel with /m/<message id> shows that message. #/task/<id> (a link in a message) opens
-// the task's thread where it lives.
+// the task's thread where it lives. #/agents is the Agents page: #/agents/<id> an agent,
+// #/agents/new a new one, #/agents/team/<id> or #/agents/team/new a team.
 
 const chat = {
   data: { channels: [], inbox: { unread: 0, hard: 0 }, threads: [] },
@@ -32,6 +33,10 @@ function parseChatHash(hash) {
   let r = null, rest = [];
   if (parts[0] === 'c' && (parts[1] === 'inbox' || n(parts[1]))) { r = { view: 'channel', id: parts[1] === 'inbox' ? 'inbox' : n(parts[1]) }; rest = parts.slice(2); }
   else if (parts[0] === 'unreads' || parts[0] === 'threads') { r = { view: parts[0], id: 0 }; rest = parts.slice(1); }
+  else if (parts[0] === 'agents') {
+    const id = parts[1] === 'team' && (parts[2] === 'new' || n(parts[2])) ? 'team/' + parts[2] : parts[1] === 'new' || n(parts[1]) ? parts[1] : '';
+    return { view: 'agents', id, thread: 0 };
+  }
   else if (parts[0] === 'search') {
     let q = '';
     try { q = decodeURIComponent(parts[1] || ''); } catch (_) { q = parts[1]; }
@@ -46,6 +51,7 @@ function parseChatHash(hash) {
 
 // The address of a view, with a thread open in it or not.
 function chatHashOf(r, thread = r.thread) {
+  if (r.view === 'agents') return r.id ? '#/agents/' + r.id : '#/agents';
   const base = r.view === 'channel' ? `#/c/${r.id}` : r.view === 'search' ? `#/search/${encodeURIComponent(r.q || '')}` : `#/${r.view}`;
   return thread ? `${base}/t/${thread}` : base;
 }
@@ -241,6 +247,7 @@ function drawSidebar() {
       h('button', { class: 'ghost small', title: 'New channel (⌥N)', onclick: () => newChannelDialog() }, '+'),
       h('button', { class: 'ghost small', title: 'Keyboard shortcuts (?)', onclick: shortcutsDialog }, '?')),
     h('button', { class: 'chat-jump', onclick: () => chatSwitcher() }, 'Jump to…', hint('⌘K')),
+    h('a', { href: '#/agents', class: 'chat-agents-link' + (cur.view === 'agents' ? ' active' : '') }, 'Agents', hint('⌥⇧P')),
     h('nav', { class: 'chat-nav' }, entries.slice(0, 2).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.slice(2).map(item)),
     ...(perm ? [perm] : []));
 }
@@ -283,7 +290,8 @@ function chatMessageEl(m, { first, onThread, isNew }) {
       : h('span', { class: 'chat-msg-time muted small', title: fmtTime(m.created_at) }, clock(m.created_at)),
     body,
     m.question ? h('span', { class: 'badge' + (open ? ' needs-input' : '') }, open ? '✋ question' : 'answered') : null,
-    m.thread ? threadSummaryEl(m.thread, onThread) : null);
+    m.thread ? threadSummaryEl(m.thread, onThread) : null,
+    m.proposal ? proposalCard(m.proposal) : null);
   el.msgId = m.id;
   el.startEdit = () => startEdit(m, el, body);
   if (isMine(m) && m.id && !m.thread_task_id) {
@@ -347,7 +355,7 @@ function inboxList(msgs) {
 }
 
 // A message box: Enter sends, ⇧Enter a new line, ↑ in an empty one edits the last message of the
-// user's, / in an empty one opens search.
+// user's; /invite and /kick are commands (slashCommand).
 // routedToast says where a message went when that is news: a session it
 // could not reach, or one started for it (the router, phase 4).
 function routedToast(res) {
@@ -379,12 +387,9 @@ function composer({ placeholder, send, editLast }) {
     } else if (e.key === 'ArrowUp' && !input.value && editLast) {
       e.preventDefault();
       editLast();
-    } else if (e.key === '/' && !input.value) {
-      e.preventDefault();
-      chatSearch();
     }
   });
-  return { el: h('div', { class: 'chat-composer' }, input, h('div', { class: 'muted small chat-composer-hint' }, 'Enter sends, ⇧Enter a new line, ↑ edits your last message')), input };
+  return { el: h('div', { class: 'chat-composer' }, input, h('div', { class: 'muted small chat-composer-hint' }, 'Enter sends, ⇧Enter a new line, ↑ edits your last message, /invite @agent and /kick @agent')), input };
 }
 
 // Keeps a list scrolled to its end when it was there before a redraw.
@@ -414,19 +419,22 @@ async function channelPage(id) {
     class: 'chat-notify', title: 'How this channel notifies (⌥⇧U mutes)',
     onchange: async e => { await api('PUT', `/api/tasks/${id}/notify`, { notify: e.target.value }); refreshChat(); },
   });
-  const members = h('div', { class: 'chat-members hidden' }, h('strong', {}, 'Members'), h('div', {}, 'You'),
-    h('p', { class: 'muted small' }, 'Agents join channels as members in a later phase; for now the channel\'s tasks and their sessions do the work.'));
+  const members = inbox ? null : memberList(id);
   const head = h('header', { class: 'chat-head' },
     h('div', { class: 'chat-head-title' }, h('h2', {}, '# ', inbox ? 'inbox' : task.title),
       h('span', { class: 'muted small chat-topic' }, inbox ? 'Tasks that are in no channel: each is a thread. ⌥⇧M moves the open one to a channel.' : trunc(task.description || '', 140)),
       task && (task.status === 'done' || task.archived_at) ? h('span', { class: 'badge' }, task.archived_at ? 'archived' : 'done') : null),
     notifySel,
-    inbox ? null : h('button', { class: 'ghost small', title: 'Who is in this channel', onclick: () => members.classList.toggle('hidden') }, '👤 1'),
+    inbox ? null : h('button', { class: 'ghost small chat-members-btn', title: 'Who is in this channel', onclick: () => members.toggle() }, members.count),
     inbox ? null : h('a', { class: 'small', href: `/#/task/${id}`, target: 'assistant-board', title: 'The channel\'s task in the board app' }, 'Open in board ↗'),
-    members);
+    members?.el);
   const box = inbox ? null : composer({
     placeholder: `Message #${task.title}`,
-    send: async body => { routedToast(await api('POST', `/api/tasks/${id}/messages`, { body })); await reload(true); },
+    send: async body => {
+      if (await slashCommand(id, body)) { members.reload(); await reload(true); return; }
+      routedToast(await api('POST', `/api/tasks/${id}/messages`, { body }));
+      await reload(true);
+    },
     editLast: () => editLastIn(list),
   });
   const reload = async force => {
@@ -440,6 +448,7 @@ async function channelPage(id) {
         : [h('p', { class: 'muted chat-empty' }, inbox ? 'Nothing in #inbox.' : 'No messages yet. Say what this channel is about.')], first || force);
     }
     if (!inbox && document.hasFocus() && firstNew(page.messages, page.last_read_id)) await markRead();
+    members?.reload();
   };
   const markRead = async () => {
     if (inbox) await api('POST', '/api/channels/inbox/read');
@@ -547,7 +556,7 @@ async function threadPanel(taskId) {
   const el = h('div', { class: 'chat-thread-in' });
   const list = h('div', { class: 'chat-list' });
   const head = h('div', { class: 'chat-thread-head' });
-  let shown = '', lastRead = null, data = null, sessions = [];
+  let shown = '', lastRead = null, data = null, sessions = [], members = [];
   const draw = () => {
     const t = data.task;
     const where = t.parent_id ? chat.data.channels.find(c => c.id === t.parent_id)?.name || 'channel' : t.kind === 'channel' ? null : 'inbox';
@@ -561,10 +570,13 @@ async function threadPanel(taskId) {
         h('button', { class: 'ghost small', title: '⌥⇧U', onclick: () => toggleMute() }, data.notify === 'muted' ? 'Unmute' : 'Mute'),
         h('button', { class: 'ghost small', title: '⌥⇧M', onclick: () => moveToChannelDialog() }, 'Move…'),
         h('a', { class: 'small', href: `/#/task/${t.id}`, target: 'assistant-board', title: 'The task in the board app' }, 'Open task ↗'),
-        latest ? h('button', { class: 'ghost small', title: `Open session #${latest.id} in the terminal`, onclick: () => openTerminal(latest) }, 'Terminal') : null));
+        latest ? h('button', { class: 'ghost small', title: `Open session #${latest.id} in the terminal`, onclick: () => openTerminal(latest) }, 'Terminal') : null),
+      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', members.map(m => m.handle).join(', ')) : null);
   };
   const reload = async force => {
-    const [th, ss] = await Promise.all([api('GET', `/api/threads/${taskId}`), force || !data ? api('GET', `/api/sessions?task_id=${taskId}`) : sessions]);
+    const [th, ss, ms] = await Promise.all([api('GET', `/api/threads/${taskId}`), force || !data ? api('GET', `/api/sessions?task_id=${taskId}`) : sessions,
+      force || !data ? api('GET', `/api/tasks/${taskId}/members`).catch(() => []) : members]);
+    members = ms || [];
     data = th;
     sessions = ss || [];
     if (lastRead === null) lastRead = th.last_read_id;
@@ -587,6 +599,7 @@ async function threadPanel(taskId) {
   const box = composer({
     placeholder: 'Reply…',
     send: async body => {
+      if (await slashCommand(taskId, body)) { await reload(true); return; }
       const res = await api('POST', `/api/tasks/${taskId}/messages`, { body });
       if (res.answered_id) toast(res.queued ? 'Answer queued: the session is still working' : 'Answer sent: the session continues');
       else routedToast(res);
@@ -597,6 +610,253 @@ async function threadPanel(taskId) {
   await reload();
   el.append(head, list, box.el, hintEl);
   return { id: taskId, el, reload, toEnd: () => { list.scrollTop = list.scrollHeight; }, notify: () => data.notify, focus: () => box.input.focus() };
+}
+
+// ---------- agents and members ----------
+
+// A command typed in a message box: '/invite @qa @coding' → { cmd: 'invite', handles: ['@qa', '@coding'] };
+// an unknown one has error; a message that is no command gives null.
+function parseSlash(body) {
+  const m = /^\/(\S+)\s*([\s\S]*)$/.exec(String(body || '').trim());
+  if (!m) return null;
+  const cmd = m[1].toLowerCase();
+  if (cmd !== 'invite' && cmd !== 'kick' && cmd !== 'remove') return { error: `/${m[1]} is no command here: /invite @agent or /kick @agent` };
+  const handles = m[2].split(/[\s,]+/).filter(Boolean).map(x => x.startsWith('@') ? x.toLowerCase() : '@' + x.toLowerCase());
+  if (!handles.length) return { error: `/${cmd} needs an @agent or @team` };
+  return { cmd: cmd === 'remove' ? 'kick' : cmd, handles };
+}
+
+// Runs a command typed in the message box of a channel or thread; false: the body is a message.
+async function slashCommand(taskId, body) {
+  const c = parseSlash(body);
+  if (!c) return false;
+  if (c.error) { toast(c.error); return true; }
+  for (const handle of c.handles) {
+    try {
+      const res = c.cmd === 'invite'
+        ? await api('POST', `/api/tasks/${taskId}/members`, { handle })
+        : await api('DELETE', `/api/tasks/${taskId}/members/${encodeURIComponent(handle)}`);
+      const who = (res && res.agents || []).join(', ');
+      toast(c.cmd === 'invite' ? (who ? `${who} joined` : `${handle} is here already`) : `${who || handle} left`);
+    } catch (err) {
+      toast(`${handle}: ${err.message}`);
+    }
+  }
+  return true;
+}
+
+// A channel's members, in a popover under its header: you, @lead, the agents (with their team) and a
+// box to invite one; count is the header's button.
+function memberList(taskId) {
+  const el = h('div', { class: 'chat-members hidden' });
+  const count = h('span', {}, '👤 2');
+  let shown = '', known = null;
+  const input = h('input', { type: 'text', placeholder: '@agent or @team', list: 'chat-handles-' + taskId, autocomplete: 'off', spellcheck: 'false' });
+  const handles = h('datalist', { id: 'chat-handles-' + taskId });
+  const invite = async () => {
+    if (!input.value.trim()) { input.focus(); return; }
+    await slashCommand(taskId, '/invite ' + input.value.trim());
+    input.value = '';
+    await reload(true);
+  };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); invite(); } });
+  const draw = ms => {
+    count.textContent = '👤 ' + (ms.length + 2);
+    el.replaceChildren(h('strong', {}, 'Members'),
+      h('div', { class: 'chat-member' }, h('span', {}, 'You')),
+      h('div', { class: 'chat-member' }, h('a', { href: '#/agents/1' }, '@lead'), h('span', { class: 'muted small' }, 'the channel\'s router, in every channel')),
+      ...ms.map(m => h('div', { class: 'chat-member' + (m.paused ? ' muted' : '') },
+        h('a', { href: '#/agents/' + m.agent_id, title: m.role || null }, m.handle),
+        m.team_handle ? h('span', { class: 'muted small' }, 'with ' + m.team_handle) : null,
+        m.paused ? h('span', { class: 'badge' }, 'paused') : null,
+        h('button', { class: 'ghost small', title: 'Remove from channel (/kick ' + m.handle + ')', onclick: async () => { await slashCommand(taskId, '/kick ' + m.handle); reload(true); } }, 'Remove'))),
+      h('div', { class: 'chat-member-invite' }, input, handles, h('button', { class: 'small', onclick: invite }, 'Invite')),
+      h('p', { class: 'muted small' }, 'Also /invite @agent and /kick @agent in the message box; a team brings each of its agents.'));
+  };
+  const reload = async force => {
+    const ms = await api('GET', `/api/tasks/${taskId}/members`) || [];
+    const j = JSON.stringify(ms);
+    if (j !== shown || force) { shown = j; draw(ms); }
+  };
+  const toggle = async () => {
+    el.classList.toggle('hidden');
+    if (el.classList.contains('hidden')) return;
+    if (!known) {
+      const [agents, teams] = await Promise.all([api('GET', '/api/agents'), api('GET', '/api/teams')]);
+      known = [...(teams || []), ...(agents || []).filter(a => a.id !== 1)].map(x => x.handle);
+      handles.replaceChildren(...known.map(x => h('option', { value: x })));
+    }
+    input.focus();
+  };
+  draw([]);
+  return { el, count, toggle, reload };
+}
+
+// An agent proposal on a message: what would be made or changed, and Create / Edit / Dismiss.
+function proposalCard(p) {
+  const a = p.agent, cur = p.current;
+  const fields = [['role', 'Role'], ['name', 'Name'], ['model', 'Model'], ['can_start_work', 'May start work'], ['max_rounds', 'Soft limit'], ['paused', 'Paused']];
+  const changed = cur ? fields.filter(([k]) => JSON.stringify(a[k]) !== JSON.stringify(cur[k])) : fields.filter(([k]) => a[k] && k !== 'paused');
+  const instrChanged = !cur || a.instructions !== cur.instructions;
+  const decide = async (apply, agent) => {
+    await api('POST', `/api/proposals/${p.id}`, agent ? { apply, agent } : { apply });
+    toast(apply ? (cur ? `${a.handle} changed` : `${a.handle} created`) : 'Dismissed');
+    chat.page?.reload(true);
+    chat.panel?.reload(true);
+  };
+  return h('div', { class: 'chat-proposal' + (p.status !== 'pending' ? ' decided' : '') },
+    h('div', { class: 'chat-proposal-head' }, h('strong', {}, cur ? `Change ${cur.handle}` : `New agent ${a.handle}`),
+      p.status !== 'pending' ? h('span', { class: 'badge' }, p.status === 'applied' ? (cur ? 'applied' : 'created') : 'dismissed') : null),
+    p.reason ? h('div', { class: 'muted small' }, p.reason) : null,
+    ...changed.map(([k, label]) => h('div', { class: 'small' }, h('span', { class: 'muted' }, label + ': '), String(a[k]),
+      cur ? h('span', { class: 'muted' }, ` (was ${String(cur[k])})`) : null)),
+    instrChanged ? h('details', { open: !cur ? null : true }, h('summary', { class: 'small' }, cur ? 'New instructions' : 'Instructions'),
+      h('div', { class: 'md small' }, markdown(a.instructions || '(none)'))) : null,
+    p.status === 'pending' ? h('div', { class: 'chat-proposal-actions' },
+      h('button', { class: 'small', onclick: () => decide(true) }, cur ? 'Apply' : 'Create'),
+      h('button', { class: 'ghost small', onclick: () => agentDialog(a, { title: cur ? `Edit the change to ${cur.handle}` : `Edit ${a.handle}`, save: x => decide(true, x), saveLabel: cur ? 'Apply' : 'Create' }) }, 'Edit…'),
+      h('button', { class: 'ghost small', onclick: () => decide(false) }, 'Dismiss')) : null);
+}
+
+// The fields of an agent as a form; value() gives them back.
+function agentForm(a, skills) {
+  const v = x => x == null ? '' : String(x);
+  const f = {
+    handle: h('input', { type: 'text', value: v(a.handle), placeholder: '@qa', autocomplete: 'off', spellcheck: 'false', disabled: a.id === 1 ? true : null }),
+    name: h('input', { type: 'text', value: v(a.name), placeholder: 'Display name' }),
+    role: h('input', { type: 'text', value: v(a.role), placeholder: 'One line: their job' }),
+    instructions: h('textarea', { rows: 12, class: 'mono', placeholder: 'Markdown: how they work, when they step in and when not' }),
+    model: h('input', { type: 'text', value: v(a.model), placeholder: 'Model — the default when empty' }),
+    max_rounds: h('input', { type: 'number', min: 0, value: v(a.max_rounds || 0) }),
+    daily_turns: h('input', { type: 'number', min: 0, value: v(a.daily_turns || 0) }),
+    can_start_work: h('input', { type: 'checkbox' }),
+    paused: h('input', { type: 'checkbox' }),
+  };
+  f.instructions.value = a.instructions || '';
+  f.can_start_work.checked = !!a.can_start_work;
+  f.paused.checked = !!a.paused;
+  const picked = new Set(a.skills || []);
+  const skillBoxes = (skills || []).map(sk => {
+    const box = h('input', { type: 'checkbox' });
+    box.checked = picked.has(sk.id);
+    box.skillId = sk.id;
+    return h('label', { class: 'chat-skill', title: sk.description || null }, box, ' ', sk.name);
+  });
+  const el = h('div', { class: 'chat-agent-form' },
+    h('label', {}, 'Handle', f.handle), h('label', {}, 'Name', f.name), h('label', {}, 'Role', f.role),
+    h('label', {}, 'Instructions', f.instructions),
+    h('label', {}, 'Model', f.model),
+    h('fieldset', { class: 'chat-skills' }, h('legend', {}, 'Skills it runs'), ...(skillBoxes.length ? skillBoxes : [h('span', { class: 'muted small' }, 'No skills yet')])),
+    h('label', { class: 'chat-check' }, f.can_start_work, ' May start work (threads, workflows) on its own; off: it proposes, you confirm'),
+    h('label', { class: 'chat-check' }, f.paused, ' Paused: woken nowhere'),
+    h('label', {}, 'Soft limit of rounds a pair (0: the default, 3)', f.max_rounds),
+    h('label', {}, 'Full turns a day (0: the default)', f.daily_turns));
+  const value = () => ({
+    handle: a.id === 1 ? '@lead' : f.handle.value.trim(), name: f.name.value.trim(), role: f.role.value.trim(), instructions: f.instructions.value,
+    model: f.model.value.trim(), skills: skillBoxes.map(l => l.children[0]).filter(b => b.checked).map(b => b.skillId),
+    can_start_work: f.can_start_work.checked, paused: f.paused.checked, max_rounds: Number(f.max_rounds.value) || 0, daily_turns: Number(f.daily_turns.value) || 0,
+  });
+  return { el, value, fields: f };
+}
+
+// An agent's form in a dialog (a proposal's Edit…).
+async function agentDialog(a, { title, save, saveLabel }) {
+  const dlg = document.getElementById('dialog');
+  const form = agentForm(a, await api('GET', '/api/skills'));
+  dlg.replaceChildren(h('h2', {}, title), form.el, h('div', { class: 'dialog-actions' }, cancelButton(dlg),
+    h('button', { onclick: async () => { await save(form.value()); dlg.close(); } }, saveLabel || 'Save')));
+  dlg.showModal();
+}
+
+// ⌥⇧P: the Agents page, like Slack's People: agents and teams on the left, the chosen one on the right.
+async function agentsPage(id) {
+  const [agents, teams, skills, tpls] = await Promise.all([api('GET', '/api/agents'), api('GET', '/api/teams'), api('GET', '/api/skills'), api('GET', '/api/agent-templates')]);
+  const byId = new Map((agents || []).map(a => [a.id, a]));
+  const madeTeams = new Set((teams || []).map(t => t.handle));
+  const makeTeam = async handle => {
+    const made = await api('POST', '/api/teams', { handle, template: true });
+    toast(`${handle} made` + (made.created.length ? ` with ${made.created.map(a => a.handle).join(', ')}` : '') +
+      (made.missing_skills.length ? `; no skill called ${made.missing_skills.join(', ')}` : ''));
+    location.hash = '#/agents/team/' + made.team.id;
+    chat.pageKey = '';
+    chatRoute();
+  };
+  const reopen = hash => { chat.pageKey = ''; if (location.hash === hash) chatRoute(); else location.hash = hash; };
+  const list = h('nav', { class: 'chat-agents-list' },
+    h('div', { class: 'chat-sep' }, 'Agents'),
+    ...(agents || []).map(a => h('a', { href: '#/agents/' + a.id, class: 'chat-item' + (String(a.id) === id ? ' active' : '') + (a.paused ? ' muted' : '') },
+      h('span', { class: 'chat-item-name' }, a.handle), a.paused ? h('span', { class: 'badge' }, 'paused') : null)),
+    h('a', { href: '#/agents/new', class: 'chat-item' + (id === 'new' ? ' active' : '') }, '+ New agent'),
+    h('div', { class: 'chat-sep' }, 'Teams'),
+    ...(teams || []).map(t => h('a', { href: '#/agents/team/' + t.id, class: 'chat-item' + (id === 'team/' + t.id ? ' active' : '') }, h('span', { class: 'chat-item-name' }, t.handle))),
+    h('a', { href: '#/agents/team/new', class: 'chat-item' + (id === 'team/new' ? ' active' : '') }, '+ New team'),
+    ...(tpls?.teams || []).filter(t => !madeTeams.has(t.handle)).map(t => h('button', { class: 'ghost small chat-make-team', title: t.playbook, onclick: () => makeTeam(t.handle) }, `Make ${t.handle} from your skills`)));
+
+  let detail;
+  if (id === 'new') {
+    let form = agentForm({ skills: [] }, skills);
+    const holder = h('div', {}, form.el);
+    const tplSel = select([['', 'Blank'], ...(tpls?.agents || []).map((t, i) => [String(i), `${t.handle} — ${t.role}`])], '', {
+      onchange: e => { form = agentForm(e.target.value === '' ? { skills: [] } : tpls.agents[Number(e.target.value)], skills); holder.replaceChildren(form.el); },
+    });
+    detail = h('div', { class: 'chat-agent-detail' }, h('h2', {}, 'New agent'), h('label', {}, 'Start from a template', tplSel), holder,
+      h('div', { class: 'dialog-actions' }, h('button', { onclick: async () => { const a = await api('POST', '/api/agents', form.value()); await refreshChat(); reopen('#/agents/' + a.id); } }, 'Create')));
+  } else if (/^\d+$/.test(id)) {
+    const a = byId.get(Number(id)) || await api('GET', '/api/agents/' + id);
+    const form = agentForm(a, skills);
+    const revs = await api('GET', `/api/agents/${a.id}/revisions`) || [];
+    detail = h('div', { class: 'chat-agent-detail' },
+      h('h2', {}, a.handle, ' ', h('span', { class: 'muted small' }, a.role)),
+      h('div', { class: 'muted small' }, `In ${a.channels} channel${a.channels === 1 ? '' : 's'} or threads · ${a.sessions} session${a.sessions === 1 ? '' : 's'} · $${(a.cost_usd || 0).toFixed(2)}`),
+      form.el,
+      h('div', { class: 'dialog-actions' },
+        a.id === 1 ? null : h('button', { class: 'ghost danger', onclick: async () => { if (!confirm(`Delete ${a.handle}? It leaves every channel.`)) return; await api('DELETE', '/api/agents/' + a.id); reopen('#/agents'); } }, 'Delete'),
+        h('button', { onclick: async () => { await api('PATCH', '/api/agents/' + a.id, form.value()); toast('Saved'); reopen('#/agents/' + a.id); } }, 'Save')),
+      h('h3', {}, 'Revisions'),
+      h('div', { class: 'chat-revisions' }, ...revs.map((r, i) => h('div', { class: 'chat-revision' },
+        h('span', { class: 'small' }, fmtTime(r.created_at) || r.created_at), h('span', { class: 'muted small' }, r.source),
+        h('span', { class: 'small' }, trunc((r.agent.instructions || '').replace(/\s+/g, ' '), 80)),
+        i === 0 ? h('span', { class: 'muted small' }, 'current') : h('button', { class: 'ghost small', onclick: async () => { await api('POST', `/api/agents/${a.id}/revisions/${r.id}/restore`); toast('Restored'); reopen('#/agents/' + a.id); } }, 'Restore')))));
+  } else if (id.startsWith('team/')) {
+    const tid = id.slice(5);
+    const t = tid === 'new' ? { handle: '', name: '', playbook: '', max_rounds: 0, agents: [] } : (teams || []).find(x => String(x.id) === tid);
+    if (!t) detail = h('p', { class: 'muted' }, 'No such team.');
+    else {
+      const handle = h('input', { type: 'text', value: t.handle, placeholder: '@coding', autocomplete: 'off' });
+      const name = h('input', { type: 'text', value: t.name, placeholder: 'Display name' });
+      const playbook = h('textarea', { rows: 10, class: 'mono', placeholder: 'Markdown: who does what, in roughly which order' });
+      playbook.value = t.playbook || '';
+      const maxRounds = h('input', { type: 'number', min: 0, value: String(t.max_rounds || 0) });
+      const order = [...t.agents, ...(agents || []).map(a => a.id).filter(x => x !== 1 && !t.agents.includes(x))];
+      const boxes = order.map(aid => {
+        const box = h('input', { type: 'checkbox' });
+        box.checked = t.agents.includes(aid);
+        box.agentId = aid;
+        return h('label', { class: 'chat-skill' }, box, ' ', byId.get(aid)?.handle || '#' + aid);
+      });
+      const value = () => ({ handle: handle.value.trim(), name: name.value.trim(), playbook: playbook.value, max_rounds: Number(maxRounds.value) || 0,
+        agents: boxes.map(l => l.children[0]).filter(b => b.checked).map(b => b.agentId) });
+      detail = h('div', { class: 'chat-agent-detail' }, h('h2', {}, tid === 'new' ? 'New team' : t.handle),
+        h('label', {}, 'Handle', handle), h('label', {}, 'Name', name), h('label', {}, 'Playbook', playbook),
+        h('fieldset', { class: 'chat-skills' }, h('legend', {}, 'Agents'), ...boxes),
+        h('label', {}, 'Soft limit of its pairs (0: the agents\' or the default)', maxRounds),
+        h('div', { class: 'dialog-actions' },
+          tid === 'new' ? null : h('button', { class: 'ghost danger', onclick: async () => { if (!confirm(`Delete ${t.handle}? Its agents stay where they are.`)) return; await api('DELETE', '/api/teams/' + t.id); reopen('#/agents'); } }, 'Delete'),
+          h('button', { onclick: async () => {
+            const x = tid === 'new' ? await api('POST', '/api/teams', value()) : await api('PUT', '/api/teams/' + t.id, value());
+            toast('Saved'); reopen('#/agents/team/' + x.id);
+          } }, tid === 'new' ? 'Create' : 'Save')));
+    }
+  } else {
+    detail = h('div', { class: 'chat-agent-detail' }, h('h2', {}, 'Agents'),
+      h('p', {}, 'Agents are members of channels and threads, described like employees: a role, instructions saying how they work and when they step in, and the skills they run. ' +
+        'Invite one with /invite @handle in a channel, or a team with /invite @coding: each of its agents joins on its own and can be removed alone.'),
+      h('p', { class: 'muted' }, 'Ask @lead in a channel for a new agent, or for a change to one ("@reviewer, from now on…"): it proposes a card, and nothing changes until you confirm. Every change is a revision you can restore.'));
+  }
+  return {
+    el: h('div', { class: 'chat-page chat-agents' }, list, detail),
+    reload: async () => {}, markRead: async () => {},
+  };
 }
 
 // ---------- routing and refresh ----------
@@ -634,7 +894,8 @@ async function chatRoute() {
     if (key !== chat.pageKey) {
       chat.pageKey = key;
       chat.page = null;
-      const page = await (r.view === 'unreads' ? unreadsPage() : r.view === 'threads' ? threadsPage() : r.view === 'search' ? searchPage(r.q) : channelPage(r.id));
+      const page = await (r.view === 'unreads' ? unreadsPage() : r.view === 'threads' ? threadsPage() : r.view === 'search' ? searchPage(r.q)
+        : r.view === 'agents' ? agentsPage(r.id) : channelPage(r.id));
       if (seq !== chat.seq) return;
       chat.page = page;
       main.replaceChildren(page.el);

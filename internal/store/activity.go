@@ -29,6 +29,9 @@ type TaskMessage struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	// ThreadTaskID is the thread a channel's message starts (see channels.go).
 	ThreadTaskID *int64 `json:"thread_task_id"`
+	// Proposal is the agent proposal the message carries as a card, if any
+	// (filled in by the API's channel and thread views).
+	Proposal *AgentProposal `json:"proposal,omitempty"`
 }
 
 const taskMessageCols = `m.id, m.task_id, m.session_id, m.author, COALESCE(s.title, ''),

@@ -305,5 +305,120 @@ calls.length = 0;
 await find(dlg, x => x.tag === 'button' && x.text.startsWith('Create')).fire('click');
 eq(calls.filter(c => c[0] === 'POST').map(c => [c[1], c[2]]), [['/api/channels', { name: 'ideas', topic: '' }], ['/api/tasks/40/messages', { body: 'first!' }]], 'new channel posts');
 eq(location.hash, '#/c/40', 'opens it');
+
+// The Agents page's addresses.
+eq(parseChatHash('#/agents'), { view: 'agents', id: '', thread: 0 }, 'agents');
+eq(parseChatHash('#/agents/5'), { view: 'agents', id: '5', thread: 0 }, 'an agent');
+eq(parseChatHash('#/agents/team/new'), { view: 'agents', id: 'team/new', thread: 0 }, 'new team');
+eq(parseChatHash('#/agents/bogus'), { view: 'agents', id: '', thread: 0 }, 'unknown agent address');
+eq(chatHashOf({ view: 'agents', id: 'team/3' }), '#/agents/team/3', 'team hash');
+
+// /invite and /kick in a message box.
+eq(parseSlash('/invite @qa, coding'), { cmd: 'invite', handles: ['@qa', '@coding'] }, 'invite');
+eq(parseSlash('/kick @Review-Platform'), { cmd: 'kick', handles: ['@review-platform'] }, 'kick');
+eq(parseSlash('/remove @qa').cmd, 'kick', 'remove is kick');
+eq(!!parseSlash('/invite').error, true, 'invite needs a handle');
+eq(!!parseSlash('/deploy now').error, true, 'unknown command');
+eq(parseSlash('hello /invite @qa'), null, 'not a command');
+replies['POST /api/tasks/10/members'] = b => ({ agents: b.handle === '@coding' ? ['@dev', '@review-correctness'] : [] });
+replies['DELETE /api/tasks/10/members/%40qa'] = { agents: ['@qa'] };
+calls.length = 0; toasts.length = 0;
+eq(await slashCommand(10, '/invite @coding @dev'), true, 'command handled');
+eq(await slashCommand(10, 'just text'), false, 'text is a message');
+await slashCommand(10, '/kick @qa');
+eq(calls.map(c => [c[0], c[1], c[2]]), [['POST', '/api/tasks/10/members', { handle: '@coding' }], ['POST', '/api/tasks/10/members', { handle: '@dev' }],
+  ['DELETE', '/api/tasks/10/members/%40qa', undefined]], 'member calls');
+eq(toasts, ['@dev, @review-correctness joined', '@dev is here already', '@qa left'], 'member toasts');
+// The composer runs it instead of posting it.
+replies['GET /api/tasks/10/members'] = [{ agent_id: 3, handle: '@dev', role: 'builds', team_handle: '@coding', paused: false },
+  { agent_id: 4, handle: '@qa', role: 'tests', team_handle: '', paused: true }];
+p = await channelPage(10);
+const box = find(p.el, x => x.tag === 'textarea');
+calls.length = 0;
+box.value = '/invite @coding';
+await box.fire('keydown', { key: 'Enter' });
+eq(calls.filter(c => c[0] === 'POST' && !c[1].endsWith('/read')).map(c => c[1]), ['/api/tasks/10/members'], 'composer runs the command, posts no message');
+
+// The member list: you, @lead, the agents with their team; Remove kicks one.
+const membersBtn = find(p.el, x => x.classList.contains('chat-members-btn'));
+eq(membersBtn.text, '👤 4', 'members count');
+const pop = find(p.el, x => x.classList.contains('chat-members'));
+replies['GET /api/agents'] = [{ id: 1, handle: '@lead' }, { id: 3, handle: '@dev' }];
+replies['GET /api/teams'] = [{ id: 7, handle: '@coding' }];
+await membersBtn.fire('click');
+eq(pop.classList.contains('hidden'), false, 'popover open');
+const rows = pop.querySelectorAll('.chat-member');
+eq(rows.map(r => r.text.replace('Remove', '').trim()), ['You', "@leadthe channel's router, in every channel", '@devwith @coding', '@qapaused'], 'member rows');
+eq(find(pop, x => x.tag === 'datalist').children.map(o => o.value), ['@coding', '@dev'], 'invite suggestions');
+replies['DELETE /api/tasks/10/members/%40dev'] = { agents: ['@dev'] };
+calls.length = 0;
+await find(rows[2], x => x.tag === 'button').fire('click');
+eq(calls[0].slice(0, 2), ['DELETE', '/api/tasks/10/members/%40dev'], 'Remove kicks');
+const inviteInput = find(pop, x => x.tag === 'input');
+inviteInput.value = '@qa';
+calls.length = 0;
+await find(pop, x => x.tag === 'button' && x.text === 'Invite').fire('click');
+eq(calls[0], ['POST', '/api/tasks/10/members', { handle: '@qa' }], 'Invite');
+
+// A proposal card: a new agent, Create / Edit… / Dismiss; an edit shows what it was.
+const prop = { id: 9, status: 'pending', reason: 'Jean asked', agent: { handle: '@qa', role: 'tests PRs', instructions: 'test it', skills: [] } };
+let card = proposalCard(prop);
+eq(card.text.includes('New agent @qa') && card.text.includes('tests PRs') && card.text.includes('Jean asked'), true, 'new agent card');
+eq(card.querySelectorAll('.chat-proposal-actions')[0].children.map(b => b.text), ['Create', 'Edit…', 'Dismiss'], 'card buttons');
+replies['POST /api/proposals/9'] = { id: 9, status: 'applied' };
+calls.length = 0;
+await card.querySelectorAll('.chat-proposal-actions')[0].children[0].fire('click');
+eq(calls[0], ['POST', '/api/proposals/9', { apply: true }], 'Create confirms');
+calls.length = 0;
+await card.querySelectorAll('.chat-proposal-actions')[0].children[2].fire('click');
+eq(calls[0], ['POST', '/api/proposals/9', { apply: false }], 'Dismiss');
+card = proposalCard({ ...prop, agent_id: 4, current: { handle: '@qa', role: 'tests', instructions: 'old' } });
+eq([card.text.includes('Change @qa'), card.text.includes('(was tests)'), card.text.includes('New instructions')], [true, true, true], 'edit card');
+eq(proposalCard({ ...prop, status: 'applied' }).querySelectorAll('.chat-proposal-actions').length, 0, 'decided card has no buttons');
+const withCard = chatMessageEl({ id: 50, session_id: 2, session_title: '@lead', body: 'Create it?', created_at: '2026-12-21T09:00:00', proposal: prop }, { first: true });
+if (!withCard.querySelector('.chat-proposal')) fail('message lacks its card');
+
+// The Agents page: the lists, an agent's form saved and a revision restored, a new one from a template, a team.
+global.confirm = () => true;
+replies['GET /api/agents'] = [{ id: 1, handle: '@lead', role: 'router', skills: [], channels: 0, sessions: 2, cost_usd: 1.5 },
+  { id: 3, handle: '@dev', role: 'builds', instructions: 'build', skills: [12], can_start_work: false, channels: 1, sessions: 0, cost_usd: 0 }];
+replies['GET /api/teams'] = [{ id: 7, handle: '@coding', name: 'Coding', playbook: 'p', max_rounds: 0, agents: [3] }];
+replies['GET /api/skills'] = [{ id: 12, name: 'Implement' }, { id: 18, name: 'Review: correctness' }];
+replies['GET /api/agent-templates'] = { agents: [{ handle: '@reviewer', role: 'reviews', instructions: 'review', skills: [] }], teams: [{ handle: '@coding', playbook: 'x' }, { handle: '@review', playbook: 'y' }] };
+let ap = await agentsPage('');
+eq(ap.el.querySelectorAll('.chat-item').map(x => x.text), ['@lead', '@dev', '+ New agent', '@coding', '+ New team'], 'agents page list');
+eq(ap.el.querySelectorAll('.chat-make-team').map(x => x.text), ['Make @review from your skills'], 'only missing teams to make');
+replies['GET /api/agents/3/revisions'] = [{ id: 31, source: 'user', agent: { instructions: 'build' }, created_at: 'x' }, { id: 30, source: 'user', agent: { instructions: 'old' }, created_at: 'x' }];
+ap = await agentsPage('3');
+const instr = find(ap.el, x => x.tag === 'textarea');
+eq(instr.value, 'build', 'instructions shown');
+instr.value = 'build with tests';
+const skillBoxes = ap.el.querySelectorAll('.chat-skill').map(l => l.children[0]);
+eq(skillBoxes.map(b => b.checked), [true, false], 'skills ticked');
+skillBoxes[1].checked = true;
+calls.length = 0;
+await find(ap.el, x => x.tag === 'button' && x.text === 'Save').fire('click');
+const saved = calls.find(c => c[0] === 'PATCH');
+eq([saved[1], saved[2].instructions, saved[2].skills, saved[2].handle], ['/api/agents/3', 'build with tests', [12, 18], '@dev'], 'agent saved');
+calls.length = 0;
+await find(ap.el, x => x.tag === 'button' && x.text === 'Restore').fire('click');
+eq(calls[0][1], '/api/agents/3/revisions/30/restore', 'restore');
+replies['POST /api/agents'] = { id: 44 };
+ap = await agentsPage('new');
+const tplSel = find(ap.el, x => x.tag === 'select');
+tplSel.value = '0';
+tplSel.fire('change', { target: tplSel });
+calls.length = 0;
+await find(ap.el, x => x.tag === 'button' && x.text === 'Create').fire('click');
+const created = calls.find(c => c[0] === 'POST' && c[1] === '/api/agents');
+eq([created[2].handle, created[2].instructions, location.hash], ['@reviewer', 'review', '#/agents/44'], 'new agent from a template');
+replies['POST /api/teams'] = { id: 8 };
+ap = await agentsPage('team/new');
+find(ap.el, x => x.tag === 'input' && x.attrs.placeholder === '@coding').value = '@research';
+const agentBoxes = ap.el.querySelectorAll('.chat-skill').map(l => l.children[0]);
+agentBoxes[0].checked = true;
+calls.length = 0;
+await find(ap.el, x => x.tag === 'button' && x.text === 'Create').fire('click');
+eq(calls.find(c => c[1] === '/api/teams')[2], { handle: '@research', name: '', playbook: '', max_rounds: 0, agents: [3] }, 'new team');
 })().catch(e => fail(e.stack));
 `

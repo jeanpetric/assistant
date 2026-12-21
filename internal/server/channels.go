@@ -129,6 +129,13 @@ func (s *Server) channelMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msgs, read, err := s.app.Store.ChannelMessages(ctx, id, before, int(limit))
+	if err == nil {
+		ptrs := make([]*store.TaskMessage, len(msgs))
+		for i := range msgs {
+			ptrs[i] = &msgs[i].TaskMessage
+		}
+		err = s.withProposals(r, ptrs...)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -143,6 +150,13 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, err := s.app.Store.Thread(r.Context(), id)
+	if err == nil {
+		ptrs := []*store.TaskMessage{t.Root}
+		for i := range t.Replies {
+			ptrs = append(ptrs, &t.Replies[i])
+		}
+		err = s.withProposals(r, ptrs...)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

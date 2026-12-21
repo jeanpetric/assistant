@@ -60,8 +60,8 @@ func TestChannelMessageGoesToLead(t *testing.T) {
 	}
 	reqs := r.requests()
 	want := fmt.Sprintf(LeadStart, "budget-forecast") + "\n\n" + fmt.Sprintf(LeadMessage, "budget-forecast", x.ID, "what is the forecast based on?")
-	note := fmt.Sprintf(LeadNote, "budget-forecast", ch.ID, lead.ID, ch.ProjectID)
-	if len(reqs) != 1 || reqs[0].Prompt != want || !strings.HasSuffix(reqs[0].SystemPrompt, note) {
+	note := fmt.Sprintf(LeadNote, "budget-forecast", ch.ID, lead.ID, ch.ProjectID) + a.leadAgentNote(ctx, ch, lead.ID)
+	if len(reqs) != 1 || reqs[0].Prompt != want || !strings.HasSuffix(reqs[0].SystemPrompt, note) || !strings.Contains(note, "out of scope") {
 		t.Fatalf("requests = %+v", reqs)
 	}
 

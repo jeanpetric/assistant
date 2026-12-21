@@ -95,6 +95,24 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/channels/inbox/read", s.markInboxRead)
 	m.HandleFunc("POST /api/channels/read-all", s.markAllRead)
 	m.HandleFunc("GET /api/search", s.search)
+	m.HandleFunc("GET /api/agents", s.listAgents)
+	m.HandleFunc("POST /api/agents", s.createAgent)
+	m.HandleFunc("GET /api/agents/{id}", s.getAgent)
+	m.HandleFunc("PATCH /api/agents/{id}", s.updateAgent)
+	m.HandleFunc("DELETE /api/agents/{id}", s.deleteAgent)
+	m.HandleFunc("GET /api/agents/{id}/revisions", s.agentRevisions)
+	m.HandleFunc("POST /api/agents/{id}/revisions/{rev}/restore", s.restoreAgentRevision)
+	m.HandleFunc("GET /api/agent-templates", s.agentTemplates)
+	m.HandleFunc("GET /api/teams", s.listTeams)
+	m.HandleFunc("POST /api/teams", s.saveTeam)
+	m.HandleFunc("PUT /api/teams/{id}", s.saveTeam)
+	m.HandleFunc("DELETE /api/teams/{id}", s.deleteTeam)
+	m.HandleFunc("GET /api/tasks/{id}/members", s.listMembers)
+	m.HandleFunc("POST /api/tasks/{id}/members", s.changeMembers)
+	m.HandleFunc("DELETE /api/tasks/{id}/members/{handle}", s.changeMembers)
+	m.HandleFunc("POST /api/tasks/{id}/proposals", s.proposeAgent)
+	m.HandleFunc("GET /api/proposals/{id}", s.getProposal)
+	m.HandleFunc("POST /api/proposals/{id}", s.decideProposal)
 	m.HandleFunc("GET /api/threads", s.listThreads)
 	m.HandleFunc("GET /api/threads/{id}", s.getThread)
 
@@ -214,9 +232,9 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, app.ErrReviewNotReady), errors.Is(err, app.ErrNoWorkflow), errors.Is(err, app.ErrWorkflowActive),
 		errors.Is(err, app.ErrNoActiveRun), errors.Is(err, app.ErrWorkflowState), errors.Is(err, app.ErrNotStepSession),
 		errors.Is(err, app.ErrNotInReview), errors.Is(err, store.ErrNotInBacklog),
-		errors.Is(err, store.ErrBotRunning), errors.Is(err, app.ErrNotBotRun), errors.Is(err, store.ErrChannelNameTaken):
+		errors.Is(err, store.ErrBotRunning), errors.Is(err, app.ErrNotBotRun), errors.Is(err, store.ErrChannelNameTaken), errors.Is(err, store.ErrHandleTaken):
 		status = http.StatusConflict
-	case errors.As(err, new(badRequest)), errors.As(err, new(store.ChannelError)), errors.As(err, new(store.SearchError)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
+	case errors.As(err, new(badRequest)), errors.As(err, new(store.ChannelError)), errors.As(err, new(store.AgentError)), errors.Is(err, app.ErrBadProposal), errors.As(err, new(store.SearchError)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
 		errors.Is(err, app.ErrNotOnTask), errors.Is(err, app.ErrBadSlack), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
 		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),

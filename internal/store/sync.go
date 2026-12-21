@@ -46,6 +46,12 @@ var syncTables = map[string][]string{
 	"bot_runs":             {"id"},
 	"bot_findings":         {"id"},
 	"channel_reads":        {"task_id"},
+	"agents":               {"id"},
+	"agent_revisions":      {"id"},
+	"teams":                {"id"},
+	"team_members":         {"team_id", "agent_id"},
+	"channel_members":      {"channel_id", "agent_id"},
+	"agent_proposals":      {"id"},
 }
 
 // localTables stay on their node. Every table is in exactly one of
@@ -526,6 +532,9 @@ func (u uniqueScope) suffix(try int) string {
 // channel's name (see channels.go) stays a channel's name when renamed.
 var uniqueScopes = map[string]uniqueScope{
 	"tasks.title": {where: " AND " + openChannel, dash: true},
+	// Handles stay handles: @reviewer-2.
+	"agents.handle": {dash: true},
+	"teams.handle":  {dash: true},
 }
 
 // rename gives tbl's row id a suffix to col that makes it unique.

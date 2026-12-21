@@ -3474,6 +3474,7 @@ const shortcuts = [
   { keys: '⌘.', code: 'Period', apps: 'channels', label: 'Show or hide the thread panel', run: () => toggleThreadPanel() },
   { keys: '⌥N', code: 'KeyN', apps: 'channels', label: 'New channel', run: () => newChannelDialog() },
   { keys: '⌥⇧M', code: 'KeyM', apps: 'channels', label: 'Move the open thread to a channel', run: () => moveToChannelDialog() },
+  { keys: '⌥⇧P', code: 'KeyP', apps: 'channels', label: 'Agents and teams', run: () => go('#/agents') },
   { keys: '⌥⇧U', code: 'KeyU', apps: 'channels', label: 'Mute or unmute the open thread, else the channel', run: () => toggleMute() },
   { keys: 'Esc', key: 'Escape', field: true, apps: 'channels', label: 'Mark the channel read and close the thread panel', run: () => chatEscape() },
   { keys: '⇧Esc', key: 'Escape', field: true, apps: 'channels', label: 'Mark everything read', run: () => markEverythingRead() },
@@ -3484,7 +3485,7 @@ const shortcuts = [
   { keys: '⌥,', code: 'Comma', label: 'Go to Settings', run: () => go('#/settings') },
   { keys: '⌥H', code: 'KeyH', label: 'Show or hide the key hints next to buttons and links', run: toggleHints },
   { keys: '/', apps: 'board', label: 'Filter the page\'s list (on the board, typing a title or #id does too; Enter opens the chosen task)', run: focusFilter },
-  { keys: '/', apps: 'channels', label: 'Search (also typed into an empty message box)', run: () => chatSearch() },
+  { keys: '/', apps: 'channels', label: 'Search (in a message box, / starts a command: /invite, /kick)', run: () => chatSearch() },
   { keys: '?', label: 'Show these shortcuts', run: shortcutsDialog },
 ];
 

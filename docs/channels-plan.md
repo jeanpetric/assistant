@@ -1,7 +1,8 @@
 # Plan: channels — a Slack-like front door for the assistant
 
 Status: phase 1 (model and API, task #556), phase 2 (the Channels app, task #557), phase 3
-(search, task #558) and phase 4 (the router, task #559) are built; see [channels.md](channels.md).
+(search, task #558), phase 4 (the router, task #559) and phase 5's agents and teams (task #560)
+are built; see [channels.md](channels.md).
 The rest is a plan (task #555).
 
 ## Why
@@ -526,6 +527,29 @@ team; 6 brings the company Slack in.
   is `@lead`, note `SlackLeadNote`); connections to other tasks keep `SlackChannelNote`. The
   Slack thread connection per thread the plan mentions is left out: `@lead` posts a thread's
   outcome in the request's Slack thread, as Slack connections do today.
+
+## Decided in phase 5 (agents and teams, task #560)
+
+- **Agents and teams:** one migration with `agents`, `agent_revisions` (a JSON snapshot of the
+  fields, like a memory's revision), `teams`, `team_members` (with `position`, the playbook's
+  order), `channel_members` (with `team_id` and `session_id`) and `agent_proposals`; all synced. A
+  handle is unique across agents and teams; two nodes making the same handle apart end with
+  `@qa` and `@qa-2`.
+- **`@lead` is agent 1**, made by the migration with the same id on every node, so edits to it
+  sync like any row. Its fixed note (`LeadNote`: how it routes) stays code; its instructions
+  (how it answers first, how it judges limits) follow in its system prompt, editable with
+  revisions. It is in every channel without a `channel_members` row; its session is still found by
+  the trigger `lead`.
+- **Templates are code, not rows:** the four agent templates and the two team templates
+  (`@coding`, `@review`); *Make @coding* creates the agents that don't exist and finds your
+  skills by name (`Spec guard`, `Implement`, …), since skill ids differ between databases.
+- **Proposals** are rows (`agent_proposals`) tied to the message that shows them; `@lead` uses
+  `propose_agent`, `create_agent`/`update_agent` apply at once. The proposing session gets the
+  decision as a message.
+- **`/` in a message box** starts a command (`/invite`, `/kick`, `/remove`) instead of opening
+  search; `⌘G`/`⌥S` search.
+- **Who joined or left** is a channel message by the author `Channels`, not the user's, so it
+  wakes no session; members' attention reads it (it is how "@lead tells the others who left").
 
 ## Open questions
 

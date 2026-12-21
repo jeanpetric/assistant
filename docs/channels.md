@@ -70,7 +70,7 @@ keeps `⌘[`, `⌘]`, `⌘⇧T` and `⌘G`, so each has an `⌥` twin.
 | Keys | |
 |---|---|
 | `⌘K` | jump to a channel or a recent thread (fuzzy on names) |
-| `⌘G`, `⌥S`, `/` | search (Slack's syntax); again on the search page, back to its box |
+| `⌘G`, `⌥S`, `/` | search (Slack's syntax); again on the search page, back to its box (in a message box `/` starts a command: `/invite`, `/kick`) |
 | `⌥↑` / `⌥↓` | previous / next entry in the sidebar |
 | `⌥⇧↑` / `⌥⇧↓` | previous / next channel with something new |
 | `⌘[` / `⌘]`, `⌥[` / `⌥]` | back / forward |
@@ -80,6 +80,7 @@ keeps `⌘[`, `⌘]`, `⌘⇧T` and `⌘G`, so each has an `⌥` twin.
 | `⌥N` | new channel |
 | `⌥⇧M` | move the open thread to a channel |
 | `⌥⇧U` | mute or unmute the open thread, else the channel |
+| `⌥⇧P` | the Agents page |
 | `Esc` / `⇧Esc` | mark the channel / everything read |
 | `↑` in an empty box | edit your last message |
 | `⌥B` `⌥G` `⌥O` `⌥A` `⌥,` | the board's pages, in the board app |
@@ -128,6 +129,44 @@ why it was not passed on. A hub routes nothing.
 
 `POST /api/tasks/{id}/messages` returns where your message went: `routed: {session_id, started,
 queued, error}` (left out for tasks in no channel, sessions' and Slack messages, and answers).
+
+## Agents and teams (members)
+
+Besides `@lead`, a channel or a thread can have **members**: agents described like employees,
+who follow the conversation and step in when it is their job.
+
+- **An agent** (`agents`) has a handle (`@qa`: lowercase, digits, single dashes, at most 40;
+  `@jean`, `@channel`, `@here`, `@everyone` are reserved), a name, a role (one line), instructions
+  (Markdown: how it works, when it steps in and when not), a model, the skills it runs, *may start
+  work* (`can_start_work`, off by default: it proposes threads and workflows for you to confirm),
+  *paused* (woken nowhere), and two numbers, `max_rounds` (its soft limit of review rounds a pair,
+  0 = the default 3) and `daily_turns` (0 = the default). Every save is a revision
+  (`agent_revisions`, a snapshot of the fields), restorable.
+- **`@lead` is the agent with id 1**, made by the migration on every node: its handle can't change
+  and it can't be deleted, but its instructions are yours to edit. A channel's `@lead` session gets
+  them in its note, after the fixed part that says how it routes; they say how it answers first and
+  how it judges soft limits. It is in every channel and not listed among members.
+- **The Agents page** (`⌥⇧P`, *Agents* in the sidebar, `#/agents`): the agents and teams, a form
+  for each, *New agent* (blank or from a template: `@reviewer`, `@qa`, `@pm`, `@researcher`), each
+  agent's channels, sessions and cost, its revisions with *Restore*, *Delete*.
+- **Teams** (`teams`, `team_members`): a handle, a name, a playbook (Markdown: who does what, in
+  roughly which order) and its agents in order. *Make @coding / @review from your skills* makes the
+  built-in team with its agents, each running your skill of that name (`@spec`: Spec guard and
+  Spec refine; `@dev`: Implement; `@review-correctness`, `@review-regression`,
+  `@review-platform`: Review: correctness / regression risk / platform and security;
+  `@front-tester`: Front testing; `@merge-check`: PR ready to merge; `@review-summary`: Review
+  summary). Agents that exist already are reused, and a skill not found is reported.
+- **Members** (`channel_members`, of a channel or a thread): `/invite @qa` in a message box, or
+  *Invite* in the channel's member list (`👤`), adds one; `/invite @coding` adds each of the team's
+  agents on its own, noting the team (`team_id`), and inviting it again brings back only the
+  missing ones. `/kick @review-platform` (or *Remove*) removes one alone; `/kick @coding` removes
+  all the team brought. A line by *Channels* says who joined or left. `@lead` can't be invited
+  nor removed.
+- **Proposals:** ask `@lead` for an agent ("trebam QA agenta koji…"), or tell it to change one
+  ("@reviewer, ubuduće ne komentiraj stil"): it calls `propose_agent`, which posts a card on its
+  message (*Create* / *Apply*, *Edit…*, *Dismiss*). Nothing exists or changes until you confirm;
+  the session hears your decision. A confirmed proposal is a revision with source `proposal`.
+  `create_agent` / `update_agent` change agents at once (for sessions you ask directly).
 
 ## What is what
 
@@ -232,10 +271,23 @@ come by sync.
 | `PUT /api/tasks/{id}/follow` | `{followed}` → read state |
 | `POST /api/tasks/{id}/channel` | `{channel_id}`, `{channel_id: null}` (#inbox) or `{new_channel: {name, topic?, project_id?}}` (default the task's project); `session_id?` → the task |
 
+| `GET /api/agents`, `POST /api/agents`, `GET`/`PATCH`/`DELETE /api/agents/{id}` | agents (`PATCH` changes the fields given; `@lead` can't be deleted, 400); a taken handle is 409 |
+| `GET /api/agents/{id}/revisions`, `POST /api/agents/{id}/revisions/{rev}/restore` | revisions, newest first; restoring is a new revision |
+| `GET /api/agent-templates` | `{agents, teams}`: the built-in templates |
+| `GET /api/teams`, `POST /api/teams`, `PUT`/`DELETE /api/teams/{id}` | teams; `POST {handle, template: true}` makes a built-in team → `{team, created, missing_skills}` |
+| `GET /api/tasks/{id}/members` | the agents of a channel or thread: `[{channel_id, agent_id, handle, name, role, paused, team_id, team_handle, session_id, joined_at}]` |
+| `POST /api/tasks/{id}/members`, `DELETE /api/tasks/{id}/members/{handle}` | `{handle, session_id?}` invite / kick an agent or a team → `{agents, team, posted}` |
+| `POST /api/tasks/{id}/proposals` | `{session_id, agent_id?, agent, reason?, body?}` a card on the task's thread → the proposal (201); an edit's `agent` has only what changes |
+| `GET /api/proposals/{id}`, `POST /api/proposals/{id}` | `{apply, agent?}` confirms (with your edits) or dismisses a pending proposal |
+
+A message carrying a card has `proposal` (in a channel's messages and a thread).
+
 Tasks carry `parent_id`; `POST /api/tasks` and `PATCH /api/tasks/{id}` take it (`null` clears)
 and `session_id`, the session making it a thread, author of its root message.
 
 MCP: `create_task` and `update_task` take `parent_id` and `session_id`; `list_channels`,
 `create_channel`, `get_channel_messages`, `get_thread`, `list_threads`, `mark_read`,
 `set_notify`, `follow_thread`, `move_to_channel` map to the routes above; `edit_task_message`
-edits a session's own message.
+edits a session's own message; `list_agents`, `create_agent`, `update_agent`, `propose_agent`,
+`list_teams`, `create_team`, `update_team`, `list_members`, `invite_member`, `kick_member` the
+agents' routes.

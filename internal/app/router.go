@@ -249,7 +249,7 @@ func (a *App) threadEvent(ctx context.Context, taskID int64, what string) {
 func (a *App) routerNote(ctx context.Context, sess store.Session, task store.Task) string {
 	switch {
 	case sess.Trigger == LeadTrigger && task.Kind == store.KindChannel:
-		return fmt.Sprintf(LeadNote, task.Title, task.ID, sess.ID, task.ProjectID)
+		return fmt.Sprintf(LeadNote, task.Title, task.ID, sess.ID, task.ProjectID) + a.leadAgentNote(ctx, task, sess.ID)
 	case task.ParentID != nil:
 		name := "channel"
 		if ch, err := a.Store.Task(ctx, *task.ParentID); err == nil {
@@ -425,4 +425,41 @@ func firstRunes(s string, max int) string {
 		return string(r[:max]) + "…"
 	}
 	return s
+}
+
+// LeadAgentNote follows a @lead's note: the @lead agent's instructions,
+// which the user edits (%[1]s), the channel's members (%[2]s), and how
+// agents are made and invited (%[3]d the channel, %[4]d the session).
+const LeadAgentNote = `
+
+## Your instructions (the @lead agent's; the user edits them, and you may propose changes)
+
+%[1]s
+
+## Members
+
+Agents can be members of a channel or of a thread: each follows the conversation and steps in when it is their job. %[2]s
+When the user asks for a new agent, or for a change to how an agent (you included) works ("@reviewer, from now on…"), don't make it: ` +
+	`propose it with propose_agent (task_id %[3]d, session_id %[4]d; agent_id for a change, with the full new instructions), which shows the user a card; it happens once they confirm. ` +
+	`invite_member and kick_member (task_id the channel or a thread) add or remove an agent or a team (list_agents, list_teams), as the user's /invite and /kick do.`
+
+// leadAgentNote is LeadAgentNote for a channel's @lead.
+func (a *App) leadAgentNote(ctx context.Context, channel store.Task, sessionID int64) string {
+	instructions := "(none)"
+	if lead, err := a.Store.Agent(ctx, store.LeadAgentID); err == nil && strings.TrimSpace(lead.Instructions) != "" {
+		instructions = lead.Instructions
+	}
+	members := "This channel has none yet."
+	if ms, err := a.Store.ChannelMembers(ctx, channel.ID); err == nil && len(ms) > 0 {
+		var xs []string
+		for _, m := range ms {
+			x := m.Handle
+			if m.Role != "" {
+				x += " (" + m.Role + ")"
+			}
+			xs = append(xs, x)
+		}
+		members = "This channel's: " + strings.Join(xs, ", ") + "."
+	}
+	return fmt.Sprintf(LeadAgentNote, instructions, members, channel.ID, sessionID)
 }

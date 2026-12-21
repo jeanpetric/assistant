@@ -954,6 +954,86 @@ INSERT INTO channel_reads (task_id, last_read_id, read_at)
 	SELECT id, COALESCE((SELECT MAX(m.id) FROM task_messages m WHERE m.task_id = tasks.id), 0), CAST(unixepoch('subsec') * 1000 AS INTEGER)
 	FROM tasks;
 `,
+	// Agents as channel members (channels phase 5): agents described like
+	// employees, their revisions, teams of them, who is a member of which
+	// channel or thread (a team's agents each on their own, team_id saying
+	// where they came from), and proposals of agents and edits that wait
+	// for the user's confirmation as cards in a thread. @lead, the router,
+	// is the agent with id 1, the same on every node. Only adds; synced.
+	`
+CREATE TABLE agents (
+	id INTEGER PRIMARY KEY,
+	handle TEXT NOT NULL UNIQUE,
+	name TEXT NOT NULL,
+	role TEXT NOT NULL DEFAULT '',
+	instructions TEXT NOT NULL DEFAULT '',
+	model TEXT NOT NULL DEFAULT '',
+	skills TEXT NOT NULL DEFAULT '[]',
+	can_start_work INTEGER NOT NULL DEFAULT 0,
+	paused INTEGER NOT NULL DEFAULT 0,
+	max_rounds INTEGER NOT NULL DEFAULT 0,
+	daily_turns INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE agent_revisions (
+	id INTEGER PRIMARY KEY,
+	agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	snapshot TEXT NOT NULL,
+	source TEXT NOT NULL DEFAULT 'user',
+	session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX agent_revisions_agent ON agent_revisions(agent_id, id);
+CREATE TABLE teams (
+	id INTEGER PRIMARY KEY,
+	handle TEXT NOT NULL UNIQUE,
+	name TEXT NOT NULL,
+	playbook TEXT NOT NULL DEFAULT '',
+	max_rounds INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE team_members (
+	team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+	agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	position INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (team_id, agent_id)
+);
+CREATE TABLE channel_members (
+	channel_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+	session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+	joined_at INTEGER NOT NULL,
+	PRIMARY KEY (channel_id, agent_id)
+);
+CREATE INDEX channel_members_agent ON channel_members(agent_id);
+CREATE TABLE agent_proposals (
+	id INTEGER PRIMARY KEY,
+	task_message_id INTEGER REFERENCES task_messages(id) ON DELETE SET NULL,
+	agent_id INTEGER REFERENCES agents(id) ON DELETE CASCADE,
+	payload TEXT NOT NULL,
+	reason TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'pending',
+	session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+	created_at INTEGER NOT NULL,
+	decided_at INTEGER
+);
+CREATE INDEX agent_proposals_message ON agent_proposals(task_message_id);
+INSERT INTO agents (id, handle, name, role, instructions, can_start_work, created_at, updated_at)
+	VALUES (1, '@lead', 'Lead', 'The channel''s router: answers small things, starts threads for work, watches the members'' limits.',
+	'## Answering first
+When several members step in on the same message, answer first; the others only add what is theirs.
+
+## Soft limits
+When a pair (a reviewer and the fixer) reaches its soft limit in a thread, you get its history: each round''s findings, what the fixes changed and the cost so far. Nothing has stopped. Decide one of:
+- **progress** (findings shrink or get smaller): allow more rounds, usually 2, and say so in the thread in one line;
+- **loop** (the same finding comes back, fix and review undo each other, findings drift off the spec): pause the pair and ask Jean, saying in two lines what they disagree on;
+- **out of scope** (the reviewer wants what the thread''s task does not ask for): say so, start a follow-up thread in the channel for it, and let the pair go on.
+
+A security finding is never out of scope. A channel''s topic may add rules for that channel only.', 1, CAST(unixepoch('subsec') * 1000 AS INTEGER), CAST(unixepoch('subsec') * 1000 AS INTEGER));
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

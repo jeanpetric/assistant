@@ -381,6 +381,88 @@ func (s *Server) mcpTools() []mcpTool {
 			call: byID("POST", "/api/tasks/%d/channel", "task_id", true),
 		},
 		{
+			Name: "list_agents",
+			Description: "The agents channels can have as members (see invite_member), @lead (the router, in every channel) first: handle, name, role, instructions (how they work and when they step in), " +
+				"model, skills (skill ids they run), can_start_work (may start threads and workflows on its own; else it proposes them), paused, max_rounds (soft limit of rounds a reviewer-fixer pair; 0: the default, 3), " +
+				"daily_turns (0: the default), and how many channels, sessions and how much cost they have.",
+			InputSchema: schema(nil, map[string]any{}),
+			call:        fixed("GET", "/api/agents", false),
+		},
+		{
+			Name: "create_agent",
+			Description: "Make an agent at once. In a channel, when the user describes an agent they want, use propose_agent instead: the user confirms a card. " +
+				"Saving makes a revision (restorable on the Agents page).",
+			InputSchema: schema([]string{"handle"}, agentProps(map[string]any{"session_id": pRootSession})),
+			call:        fixed("POST", "/api/agents", true),
+		},
+		{
+			Name:        "update_agent",
+			Description: "Change an agent at once: only the fields given change, and the change is a revision. In a channel, a change the user asks for in conversation goes through propose_agent instead.",
+			InputSchema: schema([]string{"agent_id"}, agentProps(map[string]any{"agent_id": prop("integer", "Agent id (see list_agents)"), "session_id": pRootSession})),
+			call:        byID("PATCH", "/api/agents/%d", "agent_id", true),
+		},
+		{
+			Name: "propose_agent",
+			Description: "Propose a new agent (no agent_id) or a change to one (agent_id; agent has only the fields that change, instructions in full) as a card in a task's thread: " +
+				"it posts body (or a default line) with the card, and the user creates, edits or dismisses it; you hear their decision as your next message. Nothing changes until they confirm.",
+			InputSchema: schema([]string{"task_id", "session_id", "agent"}, map[string]any{
+				"task_id": pTaskID, "session_id": prop("integer", "Your session's id"),
+				"agent_id": prop("integer", "The agent to change (list_agents); left out: a new agent"),
+				"agent":    map[string]any{"type": "object", "description": "The agent's fields", "properties": agentProps(map[string]any{})},
+				"reason":   prop("string", "Why, in a line (e.g. what the user asked)"),
+				"body":     prop("string", "The message the card goes with"),
+			}),
+			call: byID("POST", "/api/tasks/%d/proposals", "task_id", true),
+		},
+		{
+			Name:        "list_teams",
+			Description: "The teams: named groups of agents (agents: their ids, in the playbook's order) with a playbook, invited at once with invite_member.",
+			InputSchema: schema(nil, map[string]any{}),
+			call:        fixed("GET", "/api/teams", false),
+		},
+		{
+			Name: "create_team",
+			Description: "Make a team: handle, name, playbook (Markdown: who does what, in roughly which order) and agents (agent ids). " +
+				"With template: true and the handle @coding or @review, it is made from the built-in template, with the agents it needs (made from the user's skills of those names when missing).",
+			InputSchema: schema([]string{"handle"}, teamProps(map[string]any{"template": prop("boolean", "Make the built-in team of this handle (@coding, @review)")})),
+			call:        fixed("POST", "/api/teams", true),
+		},
+		{
+			Name:        "update_team",
+			Description: "Replace a team's handle, name, playbook, max_rounds and agents.",
+			InputSchema: schema([]string{"team_id", "handle"}, teamProps(map[string]any{"team_id": prop("integer", "Team id (list_teams)")})),
+			call:        byID("PUT", "/api/teams/%d", "team_id", true),
+		},
+		{
+			Name:        "list_members",
+			Description: "The agents that are members of a channel or a thread, with the team each came with; @lead is in every channel and not listed.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pChannelTask}),
+			call:        byID("GET", "/api/tasks/%d/members", "task_id", false),
+		},
+		{
+			Name: "invite_member",
+			Description: "Add an agent or a team to a channel or a thread, as the user's /invite does: a team adds each of its agents on its own (again: only the missing ones). " +
+				"A line in the channel says who joined.",
+			InputSchema: schema([]string{"task_id", "handle"}, map[string]any{"task_id": pChannelTask, "handle": prop("string", "@handle of an agent or a team"), "session_id": pRootSession}),
+			call:        byID("POST", "/api/tasks/%d/members", "task_id", true),
+		},
+		{
+			Name:        "kick_member",
+			Description: "Remove an agent, or all the agents a team brought, from a channel or a thread, as the user's /kick does. A line in the channel says who left.",
+			InputSchema: schema([]string{"task_id", "handle"}, map[string]any{"task_id": pChannelTask, "handle": prop("string", "@handle of an agent or a team"), "session_id": pRootSession}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				id, err := a.id("task_id")
+				if err != nil {
+					return "", "", nil, err
+				}
+				var h string
+				if err := json.Unmarshal(a["handle"], &h); err != nil || h == "" {
+					return "", "", nil, fmt.Errorf("handle is required")
+				}
+				return "DELETE", fmt.Sprintf("/api/tasks/%d/members/%s", id, url.PathEscape(h)), a.without("task_id", "handle"), nil
+			},
+		},
+		{
 			Name:        "create_project",
 			Description: "Add a project: a separate list of tasks.",
 			InputSchema: schema([]string{"name"}, map[string]any{"name": prop("string", "Project name"), "color": prop("string", "CSS colour, e.g. #3b82f6"),
@@ -1071,4 +1153,39 @@ func taskWithoutTranscripts(raw []byte) ([]byte, error) {
 		delete(x, "limits")
 	}
 	return json.Marshal(t)
+}
+
+// agentProps are an agent's fields as tool arguments, plus extra.
+func agentProps(extra map[string]any) map[string]any {
+	p := map[string]any{
+		"handle":         prop("string", "@handle, lowercase with dashes, e.g. @qa"),
+		"name":           prop("string", "Display name"),
+		"role":           prop("string", "One line: their job"),
+		"instructions":   prop("string", "Markdown: how they work and behave, when they step in and when not"),
+		"model":          prop("string", "Model of their sessions; empty: the default"),
+		"skills":         map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Skill ids they run (list_skills)"},
+		"can_start_work": prop("boolean", "May start threads and workflows on its own (default false: it proposes them for the user to confirm)"),
+		"paused":         prop("boolean", "Woken nowhere while true"),
+		"max_rounds":     prop("integer", "Soft limit of rounds of a reviewer-fixer pair with this agent in a thread; 0: the default (3)"),
+		"daily_turns":    prop("integer", "Full turns a day across channels; 0: the default"),
+	}
+	for k, v := range extra {
+		p[k] = v
+	}
+	return p
+}
+
+// teamProps are a team's fields as tool arguments, plus extra.
+func teamProps(extra map[string]any) map[string]any {
+	p := map[string]any{
+		"handle":     prop("string", "@handle, e.g. @coding"),
+		"name":       prop("string", "Display name"),
+		"playbook":   prop("string", "Markdown: who does what, in roughly which order; a guide every member reads"),
+		"max_rounds": prop("integer", "Soft limit of rounds of its pairs; 0: the agents' or the default"),
+		"agents":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Agent ids, in the playbook's order"},
+	}
+	for k, v := range extra {
+		p[k] = v
+	}
+	return p
 }
