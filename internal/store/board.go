@@ -626,8 +626,16 @@ func (s *Store) MarkReminded(ctx context.Context, id int64, at time.Time) error 
 	return affected(s.db.ExecContext(ctx, `UPDATE tasks SET reminded_at = ? WHERE id = ?`, at.UnixMilli(), id))
 }
 
+// DeleteTask deletes the task and what is its own. The message starting
+// its thread goes with it, unless the thread was a reply to it (anchored):
+// that message stays in its channel, unlinked.
 func (s *Store) DeleteTask(ctx context.Context, id int64) error {
-	return affected(s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id))
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := unanchorTx(ctx, tx, id); err != nil {
+			return err
+		}
+		return affected(tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id))
+	})
 }
 
 // nextPosition is the end of a project's backlog; its parameter is the

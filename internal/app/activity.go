@@ -84,9 +84,61 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 	// The user's message that answers no question goes to the channel's
 	// @lead, or the thread's session.
 	if err == nil && m.SessionID == nil && m.Author == "" && x.AnsweredID == nil {
-		x.Routed = a.route(ctx, x.TaskMessage)
+		x.routed(a.route(ctx, x.TaskMessage))
 	}
 	return x, err
+}
+
+// routed records where the router passed the user's message on; one that
+// answered the open question of a reply thread's root (see toThread) is an
+// answer.
+func (x *PostedMessage) routed(r *Routed) {
+	if r != nil && r.answered != 0 && r.Error == "" {
+		x.AnsweredID, x.Queued = &r.answered, r.Queued
+		return
+	}
+	x.Routed = r
+}
+
+// ThreadReply is a reply in thread to a channel's message: the thread it
+// went to and the reply as posted there.
+type ThreadReply struct {
+	TaskID  int64         `json:"task_id"`
+	Message PostedMessage `json:"message"`
+}
+
+// ReplyInThread replies in thread to the channel's message msgID, as in
+// Slack: the user's reply (m.SessionID nil) or a session's. A message
+// without a thread gets one, with the reply as its first message (see
+// Store.StartReplyThread): the user's goes where the router sends it (see
+// toThread), and nothing goes to Slack. On a message with a thread the reply
+// is posted there as any (see PostTaskMessage).
+func (a *App) ReplyInThread(ctx context.Context, msgID int64, m store.TaskMessage) (ThreadReply, error) {
+	m.Body = strings.TrimSpace(m.Body)
+	if m.Body == "" {
+		return ThreadReply{}, fmt.Errorf("%w: body is required", ErrBadMessage)
+	}
+	if m.SessionID != nil {
+		if _, err := a.Store.Session(ctx, *m.SessionID); errors.Is(err, store.ErrNotFound) {
+			return ThreadReply{}, fmt.Errorf("%w: unknown session_id", ErrBadMessage)
+		} else if err != nil {
+			return ThreadReply{}, err
+		}
+	}
+	r, err := a.Store.StartReplyThread(ctx, msgID, store.TaskMessage{SessionID: m.SessionID, Body: m.Body})
+	if err != nil {
+		return ThreadReply{}, err
+	}
+	out := ThreadReply{TaskID: r.TaskID}
+	if r.Reply == nil {
+		out.Message, err = a.PostTaskMessage(ctx, store.TaskMessage{TaskID: r.TaskID, SessionID: m.SessionID, Body: m.Body}, PostOpts{})
+		return out, err
+	}
+	out.Message.TaskMessage = *r.Reply
+	if m.SessionID == nil {
+		out.Message.routed(a.route(ctx, *r.Reply))
+	}
+	return out, nil
 }
 
 func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo int64) (PostedMessage, error) {
@@ -129,6 +181,20 @@ func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo
 	if err != nil {
 		return PostedMessage{}, err
 	}
+	out := PostedMessage{AnsweredID: &q.ID}
+	if out.Queued, err = a.answer(ctx, q, m.Body); err != nil {
+		return PostedMessage{}, err
+	}
+	out.TaskMessage, err = a.Store.AddTaskMessage(ctx, m)
+	return out, err
+}
+
+// answer marks the question q answered with body and gives the session
+// that asked it the answer as its next message (queued: it waits while the
+// session works). Answered before the session gets it, so its turn ends with
+// nothing open; a session that cannot take the answer leaves the question
+// open again.
+func (a *App) answer(ctx context.Context, q store.TaskMessage, body string) (queued bool, err error) {
 	var asker *store.Session
 	if q.SessionID != nil {
 		sess, err := a.Store.Session(ctx, *q.SessionID)
@@ -136,32 +202,28 @@ func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo
 			err = own(sess)
 		}
 		if err != nil {
-			return PostedMessage{}, err
+			return false, err
 		}
 		asker = &sess
 	}
-	// Answered before the session gets it, so its turn ends with nothing open;
-	// a session that cannot take the answer leaves the question open again
-	// and the thread as it was.
 	if err := a.Store.SetQuestionAnswered(ctx, q.ID, true); err != nil {
-		return PostedMessage{}, err
+		return false, err
 	}
-	out := PostedMessage{AnsweredID: &q.ID}
-	if asker != nil {
-		sess := *asker
-		err := a.Store.SetSessionNeedsInput(ctx, sess.ID, "")
-		if err == nil {
-			if out.Queued, err = a.SendMessage(ctx, sess.ID, fmt.Sprintf(AnswerPrompt, q.Body, m.Body)); err != nil {
-				a.Store.SetSessionNeedsInput(ctx, sess.ID, sess.NeedsInput)
-			}
-		}
-		if err != nil {
-			a.Store.SetQuestionAnswered(ctx, q.ID, false)
-			return PostedMessage{}, err
+	if asker == nil {
+		return false, nil
+	}
+	sess := *asker
+	err = a.Store.SetSessionNeedsInput(ctx, sess.ID, "")
+	if err == nil {
+		if queued, err = a.SendMessage(ctx, sess.ID, fmt.Sprintf(AnswerPrompt, q.Body, body)); err != nil {
+			a.Store.SetSessionNeedsInput(ctx, sess.ID, sess.NeedsInput)
 		}
 	}
-	out.TaskMessage, err = a.Store.AddTaskMessage(ctx, m)
-	return out, err
+	if err != nil {
+		a.Store.SetQuestionAnswered(ctx, q.ID, false)
+		return false, err
+	}
+	return queued, nil
 }
 
 // waitsForAnswer reports whether the session asked a question on its task's

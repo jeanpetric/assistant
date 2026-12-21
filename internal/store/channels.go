@@ -156,10 +156,15 @@ func checkParent(ctx context.Context, tx *sql.Tx, id int64) error {
 
 // moveThreadTx follows a task's parent going from old to parent: the
 // message starting the thread goes to the new channel, is made there (as
-// by's, nil the user's) or, back in #inbox, deleted.
+// by's, nil the user's) or, back in #inbox, deleted. An anchored root (a
+// message the thread was a reply to) stays in its channel, unlinked, and the
+// new channel gets a root of its own.
 func (s *Store) moveThreadTx(ctx context.Context, tx *sql.Tx, id int64, old, parent, by *int64) error {
 	if old == nil && parent == nil || old != nil && parent != nil && *old == *parent {
 		return nil
+	}
+	if err := unanchorTx(ctx, tx, id); err != nil {
+		return err
 	}
 	if parent == nil {
 		_, err := tx.ExecContext(ctx, `DELETE FROM task_messages WHERE thread_task_id = ?`, id)
@@ -188,6 +193,124 @@ func (s *Store) moveThreadTx(ctx context.Context, tx *sql.Tx, id int64, old, par
 	_, err = s.insertTx(ctx, tx, "task_messages", `INSERT INTO task_messages (id, task_id, session_id, author, body, question, created_at, thread_task_id)
 		VALUES (?, ?, ?, '', ?, 0, ?, ?)`, *parent, by, fmt.Sprintf("#%d %s", id, title), s.ts(), id)
 	return err
+}
+
+// unanchorTx unlinks the thread's anchored root: the message stays where
+// it is, starting no thread.
+func unanchorTx(ctx context.Context, tx *sql.Tx, threadID int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE task_messages SET thread_task_id = NULL, anchored = 0 WHERE thread_task_id = ? AND anchored`, threadID)
+	return err
+}
+
+// MaxReplyThreadTitle is the longest title of a thread made by a reply.
+const MaxReplyThreadTitle = 80
+
+var (
+	mdImage    = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
+	mdLink     = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	bareURL    = regexp.MustCompile(`<?https?://\S+>?`)
+	lineMarker = regexp.MustCompile(`^\s*(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+`)
+	emphasis   = strings.NewReplacer("**", "", "__", "", "~~", "", "*", "", "`", "")
+	spaceRuns  = regexp.MustCompile(`\s+`)
+)
+
+// ReplyThreadTitle is the title of a thread made by a reply to the message
+// id with body: its first line that has text once Markdown is stripped
+// (images, links' targets, bare links, headings, quotes, list markers,
+// emphasis, code marks), at most MaxReplyThreadTitle characters with "…";
+// "Reply to message <id>" when no line has any.
+func ReplyThreadTitle(id int64, body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		line = mdImage.ReplaceAllString(line, "")
+		line = mdLink.ReplaceAllString(line, "$1")
+		line = bareURL.ReplaceAllString(line, "")
+		line = lineMarker.ReplaceAllString(line, "")
+		line = strings.TrimSpace(spaceRuns.ReplaceAllString(emphasis.Replace(line), " "))
+		if line == "" {
+			continue
+		}
+		if r := []rune(line); len(r) > MaxReplyThreadTitle {
+			line = strings.TrimSpace(string(r[:MaxReplyThreadTitle-1])) + "…"
+		}
+		return line
+	}
+	return fmt.Sprintf("Reply to message %d", id)
+}
+
+// ReplyThread is where a reply in thread to a channel's message went: the
+// thread (its task), and the reply when this call made the thread (posting
+// it with it); nil Reply: the message had a thread already, for the caller
+// to post in.
+type ReplyThread struct {
+	TaskID int64
+	Reply  *TaskMessage
+}
+
+// StartReplyThread replies in thread to the channel's message msgID, as
+// Slack does to any message. A message with a thread has it, and nothing
+// changes. Else, in one transaction: a thread is made (kind task, the
+// channel's project, building on the channel, titled by ReplyThreadTitle),
+// the message becomes its anchored root, and reply (its task_id set here) is
+// its first message. ErrNotFound for no such message; a ChannelError for a
+// message that is not a channel's own (a thread's reply, a task's in
+// #inbox) or one of a closed channel.
+func (s *Store) StartReplyThread(ctx context.Context, msgID int64, reply TaskMessage) (ReplyThread, error) {
+	var out ReplyThread
+	var id int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var channel int64
+		var thread sql.NullInt64
+		var body string
+		err := tx.QueryRowContext(ctx, `SELECT task_id, thread_task_id, body FROM task_messages WHERE id = ?`, msgID).Scan(&channel, &thread, &body)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var kind, title string
+		var project int64
+		var parent sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT kind, title, project_id, parent_id FROM tasks WHERE id = ?`, channel).Scan(&kind, &title, &project, &parent); err != nil {
+			return err
+		}
+		switch {
+		case kind != KindChannel && parent.Valid:
+			return ChannelError{fmt.Sprintf("message %d is a reply in a thread: threads don't nest", msgID)}
+		case kind != KindChannel:
+			return ChannelError{fmt.Sprintf("message %d is in no channel", msgID)}
+		}
+		if err := checkParent(ctx, tx, channel); err != nil {
+			return err
+		}
+		if thread.Valid {
+			out.TaskID = thread.Int64
+			return nil
+		}
+		out.TaskID, err = s.createTaskTx(ctx, tx, Task{Title: ReplyThreadTitle(msgID, body), Kind: "task", ProjectID: project, ContextFrom: []int64{channel}})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET parent_id = ? WHERE id = ?`, channel, out.TaskID); err != nil {
+			return err
+		}
+		if err := affected(tx.ExecContext(ctx, `UPDATE task_messages SET thread_task_id = ?, anchored = 1 WHERE id = ? AND thread_task_id IS NULL`, out.TaskID, msgID)); err != nil {
+			return err
+		}
+		reply.TaskID = out.TaskID
+		id, err = s.addTaskMessageTx(ctx, tx, reply)
+		return err
+	})
+	if err != nil || id == 0 {
+		return out, err
+	}
+	added, err := s.TaskMessage(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	s.messageAdded(added)
+	out.Reply = &added
+	return out, nil
 }
 
 // NewChannel is a channel to create: its name (normalized), topic and
@@ -746,6 +869,12 @@ type Thread struct {
 	LastReadID int64         `json:"last_read_id"`
 }
 
+// ThreadRoot is the message starting the task's thread in its channel;
+// ErrNotFound if it has none (it is in #inbox).
+func (s *Store) ThreadRoot(ctx context.Context, taskID int64) (TaskMessage, error) {
+	return scanTaskMessage(s.db.QueryRowContext(ctx, `SELECT `+taskMessageCols+` WHERE m.thread_task_id = ? ORDER BY m.id LIMIT 1`, taskID))
+}
+
 // Thread is the task as a thread.
 func (s *Store) Thread(ctx context.Context, taskID int64) (Thread, error) {
 	var x Thread
@@ -759,7 +888,7 @@ func (s *Store) Thread(ctx context.Context, taskID int64) (Thread, error) {
 		return x, err
 	}
 	x.Task.ParentID = fromNullID(parent)
-	root, err := scanTaskMessage(s.db.QueryRowContext(ctx, `SELECT `+taskMessageCols+` WHERE m.thread_task_id = ? ORDER BY m.id LIMIT 1`, taskID))
+	root, err := s.ThreadRoot(ctx, taskID)
 	switch {
 	case err == nil:
 		x.Root = &root

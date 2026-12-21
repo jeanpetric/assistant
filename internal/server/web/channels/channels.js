@@ -7,7 +7,8 @@
 //
 // Addresses: #/c/<id> a channel, #/c/inbox #inbox, #/unreads All unreads, #/threads Threads,
 // #/search/<query> search; any of them with /t/<task id> has that thread open in the panel on the
-// right, a channel with /m/<message id> shows that message. #/task/<id> (a link in a message) opens
+// right, a channel with /m/<message id> shows that message, with /r/<message id> a reply in thread to
+// that message in the panel (nothing is made until the first reply is sent). #/task/<id> (a link in a message) opens
 // the task's thread where it lives. #/agents is the Agents page: #/agents/<id> an agent,
 // #/agents/new a new one, #/agents/team/<id> or #/agents/team/new a team.
 
@@ -46,7 +47,18 @@ function parseChatHash(hash) {
   if (!r) return null;
   r.thread = rest[0] === 't' ? n(rest[1]) : 0;
   if (r.view === 'channel' && rest[0] === 'm' && n(rest[1])) r.msg = n(rest[1]);
+  if (r.view === 'channel' && r.id !== 'inbox' && rest[0] === 'r' && n(rest[1])) r.reply = n(rest[1]);
   return r;
+}
+
+// What the panel shows for an address: a thread ('t5'), a reply to a message ('r7'), nothing ('').
+function panelKey(r) {
+  return r.thread ? 't' + r.thread : r.reply ? 'r' + r.reply : '';
+}
+
+// The address of a reply in thread to a channel's message.
+function replyHash(channelId, msgId) {
+  return `#/c/${channelId}/r/${msgId}`;
 }
 
 // The address of a view, with a thread open in it or not.
@@ -281,8 +293,9 @@ function announceHard() {
   }
 }
 
-// One message of a channel or a thread; first: it starts its author's run (name shown).
-function chatMessageEl(m, { first, onThread, isNew }) {
+// One message of a channel or a thread; first: it starts its author's run (name shown). onReply:
+// the message is a channel's own and gets "Reply in thread" (its thread when it has one).
+function chatMessageEl(m, { first, onThread, onReply, isNew }) {
   const body = h('div', { class: 'md chat-text' }, markdown(m.body));
   const open = m.question && !m.answered_at;
   const el = h('div', { class: 'chat-msg' + (first ? ' first' : '') + (open ? ' open' : '') + (isNew ? ' new' : ''), 'data-id': m.id || null },
@@ -294,9 +307,11 @@ function chatMessageEl(m, { first, onThread, isNew }) {
     m.proposal ? proposalCard(m.proposal) : null);
   el.msgId = m.id;
   el.startEdit = () => startEdit(m, el, body);
-  if (isMine(m) && m.id && !m.thread_task_id) {
-    el.append(h('button', { class: 'ghost small chat-edit', title: 'Edit (↑ in an empty message box)', onclick: () => el.startEdit() }, 'Edit'));
-  }
+  const reply = onReply && m.id ? h('button', { class: 'ghost small chat-reply', title: 'Reply in thread',
+    onclick: () => m.thread_task_id ? onThread(m.thread_task_id) : onReply(m) }, 'Reply in thread') : null;
+  const edit = isMine(m) && m.id && !m.thread_task_id
+    ? h('button', { class: 'ghost small chat-edit', title: 'Edit (↑ in an empty message box)', onclick: () => el.startEdit() }, 'Edit') : null;
+  if (reply || edit) el.append(h('div', { class: 'chat-actions' }, reply, edit));
   return el;
 }
 
@@ -331,7 +346,7 @@ function startEdit(m, el, body) {
 }
 
 // The messages of a channel or thread, by day and author, with a "New" line before the first new one.
-function messageList(msgs, { lastRead, onThread }) {
+function messageList(msgs, { lastRead, onThread, onReply }) {
   const firstNewId = firstNew(msgs, lastRead);
   const out = [];
   for (const d of groupMessages(msgs)) {
@@ -339,7 +354,7 @@ function messageList(msgs, { lastRead, onThread }) {
     for (const g of d.groups) {
       g.msgs.forEach((m, i) => {
         if (m.id && m.id === firstNewId) out.push(h('div', { class: 'chat-new-line' }, h('span', {}, 'New')));
-        out.push(chatMessageEl(m, { first: i === 0 || m.id === firstNewId, onThread, isNew: !!firstNewId && m.id >= firstNewId && !isMine(m) }));
+        out.push(chatMessageEl(m, { first: i === 0 || m.id === firstNewId, onThread, onReply, isNew: !!firstNewId && m.id >= firstNewId && !isMine(m) }));
       });
     }
   }
@@ -413,7 +428,7 @@ async function channelPage(id) {
   const inbox = id === 'inbox';
   const task = inbox ? null : (await api('GET', `/api/tasks/${id}`)).task;
   const list = h('div', { class: 'chat-list' });
-  let shown = '', lastRead = null;
+  let shown = '', lastRead = null, msgs = [];
   const notify = () => chat.data.channels.find(c => c.id === id)?.notify || 'default';
   const notifySel = inbox ? null : select(Object.entries(notifyLabels), notify(), {
     class: 'chat-notify', title: 'How this channel notifies (⌥⇧U mutes)',
@@ -439,12 +454,13 @@ async function channelPage(id) {
   });
   const reload = async force => {
     const page = await api('GET', `/api/channels/${id}/messages`);
+    msgs = page.messages;
     if (lastRead === null) lastRead = page.last_read_id;
     const j = JSON.stringify(page.messages);
     if (j !== shown || force) {
       const first = !shown;
       shown = j;
-      redrawKeepingEnd(list, page.messages.length ? (inbox ? inboxList(page.messages) : messageList(page.messages, { lastRead, onThread: onThreadOpen }))
+      redrawKeepingEnd(list, page.messages.length ? (inbox ? inboxList(page.messages) : messageList(page.messages, { lastRead, onThread: onThreadOpen, onReply: m => { location.hash = replyHash(id, m.id); } }))
         : [h('p', { class: 'muted chat-empty' }, inbox ? 'Nothing in #inbox.' : 'No messages yet. Say what this channel is about.')], first || force);
     }
     if (!inbox && document.hasFocus() && firstNew(page.messages, page.last_read_id)) await markRead();
@@ -467,6 +483,7 @@ async function channelPage(id) {
   return {
     el: h('div', { class: 'chat-page' }, head, list, box ? box.el : h('div', { class: 'muted small chat-composer-hint' }, 'Open a task to reply in its thread.')),
     reload, markRead, show,
+    message: msgId => msgs.find(m => m.id === msgId) || null,
     toEnd: () => { list.scrollTop = list.scrollHeight; },
     focus: () => box?.input.focus(),
     syncNotify: () => { if (notifySel && document.activeElement !== notifySel) notifySel.value = notify(); },
@@ -561,7 +578,8 @@ async function threadPanel(taskId) {
     const t = data.task;
     const where = t.parent_id ? chat.data.channels.find(c => c.id === t.parent_id)?.name || 'channel' : t.kind === 'channel' ? null : 'inbox';
     const latest = sessions.reduce((a, s) => !a || s.id > a.id ? s : a, null);
-    head.replaceChildren(
+    // Without members or limits: nothing (replaceChildren would write "null").
+    head.replaceChildren(...[
       h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), where ? h('span', { class: 'muted small' }, '# ' + where) : null,
         h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
       h('div', { class: 'chat-thread-name' }, `#${t.id} ${t.title}`),
@@ -572,7 +590,7 @@ async function threadPanel(taskId) {
         h('a', { class: 'small', href: `/#/task/${t.id}`, target: 'assistant-board', title: 'The task in the board app' }, 'Open task ↗'),
         latest ? h('button', { class: 'ghost small', title: `Open session #${latest.id} in the terminal`, onclick: () => openTerminal(latest) }, 'Terminal') : null),
       members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', members.map(m => m.handle).join(', ')) : null,
-      limitsEl(t.id, limits, () => reload(true)));
+      limitsEl(t.id, limits, () => reload(true))].filter(Boolean));
   };
   const reload = async force => {
     const [th, ss, ms] = await Promise.all([api('GET', `/api/threads/${taskId}`), force || !data ? api('GET', `/api/sessions?task_id=${taskId}`) : sessions,
@@ -612,6 +630,46 @@ async function threadPanel(taskId) {
   await reload();
   el.append(head, list, box.el, hintEl);
   return { id: taskId, el, reload, toEnd: () => { list.scrollTop = list.scrollHeight; }, notify: () => data.notify, focus: () => box.input.focus() };
+}
+
+// The panel of a reply in thread to a channel's message that has no thread yet: the message as its
+// root and a reply box. Nothing is made until the first reply: sending it makes the thread (the
+// message becomes its root) and opens it. A message that has a thread opens it instead; null: the
+// panel has nothing to show.
+async function replyPanel(channelId, msgId) {
+  const m = chat.page?.message?.(msgId);
+  if (!m) {
+    toast('That message is older than the latest 100 shown here');
+    location.replace(chatHashOf(chat.cur, 0));
+    return null;
+  }
+  if (m.thread_task_id) {
+    location.replace(chatHashOf(chat.cur, m.thread_task_id));
+    return null;
+  }
+  const where = chat.data.channels.find(c => c.id === channelId)?.name || 'channel';
+  const open = m.question && !m.answered_at;
+  const head = h('div', { class: 'chat-thread-head' },
+    h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), h('span', { class: 'muted small' }, '# ' + where),
+      h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
+    h('div', { class: 'chat-thread-name muted' }, 'Reply in thread'));
+  const list = h('div', { class: 'chat-list' }, ...messageList([{ ...m, thread: null }], { lastRead: m.id, onThread: () => {} }));
+  const box = composer({
+    placeholder: 'Reply…',
+    send: async body => {
+      const res = await api('POST', `/api/task-messages/${msgId}/thread`, { body });
+      const x = res.message || {};
+      if (x.answered_id) toast(x.queued ? 'Answer queued: the session is still working' : 'Answer sent: the session continues');
+      else routedToast(x);
+      await chat.page?.reload(true);
+      refreshChat();
+      location.replace(chatHashOf(chat.cur, res.task_id));
+    },
+  });
+  const hintEl = h('div', { class: 'muted small chat-composer-hint' },
+    open ? 'Your reply answers the open question; the session that asked continues.' : 'Your first reply starts the thread; @lead passes it to whoever it concerns.');
+  const el = h('div', { class: 'chat-thread-in' }, head, list, box.el, hintEl);
+  return { id: 0, reply: msgId, el, reload: async () => {}, toEnd: () => { list.scrollTop = list.scrollHeight; }, notify: () => 'default', focus: () => box.input.focus() };
 }
 
 // ---------- soft limits ----------
@@ -912,7 +970,7 @@ async function chatRoute() {
   remember('chat.last', chatHashOf(r, 0));
   const main = document.getElementById('chat-main');
   const key = r.view + ':' + r.id;
-  const threadChanged = r.thread !== chat.cur.thread;
+  const panelChanged = panelKey(r) !== panelKey(chat.cur);
   chat.cur = r;
   drawSidebar();
   try {
@@ -930,14 +988,14 @@ async function chatRoute() {
     else if (r.view === 'search' && chat.page?.query() !== r.q) chat.page.set(r.q); // back or forward to another query
     if (r.msg) chat.page?.show?.(r.msg);
     const side = document.getElementById('chat-thread');
-    if (!r.thread) {
+    if (!panelKey(r)) {
       chat.panel = null;
       side.replaceChildren();
       side.classList.add('hidden');
-    } else if (threadChanged || !chat.panel) {
+    } else if (panelChanged || !chat.panel) {
       chat.panelHidden = false;
-      const panel = await threadPanel(r.thread);
-      if (seq !== chat.seq) return;
+      const panel = r.thread ? await threadPanel(r.thread) : await replyPanel(r.id, r.reply);
+      if (seq !== chat.seq || !panel) return;
       chat.panel = panel;
       side.replaceChildren(panel.el);
       side.classList.remove('hidden');
@@ -1008,7 +1066,7 @@ async function markEverythingRead() {
 // ⌥⇧U: mutes or unmutes the open thread, else the channel (#inbox has no setting of its own).
 async function toggleMute() {
   let id, now;
-  if (chat.panel) [id, now] = [chat.panel.id, chat.panel.notify()];
+  if (chat.panel?.id) [id, now] = [chat.panel.id, chat.panel.notify()];
   else if (chat.cur.view === 'channel' && chat.cur.id !== 'inbox') [id, now] = [chat.cur.id, chat.data.channels.find(c => c.id === chat.cur.id)?.notify];
   else { toast('Open a channel or a thread to mute it'); return; }
   const notify = now === 'muted' ? 'default' : 'muted';

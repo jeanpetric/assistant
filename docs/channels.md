@@ -19,7 +19,8 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
 - **Channel:** its messages, oldest first, by day and by runs of one author, Markdown as on the
   board; a red *New* line before the first message you hadn't read. A message starting a thread
   shows its replies, the last one's time, its task's status and what in it notifies; click it to
-  open the thread. The header has the topic, the notify level (*Every new message*, *Notify on
+  open the thread. Hovering a message shows *Reply in thread* (see [Reply in thread](#reply-in-thread)).
+  The header has the topic, the notify level (*Every new message*, *Notify on
   every message*, *Only mentions and questions*, *Muted*), the members (only you until agents
   join, phase 5) and the channel's task in the board.
 - **Composer:** Enter sends, ⇧Enter a new line, `↑` in an empty box edits your last message
@@ -90,6 +91,25 @@ The board keeps its own keys (`⌥T`, `⌥[`/`⌥]` projects, …); the table in
 entry with the app it works in. The board's `⌥S` is the same search in a dialog: Enter opens the
 hit's task (a summary in its session, a memory on its page).
 
+### Reply in thread
+
+As in Slack, any top-level message of a channel (yours, `@lead`'s, a session's, a *Channels* line,
+one from Slack) can get a thread: hover it → *Reply in thread*. A message that has a thread opens
+it. Otherwise the panel shows the message as the root with an empty *Reply…* box
+(`#/c/<id>/r/<message id>`) and nothing is made yet; the first reply makes the thread, a real
+thread task (kind `task`, the channel's project, *builds on* the channel, titled by the message's
+first line without Markdown, at most 80 characters; *Reply to message N* when it has no text), the
+message becomes its root, *anchored*, and the reply its first message, in one transaction. Then it
+is a thread like any: summary under the message, Threads, Follow, Move…, work. Messages in a
+thread and #inbox rows have no *Reply in thread* (threads don't nest).
+
+Who gets your reply: a root with an open question is answered by it (the session that asked
+continues); a thread with a session of its own gets it as any thread does; otherwise the
+channel's `@lead` (started if it has none) gets `[#name] Jean in thread #N (reply to task_message
+M) — task_message K: …` with the replied message, and passes it to the agent it concerns, answers
+in the thread, starts work on the thread, or, when no agent can answer, asks you there with a
+question (so you are notified). Nothing of a reply thread goes to company Slack.
+
 ## The router (`@lead`)
 
 Each channel has a long-lived agent session, `@lead` (a session on the channel's task with the
@@ -128,6 +148,11 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
   `sessions.parent_id`) starts from the channel's digest (topic, the latest 40 messages, the open
   threads and their latest sessions) and that brief. Messages queued meanwhile go to the new one.
   Never after a session's first turn, so a new `@lead` can't loop.
+- **Reply threads** (see [Reply in thread](#reply-in-thread)): while one has no session of its
+  own, your replies in it come to `@lead` with the message replied to; it answers, passes them
+  on (`send_message` to the session concerned, or a member's `@handle`), starts work on the thread
+  (`start_workflow` / `start_session` with `report_to` itself), or asks you with `question: true`
+  when no agent can answer.
 - **Company Slack:** a channel task connected to a Slack channel has one `@lead`: the
   connection's session (connecting takes the existing `@lead`, or starts one). It gets the Slack
   messages as before and your messages from the Channels app; its note adds the Slack ways
@@ -269,7 +294,9 @@ The numbers are per agent (`max_rounds`), team (`max_rounds`) and channel or thr
 - **Channel**: a task of kind `channel`. Its title is its name, its description its topic.
 - **Thread**: a task whose `parent_id` is a channel. Any kind; it may be in another project
   than its channel. The channel shows it as a message `#<id> <title>` (its *root*, with
-  `thread_task_id` set) and its replies are the task's activity thread.
+  `thread_task_id` set) and its replies are the task's activity thread. A thread made by a
+  [reply in thread](#reply-in-thread) hangs on the message replied to instead: its root is that
+  message, `anchored` (a column of `task_messages`, synced like the others).
 - **#inbox**: every task that has no channel and is not a channel (archived ones left out).
   It has no task of its own; each of its tasks shows as a thread.
 
@@ -285,7 +312,10 @@ The numbers are per agent (`max_rounds`), team (`max_rounds`) and channel or thr
   nesting. A channel with threads can't change kind. A thread keeps its channel when the
   channel is done or archived; deleting the channel puts its threads back in #inbox.
 - **Moving** a task (to a channel, a new channel or back to #inbox) moves its root message; back
-  in #inbox the root message goes. Deleting a thread deletes its root message.
+  in #inbox the root message goes. Deleting a thread deletes its root message. An **anchored**
+  root (a reply thread's) is not the thread's to take: moving the thread to #inbox or another
+  channel, or deleting it, leaves the message in its channel, unlinked (Edit shows again), and a
+  new channel gets a root `#<id> <title>` of its own. A root's Edit is hidden while it has a thread.
 - A channel has no workflow of its own: Ready runs the built-in Conversation.
 
 ## Read state and notifications
@@ -361,6 +391,7 @@ come by sync.
 | `GET /api/threads/{id}` | `{task: {id, title, kind, status, parent_id}, root, replies, notify, followed, last_read_id}` |
 | `GET /api/threads` | followed threads with new replies or an open question, and threads not followed (not archived) whose new replies notify, latest first: `[{task_id, title, kind, status, parent_id, channel, open_question, last_reply_at, unread, hard}]` |
 | `PATCH /api/task-messages/{id}` | `{body, session_id?}`: edits a message by its author only (the user's without `session_id`, else that session's), 403 otherwise; not Slack messages nor a thread's root (400); an edit does not reach Slack |
+| `POST /api/task-messages/{id}/thread` | `{body, session_id?}`: a reply in thread to a channel's message; a message without a thread gets one (the message its anchored root, `body` its first message), else `body` goes to its thread → `{task_id, message}` (201; `message` as `POST /api/tasks/{id}/messages` returns it). 400: empty body, a message in a thread or in #inbox, a closed channel; 404: no such message. MCP: `reply_in_thread` |
 | `POST /api/tasks/{id}/read` | `{last_read_id?}` (default: the latest) → read state |
 | `POST /api/channels/inbox/read`, `POST /api/channels/read-all` | 204 |
 | `PUT /api/tasks/{id}/notify` | `{notify}` → read state |
@@ -389,7 +420,7 @@ and `session_id`, the session making it a thread, author of its root message.
 MCP: `create_task` and `update_task` take `parent_id` and `session_id`; `list_channels`,
 `create_channel`, `get_channel_messages`, `get_thread`, `list_threads`, `mark_read`,
 `set_notify`, `follow_thread`, `move_to_channel` map to the routes above; `edit_task_message`
-edits a session's own message; `list_agents`, `create_agent`, `update_agent`, `propose_agent`,
+edits a session's own message; `reply_in_thread` replies in thread to a channel's message; `list_agents`, `create_agent`, `update_agent`, `propose_agent`,
 `list_teams`, `create_team`, `update_team`, `list_members`, `invite_member`, `kick_member`,
 `list_wakes`, `get_limits`, `set_limits`, `decide_limit`, `override_decision` the agents' and
 limits' routes.

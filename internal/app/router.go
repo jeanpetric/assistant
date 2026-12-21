@@ -36,6 +36,8 @@ type Routed struct {
 	Queued    bool   `json:"queued,omitempty"`
 	Members   bool   `json:"members,omitempty"` // left to the thread's members, who follow it
 	Error     string `json:"error,omitempty"`
+	// answered: the message answered this question (a reply thread's root's).
+	answered int64
 }
 
 // The messages a router gives sessions: the user's top-level message of a
@@ -48,6 +50,19 @@ const (
 	ThreadMessage = "[#%s thread] Jean wrote in this task's thread:\n\n%s"
 	ThreadEvent   = "[#%s] Thread #%d %q: %s"
 )
+
+// ReplyMessage gives the channel's @lead the user's reply in a reply thread
+// (one made by replying in thread to a message of the channel) that has no
+// session of its own: %[1]s the channel, %[2]d the thread, %[3]d the message
+// replied to, %[4]d the reply, %[5]s its body, %[6]s the replied message's
+// author, %[7]s its body (quoted), %[8]d @lead's session.
+const ReplyMessage = "[#%[1]s] Jean in thread #%[2]d (reply to task_message %[3]d) — task_message %[4]d:\n\n%[5]s\n\n" +
+	"He replied to this message of %[6]s:\n\n%[7]s\n\n" +
+	"The thread has no session of its own, so his replies in it come to you. Give this one to whoever it concerns: " +
+	"answer it yourself in the thread (post_task_message with task_id %[2]d, session_id %[8]d); " +
+	"pass it to the agent it concerns: send_message to its session (the one that wrote the message, or one working on what it is about), or name a member with its @handle in the thread; " +
+	"or start work on the thread (start_workflow on task %[2]d, or start_session on it with report_to %[8]d). " +
+	"If no agent can answer it, ask Jean: post_task_message with task_id %[2]d, session_id %[8]d and question: true, so he is notified; his answer comes back to you."
 
 // LeadStart opens the first prompt of a channel's first @lead session.
 const LeadStart = "You are the new @lead of the channel #%s. Its first message for you follows."
@@ -69,7 +84,8 @@ const leadWork = `Answer short things yourself: a question, a status, a quick fa
 	`Don't repeat them in the channel: post there only what the channel should know (the work is done, or blocked on something only the channel can settle). ` +
 	`A thread's question is the user's to answer in the thread, unless the answer is plainly in the channel: then send_message it to the session that asked. ` +
 	`A follow-up in the channel on work that has a thread goes to that thread: send_message to its session (get_task lists them), or start_session on it with report_to %[3]d once that one is done. ` +
-	`Keep track of your threads: get_task on one gives its state, search (in:#%[1]s) finds earlier talk in the channel. `
+	`Keep track of your threads: get_task on one gives its state, search (in:#%[1]s) finds earlier talk in the channel. ` +
+	`The user can reply in thread to any message of the channel; while such a thread has no session of its own, the user's replies in it come to you as "[#%[1]s] Jean in thread #N (reply to task_message M)", saying what to do with them. `
 
 // LeadNote follows the ActivityNote in the system prompt of a channel's
 // @lead session; the verbs are leadWork's.
@@ -142,12 +158,18 @@ func (a *App) toLead(ctx context.Context, channel store.Task, m store.TaskMessag
 // leadText gives the channel's @lead a message, starting a @lead if the
 // channel has none (or its last one can't go on).
 func (a *App) leadText(ctx context.Context, channel store.Task, text string) *Routed {
+	return a.leadMessage(ctx, channel, func(int64) string { return text })
+}
+
+// leadMessage is leadText with the message made for the @lead session that
+// gets it (its id).
+func (a *App) leadMessage(ctx context.Context, channel store.Task, text func(lead int64) string) *Routed {
 	lead, err := a.leadSession(ctx, channel.ID)
 	if err == nil {
 		if lead.Owned {
 			a.adoptSlackLead(ctx, channel.ID, lead.ID)
 		}
-		queued, err := a.SendMessage(ctx, lead.ID, text)
+		queued, err := a.SendMessage(ctx, lead.ID, text(lead.ID))
 		if err == nil {
 			return &Routed{SessionID: lead.ID, Queued: queued}
 		}
@@ -158,11 +180,11 @@ func (a *App) leadText(ctx context.Context, channel store.Task, text string) *Ro
 		return &Routed{Error: err.Error()}
 	}
 	sess, err := a.StartSession(ctx, StartOpts{TaskID: channel.ID, Title: LeadTitle, Trigger: LeadTrigger,
-		Prompt: fmt.Sprintf(LeadStart, channel.Title) + "\n\n" + text,
-		prompt: func(sess store.Session, p string) string {
+		Prompt: fmt.Sprintf(LeadStart, channel.Title) + "\n\n" + text(0),
+		prompt: func(sess store.Session, _ string) string {
 			// Its first turn already knows it is the Slack channel's.
 			a.adoptSlackLead(ctx, channel.ID, sess.ID)
-			return p
+			return fmt.Sprintf(LeadStart, channel.Title) + "\n\n" + text(sess.ID)
 		}})
 	if err != nil {
 		return &Routed{Error: err.Error()}
@@ -197,9 +219,26 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 		channel = ch.Title
 	}
 	text := fmt.Sprintf(ThreadMessage, channel, m.Body)
+	root, err := a.Store.ThreadRoot(ctx, task.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return &Routed{Error: err.Error()}
+	}
+	anchored := err == nil && root.Anchored
+	// A reply to a message that asks the user something answers it.
+	if anchored && root.Question && root.AnsweredAt == nil && root.SessionID != nil {
+		queued, err := a.answer(ctx, root, m.Body)
+		if err != nil {
+			return &Routed{SessionID: *root.SessionID, Error: err.Error()}
+		}
+		return &Routed{SessionID: *root.SessionID, Queued: queued, answered: root.ID}
+	}
 	target, err := a.threadSession(ctx, task)
 	if err != nil {
 		return &Routed{Error: err.Error()}
+	}
+	// A reply thread without a session of its own: the channel's @lead takes it.
+	if anchored && target == nil {
+		return a.replyToLead(ctx, task, root, m)
 	}
 	if target != nil {
 		queued, err := a.SendMessage(ctx, target.ID, text)
@@ -235,6 +274,22 @@ func (a *App) hasActiveMembers(ctx context.Context, taskID int64) bool {
 	}
 	return slices.ContainsFunc(members, func(m store.ChannelMember) bool { return !m.Paused })
 }
+
+// replyToLead gives the channel's @lead (started if it has none) the
+// user's reply m in the reply thread task, hanging on root.
+func (a *App) replyToLead(ctx context.Context, task store.Task, root, m store.TaskMessage) *Routed {
+	channel, err := a.Store.Task(ctx, *task.ParentID)
+	if err != nil {
+		return &Routed{Error: err.Error()}
+	}
+	quoted := "> " + strings.ReplaceAll(firstRunes(root.Body, replyRootRunes), "\n", "\n> ")
+	return a.leadMessage(ctx, channel, func(lead int64) string {
+		return fmt.Sprintf(ReplyMessage, channel.Title, task.ID, root.ID, m.ID, m.Body, messageAuthor(root), quoted, lead)
+	})
+}
+
+// replyRootRunes is how much of the replied message @lead gets.
+const replyRootRunes = 2000
 
 // errStepsTakeNoMessages: a thread's workflow runs, and no conversation of
 // it takes the user's message.

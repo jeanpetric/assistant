@@ -807,6 +807,24 @@ func (s *Server) mcpTools() []mcpTool {
 			},
 		},
 		{
+			Name: "reply_in_thread",
+			Description: "Reply in thread to a message of a channel (its task_message id), as in Slack: a message without a thread gets one, a task of the channel " +
+				"(kind task, the channel's project, building on the channel, titled by the message) with the message as its root and your reply as its first message; " +
+				"a message with a thread gets the reply there. Not for a reply inside a thread (threads don't nest), a task's message in #inbox, nor a closed channel. " +
+				"Nothing goes to Slack. The result is the thread's task_id and the message.",
+			InputSchema: schema([]string{"task_message_id", "body", "session_id"}, map[string]any{
+				"task_message_id": prop("integer", "The channel message's id"),
+				"body":            prop("string", "The reply, Markdown"),
+				"session_id":      prop("integer", "Your session's id"),
+			}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				if _, err := a.id("session_id"); err != nil {
+					return "", "", nil, err
+				}
+				return byID("POST", "/api/task-messages/%d/thread", "task_message_id", true)(a)
+			},
+		},
+		{
 			Name: "connect_slack",
 			Description: "Connect a task to Slack on this computer, as one of its connections, each with its own session (and tmux session). " +
 				"scope thread (the default): one thread of the channel; its session gets every message of that thread and only those, and what it posts on the task's thread goes there. " +

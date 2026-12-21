@@ -1110,6 +1110,11 @@ CREATE TABLE lead_decisions (
 );
 CREATE INDEX lead_decisions_thread ON lead_decisions(thread_id, id);
 `,
+	// A thread may hang on a message that was written before it (a reply in
+	// thread to any message of a channel): its root is anchored, the message
+	// itself, which outlives the thread (moving or deleting it unlinks the
+	// message). Every message so far is no such root.
+	`ALTER TABLE task_messages ADD COLUMN anchored INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

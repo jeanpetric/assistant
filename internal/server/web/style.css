@@ -636,8 +636,8 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-msg .chat-text { margin-top: 1px; }
 .chat-msg .chat-text > :first-child { margin-top: 0; }
 .chat-msg .chat-text > :last-child { margin-bottom: 0; }
-.chat-edit { position: absolute; right: 12px; bottom: 2px; visibility: hidden; }
-.chat-msg:hover .chat-edit { visibility: visible; }
+.chat-actions { position: absolute; right: 12px; bottom: 2px; display: flex; gap: 4px; visibility: hidden; }
+.chat-msg:hover .chat-actions { visibility: visible; }
 .chat-edit-box { width: 100%; }
 .chat-inbox-row.unread .chat-msg-head a { font-weight: 700; }
 .chat-thread-sum { display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; background: transparent; color: var(--accent); border: 1px solid transparent; padding: 2px 6px; font-size: 13px; }

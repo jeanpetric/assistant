@@ -438,5 +438,56 @@ await buttons(find(lim, x => x.classList.contains('chat-held')))[0].fire('click'
 await buttons(lim.querySelectorAll('.chat-decision')[1])[1].fire('click');
 eq(calls.map(c => [c[0], c[1], c[2]]), [['PUT', '/api/tasks/10/limits', { held: false }], ['POST', '/api/lead-decisions/4/override', { decision: 'loop', reason: 'paused by Jean' }]], 'limit calls');
 eq(reloaded, 2, 'panel reloads');
+
+// Reply in thread: the address, the action on a channel's messages (none in a thread or #inbox), the
+// panel before the first reply, and sending it.
+eq(parseChatHash('#/c/12/r/7'), { view: 'channel', id: 12, thread: 0, reply: 7 }, 'reply address');
+eq(parseChatHash('#/c/inbox/r/7'), { view: 'channel', id: 'inbox', thread: 0 }, 'no reply in #inbox');
+eq([panelKey({ thread: 5 }), panelKey({ thread: 0, reply: 7 }), panelKey({ thread: 0 })], ['t5', 'r7', ''], 'panel keys');
+eq(chatHashOf({ view: 'channel', id: 12, thread: 0, reply: 7 }, 9), '#/c/12/t/9', 'reply → its thread');
+const rmsgs = [
+  { id: 70, author: '', body: 'mine', created_at: '2026-12-21T10:00:00' },
+  { id: 71, session_id: 3, session_title: 'Lead', body: 'what now?', question: true, created_at: '2026-12-21T10:01:00' },
+  { id: 72, author: 'Channels', body: '@qa joined', created_at: '2026-12-21T10:02:00', thread_task_id: 90, anchored: true,
+    thread: { task_id: 90, title: '@qa joined', status: 'backlog', reply_count: 1 } },
+];
+replies = { 'GET /api/tasks/12': { task: { id: 12, title: 'ops', status: 'backlog' } }, 'GET /api/channels/12/messages': { last_read_id: 72, messages: rmsgs },
+  'GET /api/tasks/12/members': [] };
+chat.data = { channels: [{ id: 12, name: 'ops' }], inbox: {}, threads: [] };
+chat.cur = { view: 'channel', id: 12, thread: 0 };
+const rp = await channelPage(12);
+chat.page = rp;
+const replyBtns = rp.el.querySelectorAll('.chat-reply');
+eq(replyBtns.length, 3, 'every channel message has Reply in thread');
+eq(rp.el.querySelectorAll('.chat-edit').length, 1, 'Edit only on the own plain message');
+await replyBtns[2].fire('click');
+eq(location.hash, '#/c/12/t/90', 'a message with a thread opens it');
+await replyBtns[1].fire('click');
+eq(location.hash, '#/c/12/r/71', 'a plain message opens a reply');
+chat.cur = parseChatHash(location.hash);
+const panel = await replyPanel(12, 71);
+if (panel.el.querySelectorAll('.chat-reply').length) fail('a message in the panel has Reply in thread');
+eq(panel.el.text.includes('what now?') && panel.el.text.includes('answers the open question'), true, 'panel shows the root and the hint');
+eq(calls.some(c => c[1].includes('/thread')), false, 'nothing made before the first reply');
+replies['POST /api/task-messages/71/thread'] = { task_id: 91, message: { id: 80, task_id: 91, answered_id: 71, queued: false } };
+calls.length = 0; toasts.length = 0;
+const pbox = find(panel.el, x => x.tag === 'textarea');
+pbox.value = 'ship it';
+await pbox.fire('keydown', { key: 'Enter' });
+eq(calls.filter(c => c[0] === 'POST' && c[1].endsWith('/thread')).map(c => [c[1], c[2]]), [['/api/task-messages/71/thread', { body: 'ship it' }]], 'first reply posts');
+eq([location.hash, toasts], ['#/c/12/t/91', ['Answer sent: the session continues']], 'opens the new thread');
+// A message that has a thread by now opens it; one not shown goes back to the channel.
+chat.cur = { view: 'channel', id: 12, thread: 0, reply: 72 };
+eq(await replyPanel(12, 72), null, 'threaded message');
+eq(location.hash, '#/c/12/t/90', 'replaced with its thread');
+chat.cur = { view: 'channel', id: 12, thread: 0, reply: 5 };
+eq(await replyPanel(12, 5), null, 'unknown message');
+eq(location.hash, '#/c/12', 'back to the channel');
+// The thread panel's messages get no Reply in thread.
+replies['GET /api/threads/90'] = { task: { id: 90, title: '@qa joined', status: 'backlog', parent_id: 12 }, root: rmsgs[2], replies: [{ id: 81, author: '', body: 'hi', created_at: '2026-12-21T10:03:00' }], last_read_id: 81 };
+replies['GET /api/sessions?task_id=90'] = [];
+replies['GET /api/tasks/90/members'] = [];
+const tp = await threadPanel(90);
+eq(tp.el.querySelectorAll('.chat-reply').length, 0, 'no nesting');
 })().catch(e => fail(e.stack));
 `

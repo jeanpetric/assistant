@@ -309,9 +309,12 @@ func (s *Store) SlackLatestThread(ctx context.Context, channelID string, taskID,
 func (s *Store) SlackRequestThread(ctx context.Context, channelID string, threadTaskID int64) (string, error) {
 	var root, channel int64
 	var sess sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT id, task_id, session_id FROM task_messages WHERE thread_task_id = ? ORDER BY id LIMIT 1`,
-		threadTaskID).Scan(&root, &channel, &sess)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && !sess.Valid {
+	var anchored bool
+	err := s.db.QueryRowContext(ctx, `SELECT id, task_id, session_id, anchored FROM task_messages WHERE thread_task_id = ? ORDER BY id LIMIT 1`,
+		threadTaskID).Scan(&root, &channel, &sess, &anchored)
+	// A reply in thread (an anchored root) was not asked for in Slack: it
+	// stays in the app.
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (!sess.Valid || anchored) {
 		return "", ErrNotFound
 	}
 	if err != nil {

@@ -77,6 +77,31 @@ func (s *Server) editTaskMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, m)
 }
 
+// replyInThread replies in thread to a channel's message: the thread it
+// starts, made by this first reply if it has none (see app.ReplyInThread)
+// → {task_id, message}.
+func (s *Server) replyInThread(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		Body      string `json:"body"`
+		SessionID *int64 `json:"session_id"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	x, err := s.app.ReplyInThread(r.Context(), id, store.TaskMessage{SessionID: in.SessionID, Body: in.Body})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, x)
+}
+
 func (s *Server) createChannel(w http.ResponseWriter, r *http.Request) {
 	var in store.NewChannel
 	if err := decode(r, &in); err != nil {
