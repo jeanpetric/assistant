@@ -205,8 +205,8 @@ reaches the members and sessions as any message does.
 - **Your reply** goes where any of yours goes: in the channel to `@lead`, in a thread to its
   session or members; but in a thread, the session that named `@jean` there since your previous
   message gets it, and a reply thread made on a session's `@jean` message stays that session's.
-- **A session in Channels** (any session on a channel or one of its threads; see
-  `App.InChannels`) that posts with `question: true` gets a plain message instead: the flag is
+- **A session in Channels** (any session on a channel or one of its threads but a workflow's,
+  see below; `App.inChannel`) that posts with `question: true` gets a plain message instead: the flag is
   dropped, and `@jean ` is put in front of the body when it doesn't name you already. Its activity
   note (`ChannelsActivityNote`) tells it to ask by `@jean`.
 - **Its turn's end** no longer flags *needs you* for a reply ending in `?` or AskUserQuestion; a
@@ -219,6 +219,9 @@ reaches the members and sessions as any message does.
   is refused (400), and its `create_task` with `ready: true` there makes the task but leaves it in
   the backlog with a `ready_error`; `@lead`'s and the members' notes say so. Elsewhere agents may
   start workflows as before, and you may start one anywhere.
+- **A workflow's step or fixer** (session trigger `workflow`, in a workflow you started), even on
+  a thread, still asks with `question: true` and turns the workflow *needs you*, and its turn's
+  end flags *needs you* as before: a run waits on you by design.
 - **Outside Channels** questions work as before: sessions on board tasks ask with
   `question: true` and wait for your answer.
 
