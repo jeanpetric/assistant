@@ -169,3 +169,66 @@ func TestLookedAtMemberNotLead(t *testing.T) {
 	}
 
 }
+
+// A user's message carrying a running agent's 👀 shows that agent at work,
+// thread or not, until it posts again there or its turn ends; another
+// agent's 👀 whose session isn't running shows nothing.
+func TestMarkWorking(t *testing.T) {
+	a, _ := newApp(t)
+	ctx := context.Background()
+	ch := newChannel(t, a, "ops")
+	coder, err := a.Store.CreateSession(ctx, store.Session{TaskID: ch.ID, Title: "@coder"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := a.Store.CreateSession(ctx, store.Session{TaskID: ch.ID, Title: "@lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Store.SetSessionStatus(ctx, lead.ID, store.StatusIdle, ""); err != nil {
+		t.Fatal(err)
+	}
+	msg := func(body string, sid *int64) *store.TaskMessage {
+		t.Helper()
+		m, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: sid, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &m
+	}
+	esc := msg("fix Esc", nil)
+	other := msg("and the title", nil)
+	for _, x := range []struct {
+		m  *store.TaskMessage
+		by string
+	}{{esc, "@coder"}, {esc, "@lead"}, {other, "@lead"}} {
+		got, _, err := a.Store.AddReaction(ctx, x.m.ID, store.Looked, x.by)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*x.m = got
+	}
+	if err := a.MarkWorking(ctx, esc, other); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(esc.Working, []string{"@coder"}) || other.Working != nil {
+		t.Fatalf("working = %v, %v", esc.Working, other.Working)
+	}
+
+	// @coder posted after it: it has spoken, no longer marked.
+	reply := msg("on it", &coder.ID)
+	if err := a.MarkWorking(ctx, esc, other, reply); err != nil {
+		t.Fatal(err)
+	}
+	if esc.Working != nil {
+		t.Fatalf("after the reply = %v", esc.Working)
+	}
+
+	// The turn ended.
+	if err := a.Store.SetSessionStatus(ctx, coder.ID, store.StatusIdle, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.MarkWorking(ctx, esc); err != nil || esc.Working != nil {
+		t.Fatalf("finished = %v, %v", esc.Working, err)
+	}
+}

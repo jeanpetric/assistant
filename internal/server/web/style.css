@@ -651,6 +651,9 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-actions { position: absolute; right: 12px; bottom: 2px; display: flex; gap: 4px; visibility: hidden; }
 .chat-msg:hover .chat-actions { visibility: visible; }
 .chat-edit-box { width: 100%; }
+.chat-working { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
+.chat-working-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: chat-working-pulse 1.2s ease-in-out infinite; }
+@keyframes chat-working-pulse { 50% { opacity: .3; } }
 .chat-reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .chat-reaction { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0 8px; font-size: 13px; line-height: 20px; }
 .chat-reaction.mine { border-color: var(--accent); }
