@@ -174,14 +174,27 @@ func (a *App) ConnectSlack(ctx context.Context, o SlackConnect) (store.SlackConn
 	a.mu.Lock()
 	delete(a.slackStatus, c.ID)
 	a.mu.Unlock()
+	lead := scope == store.SlackChannel && task.Kind == store.KindChannel
+	if o.SessionID == nil && lead {
+		// A channel's connection is its @lead's.
+		if sess, err := a.Store.LeadSession(ctx, o.TaskID); err == nil && sess.Owned && sess.ClaudeSessionID != "" {
+			o.SessionID = &sess.ID
+			if err := a.Store.SetSlackSession(ctx, c.ID, o.SessionID); err != nil {
+				return c, err
+			}
+		}
+	}
 	if o.SessionID != nil {
 		_, err = a.SendMessage(ctx, *o.SessionID, start)
 	} else {
-		title := "Slack #" + info.Name
+		title, trigger := "Slack #"+info.Name, ""
 		if scope == store.SlackThread {
 			title += " 🧵"
 		}
-		_, err = a.StartSession(ctx, StartOpts{TaskID: o.TaskID, Title: title, Prompt: start,
+		if lead {
+			title, trigger = LeadTitle, LeadTrigger
+		}
+		_, err = a.StartSession(ctx, StartOpts{TaskID: o.TaskID, Title: title, Prompt: start, Trigger: trigger,
 			prompt: func(sess store.Session, p string) string {
 				// Its first turn already knows it is the connection's.
 				if err := a.Store.SetSlackSession(ctx, c.ID, &sess.ID); err != nil {
@@ -240,11 +253,14 @@ const SlackThreadNote = `You are connected to one thread of the Slack channel #%
 
 // SlackChannelNote follows the ActivityNote in the system prompt of a
 // channel connection's session: %[1]s the channel, the rest slackDelegation's.
-const SlackChannelNote = `You are a member of the team in the Slack channel #%[1]s: every message in it and its threads comes to you (but for threads connected to a session of their own), starting with "[Slack #%[1]s]", a line each with the author, its task_message id, ts and thread, and the text. ` +
+const SlackChannelNote = slackChannelHead + slackDelegation
+
+// slackChannelHead opens the note of a channel connection's session: %[1]s
+// the channel.
+const slackChannelHead = `You are a member of the team in the Slack channel #%[1]s: every message in it and its threads comes to you (but for threads connected to a session of their own), starting with "[Slack #%[1]s]", a line each with the author, its task_message id, ts and thread, and the text. ` +
 	`Take part as a colleague would: you decide whether and where to answer. Most messages need nothing from you (people talking to each other, a thanks, something someone else is handling): then end your turn without posting. ` +
 	`Answer when you are asked (mentioned, or a question to the channel you can help with) or have something the conversation needs. ` +
-	`What you post with post_task_message goes to the channel: reply in the thread of the message you answer (reply_to its task_message id); post at the top of the channel (top_level) only when that is what fits, e.g. someone asks for it. Post nothing else (no summaries). ` +
-	slackDelegation
+	`What you post with post_task_message goes to the channel: reply in the thread of the message you answer (reply_to its task_message id); post at the top of the channel (top_level) only when that is what fits, e.g. someone asks for it. Post nothing else (no summaries). `
 
 // slackNote is the note for sess if it is a Slack connection's session,
 // else "".
@@ -260,11 +276,14 @@ func (a *App) slackNote(ctx context.Context, sess store.Session) (string, error)
 	if err != nil {
 		return "", err
 	}
-	note := SlackChannelNote
-	if c.Scope == store.SlackThread {
-		note = SlackThreadNote
+	switch {
+	case c.Scope == store.SlackThread:
+		return fmt.Sprintf(SlackThreadNote, c.ChannelName, task.ProjectID, task.ID, sess.ID), nil
+	case task.Kind == store.KindChannel:
+		// The channel's @lead: leadWork's verbs, the Slack channel's name first.
+		return fmt.Sprintf(SlackLeadNote, c.ChannelName, task.ID, sess.ID, task.ProjectID), nil
 	}
-	return fmt.Sprintf(note, c.ChannelName, task.ProjectID, task.ID, sess.ID), nil
+	return fmt.Sprintf(SlackChannelNote, c.ChannelName, task.ProjectID, task.ID, sess.ID), nil
 }
 
 // DisconnectSlack ends a Slack connection: it is no longer polled. Its

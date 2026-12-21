@@ -35,6 +35,8 @@ type fakeRunner struct {
 	model   string
 	usage   []int
 	windows map[string]int
+	// usageFor, if set, gives the context sizes for this request instead of usage.
+	usageFor func(agent.Request) []int
 }
 
 func (f *fakeRunner) Run(ctx context.Context, req agent.Request, emit func(agent.Event)) error {
@@ -43,6 +45,9 @@ func (f *fakeRunner) Run(ctx context.Context, req agent.Request, emit func(agent
 	f.mu.Unlock()
 	f.mu.Lock()
 	model, usage, windows := f.model, f.usage, f.windows
+	if f.usageFor != nil {
+		usage = f.usageFor(req)
+	}
 	f.mu.Unlock()
 	emit(agent.Event{Role: "system", Kind: "init", ClaudeSessionID: "claude-1", Model: model})
 	for _, n := range usage {

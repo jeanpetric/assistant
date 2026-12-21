@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/jeanpetric/assistant/internal/app"
 	"strings"
 	"testing"
 
@@ -70,7 +71,13 @@ func TestChannelsAPI(t *testing.T) {
 	c.do("GET", "/api/channels/"+itoa(ch.ID)+"/messages?before=x", nil, 400, nil)
 
 	// Replies, the list and #inbox.
-	c.do("POST", "/api/tasks/"+itoa(th.ID)+"/messages", map[string]any{"body": "my take"}, 201, nil)
+	// The user's message in a thread goes to its session: a new one here (the router, phase 4).
+	var posted app.PostedMessage
+	c.do("POST", "/api/tasks/"+itoa(th.ID)+"/messages", map[string]any{"body": "my take"}, 201, &posted)
+	if posted.Routed == nil || !posted.Routed.Started || posted.Routed.SessionID == 0 {
+		t.Fatalf("posted = %+v", posted)
+	}
+	c.app.Wait()
 	c.do("POST", "/api/tasks/"+itoa(th.ID)+"/messages", map[string]any{"body": "done", "session_id": sess.ID}, 201, nil)
 	c.do("POST", "/api/tasks/"+itoa(other.ID)+"/messages", map[string]any{"body": "which?", "session_id": sess.ID, "question": true}, 201, nil)
 	var list channelList

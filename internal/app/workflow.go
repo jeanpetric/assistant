@@ -1069,6 +1069,7 @@ func (a *App) nextPhase(ctx context.Context, run store.WorkflowRun) {
 	a.postWorkflow(ctx, run.TaskID, msg, false)
 	taskID := run.TaskID
 	a.Store.Notify(ctx, &taskID, msg)
+	a.threadEvent(ctx, run.TaskID, msg)
 }
 
 // ConversationTurn is why a run waits while its conversation does.
@@ -1106,6 +1107,7 @@ func (a *App) needsYou(ctx context.Context, run store.WorkflowRun, reason string
 	a.postWorkflow(ctx, run.TaskID, fmt.Sprintf("Workflow %q needs you. %s", run.Workflow.Name, reason), true)
 	taskID := run.TaskID
 	a.Store.Notify(ctx, &taskID, fmt.Sprintf("Workflow %q needs you: %s", run.Workflow.Name, reason))
+	a.threadEvent(ctx, run.TaskID, fmt.Sprintf("Workflow %q needs the user: %s", run.Workflow.Name, reason))
 }
 
 func (a *App) postWorkflow(ctx context.Context, taskID int64, body string, question bool) {

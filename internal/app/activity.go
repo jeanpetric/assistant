@@ -33,6 +33,8 @@ type PostedMessage struct {
 	AnsweredID *int64     `json:"answered_id"`
 	Queued     bool       `json:"queued"`
 	Slack      *SlackSent `json:"slack,omitempty"`
+	// Routed: where the user's message on a channel or a thread went (see route).
+	Routed *Routed `json:"routed,omitempty"`
 }
 
 // PostOpts are a task message's options: the question the user's answers
@@ -56,6 +58,10 @@ type PostOpts struct {
 // the question is answered. With no open question it only stays on the
 // thread.
 //
+// The user's message on a channel or a thread that answers no question goes
+// to the session that takes it (see route): the channel's @lead, the
+// thread's session.
+//
 // On a task connected to Slack the message goes there too, unless it came
 // from Slack (Author set); see PostOpts for where. Failing to post it leaves
 // it on the thread and shows in the connection's Slack status.
@@ -74,6 +80,11 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 	x, err := a.postTaskMessage(ctx, m, o.AnswerTo)
 	if err == nil && to != nil {
 		x.Slack = a.postSlack(ctx, *to, x.TaskMessage)
+	}
+	// The user's message that answers no question goes to the channel's
+	// @lead, or the thread's session.
+	if err == nil && m.SessionID == nil && m.Author == "" && x.AnsweredID == nil {
+		x.Routed = a.route(ctx, x.TaskMessage)
 	}
 	return x, err
 }

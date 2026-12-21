@@ -1,7 +1,8 @@
 # Plan: channels — a Slack-like front door for the assistant
 
-Status: phase 1 (model and API, task #556), phase 2 (the Channels app, task #557) and phase 3
-(search, task #558) are built; see [channels.md](channels.md). The rest is a plan (task #555).
+Status: phase 1 (model and API, task #556), phase 2 (the Channels app, task #557), phase 3
+(search, task #558) and phase 4 (the router, task #559) are built; see [channels.md](channels.md).
+The rest is a plan (task #555).
 
 ## Why
 
@@ -494,6 +495,37 @@ team; 6 brings the company Slack in.
   the pickers that link tasks (builds on, Move…).
 - **`⌘K`** fetches the done channels (`?all=1`) and the 100 most recent tasks (`/api/tasks`) each
   time it opens; no new API. Fuzzy is prefix, word prefix, substring, then letters in order.
+
+## Decided in phase 4 (the router, task #559)
+
+- **No migration.** A channel's `@lead` is a session on its task with the trigger `lead`; the
+  current one is the latest not handed off (`store.LeadSession`), or the session of the channel's
+  Slack channel connection when it has one.
+- **Lazy start.** `@lead` starts with the user's first top-level message, not when the channel is
+  made: a channel nobody writes in costs nothing. The message is its first prompt.
+- **What is routed:** only the user's messages (no session, no Slack author) that answer no
+  question, on a channel (to `@lead`) or a thread (to its session), from any client (the board's
+  activity thread too). #inbox tasks are not routed: a note on a board task stays a note.
+- **The thread's session** is its workflow's conversation while a workflow runs (other steps take
+  no messages, so the message stays on the thread and the response says why), else its latest
+  session that is not a review's or bot's and not handed off, else a new one with the task's
+  brief, reporting to `@lead`.
+- **"started #N" is the root message** the server makes when `@lead` creates the sub-task with
+  `parent_id` and its `session_id`; `@lead` does not post another.
+- **Workflow events instead of per-step reports:** a workflow's sessions don't report to `@lead`
+  (a Coding run would wake it at every step); `@lead` gets one message when a thread's workflow
+  is done or needs the user. Sessions it starts itself use `report_to`.
+- **Skills:** no new tools; `@lead` and thread sessions are told to use `list_skills`, and
+  `start_session` with `skill_id` (`@lead`), or follow a fitting skill (a thread's session).
+- **Handoff:** when idle with its context past `min(100k, window/2)` tokens, never after its first
+  turn here (a new `@lead` already full would loop); the old session writes the brief
+  (`HandoffPrompt`), the new one gets the channel's digest made by the app plus that brief.
+  A failed handoff notifies and is not tried again for that session.
+- **`@lead`'s turns leave the channel's status alone** (rule (b) skips channels).
+- **Company Slack:** the same router for a Slack channel connection on a channel task (its session
+  is `@lead`, note `SlackLeadNote`); connections to other tasks keep `SlackChannelNote`. The
+  Slack thread connection per thread the plan mentions is left out: `@lead` posts a thread's
+  outcome in the request's Slack thread, as Slack connections do today.
 
 ## Open questions
 

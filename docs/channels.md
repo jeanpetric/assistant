@@ -1,7 +1,8 @@
 # Channels
 
 A Slack-like layer over tasks (plan: [channels-plan.md](channels-plan.md)). Phase 1 is the
-model and the API, phase 2 the Channels app at `/channels`, phase 3 search.
+model and the API, phase 2 the Channels app at `/channels`, phase 3 search, phase 4 the router
+(`@lead`).
 
 ## The Channels app
 
@@ -31,11 +32,12 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   Slack (see [Search](#search)). `↑`/`↓` choose, Enter opens: a thread (or a reply in it, or an
   #inbox task) opens in the panel next to the results, a channel's own message in its channel,
   scrolled to and lit up, a channel as itself, a memory or a session without a task in the board
-  app. The address keeps the query (`#/search/<query>`), so back and forward work. A message to a channel goes on
-  the channel's thread; no session reads it until the router (phase 4).
+  app. The address keeps the query (`#/search/<query>`), so back and forward work. A message to a channel goes to
+  its `@lead` (see [The router](#the-router-lead)).
 - **Thread panel** (right): the root message and replies, the task's status and kind, *Follow*,
   *Mute*, *Move…*, *Open task ↗* and *Terminal* (its latest session's tmux). A reply goes on the
-  task's thread; with an open question it answers it, and the session that asked continues.
+  task's thread; with an open question it answers it, and the session that asked continues;
+  otherwise it goes to the thread's session.
 - **#inbox:** each task in no channel, as a thread, by last activity. It has no composer;
   `⌥⇧M` on an open one moves it to a channel, a new channel, or back.
 - **All unreads:** the new messages of every channel, each with *Mark read*.
@@ -86,6 +88,46 @@ keeps `⌘[`, `⌘]`, `⌘⇧T` and `⌘G`, so each has an `⌥` twin.
 The board keeps its own keys (`⌥T`, `⌥[`/`⌥]` projects, …); the table in `app.js` marks each
 entry with the app it works in. The board's `⌥S` is the same search in a dialog: Enter opens the
 hit's task (a summary in its session, a memory on its page).
+
+## The router (`@lead`)
+
+Each channel has a long-lived agent session, `@lead` (a session on the channel's task with the
+trigger `lead`, titled `@lead`). It starts with the first message you write in the channel, and
+gets every top-level message you write there after, as `[#name] Jean — task_message N: …`.
+
+- **Small things** (a question, a status, what a thread found) it answers itself, in the channel.
+- **Work** gets a thread: it creates a sub-task (`parent_id` the channel, *builds on* the channel,
+  `session_id` itself, so the root message `#<id> <title>` in the channel is its), picks the
+  kind and project, and starts the work: `start_workflow` (coding runs the Coding workflow), or
+  `start_session` with `report_to` itself, with `skill_id` when a skill fits. A skill or workflow
+  named in the message is the one it uses.
+- **Reports** come back to it: sessions it started with `report_to` report each turn's end, and
+  when a thread's workflow is done or needs you it gets `[#name] Thread #N "title": …`. The
+  thread's sessions post in the thread themselves, so it posts in the channel only what the
+  channel should know.
+- **Your message in a thread** goes to the thread's session, not to `@lead`: to the conversation
+  of its workflow while one runs (no other step takes messages: then it stays on the thread and
+  the app says so), else to its latest session (not a review's or a bot's), or to a new session
+  started with the task's brief and your message, reporting to `@lead`. An answer to an open
+  question goes to the session that asked, as before. This holds wherever you write it: in the
+  Channels app or on the board's activity thread.
+- **Handoff:** once a `@lead`'s context is past 100k tokens (or half its model's window, if
+  smaller; `App.LeadContextLimit`) and it is idle, it writes a brief and a new `@lead` (its child,
+  `sessions.parent_id`) starts from the channel's digest (topic, the latest 40 messages, the open
+  threads and their latest sessions) and that brief. Messages queued meanwhile go to the new one.
+  Never after a session's first turn, so a new `@lead` can't loop.
+- **Company Slack:** a channel task connected to a Slack channel has one `@lead`: the
+  connection's session (connecting takes the existing `@lead`, or starts one). It gets the Slack
+  messages as before and your messages from the Channels app; its note adds the Slack ways
+  (reply in the request's Slack thread, post the outcome there). A handoff moves the connection to
+  the new session.
+
+A channel's `@lead` turns don't change the channel's status. A `@lead` runs on the computer
+where it started; a message written on another computer stays on the channel and the app says
+why it was not passed on. A hub routes nothing.
+
+`POST /api/tasks/{id}/messages` returns where your message went: `routed: {session_id, started,
+queued, error}` (left out for tasks in no channel, sessions' and Slack messages, and answers).
 
 ## What is what
 

@@ -264,6 +264,14 @@ calls.length = 0;
 await toggleMute();
 eq([calls.length, toasts.at(-1)], [0, 'Open a channel or a thread to mute it'], 'inbox');
 
+// Where the router passed a message on: news only when a session was started or could not take it.
+toasts.length = 0;
+routedToast({ routed: { session_id: 7 } });
+routedToast({});
+routedToast({ routed: { session_id: 8, started: true } });
+routedToast({ routed: { error: 'session runs on mini; open it there' } });
+eq(toasts, ['Started session #8 for it', 'Not passed on: session runs on mini; open it there'], 'routed toasts');
+
 // ⌥⇧M: another channel, back to #inbox or a new channel.
 chat.cur = { view: 'channel', id: 'inbox', thread: 0 };
 await moveToChannelDialog();

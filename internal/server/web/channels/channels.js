@@ -348,6 +348,15 @@ function inboxList(msgs) {
 
 // A message box: Enter sends, ⇧Enter a new line, ↑ in an empty one edits the last message of the
 // user's, / in an empty one opens search.
+// routedToast says where a message went when that is news: a session it
+// could not reach, or one started for it (the router, phase 4).
+function routedToast(res) {
+  const r = res && res.routed;
+  if (!r) return;
+  if (r.error) toast('Not passed on: ' + r.error);
+  else if (r.started) toast(`Started session #${r.session_id} for it`);
+}
+
 function composer({ placeholder, send, editLast }) {
   const input = h('textarea', { rows: 1, placeholder, class: 'chat-input' });
   const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 240) + 'px'; };
@@ -417,7 +426,7 @@ async function channelPage(id) {
     members);
   const box = inbox ? null : composer({
     placeholder: `Message #${task.title}`,
-    send: async body => { await api('POST', `/api/tasks/${id}/messages`, { body }); await reload(true); },
+    send: async body => { routedToast(await api('POST', `/api/tasks/${id}/messages`, { body })); await reload(true); },
     editLast: () => editLastIn(list),
   });
   const reload = async force => {
@@ -580,6 +589,7 @@ async function threadPanel(taskId) {
     send: async body => {
       const res = await api('POST', `/api/tasks/${taskId}/messages`, { body });
       if (res.answered_id) toast(res.queued ? 'Answer queued: the session is still working' : 'Answer sent: the session continues');
+      else routedToast(res);
       await reload(true);
     },
     editLast: () => editLastIn(list),

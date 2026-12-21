@@ -129,6 +129,11 @@ type App struct {
 	Terminals   Terminals
 	IdleTimeout time.Duration
 	OpenCommand func(command string) error
+
+	// LeadContextLimit is the context (tokens) a channel's @lead session may
+	// hold before it is handed off; 0 is DefaultLeadContextLimit (see router.go).
+	LeadContextLimit int
+	leadHandoffs     map[int64]bool // @lead sessions handed off (or tried); under mu
 }
 
 const (
@@ -781,6 +786,9 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 			a.turnEnded(bg, sess.TaskID)
 		}
 		a.report(bg, sess.ID, turn)
+		if status == store.StatusIdle && done == nil && sess.Trigger == LeadTrigger {
+			a.leadTurnEnded(bg, sess.ID)
+		}
 	}()
 	return nil
 }
@@ -1024,8 +1032,8 @@ func (a *App) notifySession(ctx context.Context, sess store.Session, msg string)
 // backlog stays there; it shows as running while the turn runs.
 func (a *App) turnStarts(ctx context.Context, taskID int64) {
 	task, err := a.Store.Task(ctx, taskID)
-	if err != nil || task.StoredStatus == store.TaskBacklog || task.StoredStatus == store.TaskRunning {
-		return
+	if err != nil || task.StoredStatus == store.TaskBacklog || task.StoredStatus == store.TaskRunning || task.Kind == store.KindChannel {
+		return // a channel's @lead turns leave its status alone
 	}
 	if in, err := a.Store.InWorkflow(ctx, taskID); err != nil || in {
 		return
@@ -1039,7 +1047,7 @@ func (a *App) turnStarts(ctx context.Context, taskID int64) {
 // running is for review.
 func (a *App) turnEnded(ctx context.Context, taskID int64) {
 	task, err := a.Store.Task(ctx, taskID)
-	if err != nil || task.StoredStatus != store.TaskRunning {
+	if err != nil || task.StoredStatus != store.TaskRunning || task.Kind == store.KindChannel {
 		return
 	}
 	if in, err := a.Store.InWorkflow(ctx, taskID); err != nil || in {
@@ -1170,6 +1178,11 @@ func (a *App) sessionPrompt(ctx context.Context, sess store.Session) (string, er
 	}
 	prompt = strings.TrimSpace(prompt + "\n\n" + fmt.Sprintf(ActivityNote, sess.TaskID, sess.ID))
 	note, noteErr := a.slackNote(ctx, sess)
+	if note == "" && noteErr == nil {
+		if task, err := a.Store.Task(ctx, sess.TaskID); err == nil {
+			note = a.routerNote(ctx, sess, task)
+		}
+	}
 	if note != "" {
 		prompt += "\n\n" + note
 	}
