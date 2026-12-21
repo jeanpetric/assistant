@@ -545,6 +545,9 @@ const chips = () => rel.querySelectorAll('.chat-reaction').map(c => [c.text, c.a
 eq(chips(), [['👀2', '@lead, @coder', false], ['👍', 'You', true]], 'reaction chips');
 if (!rel.querySelector('.chat-react')) fail('no React button');
 eq(chatMessageEl({ body: 'local', created_at: '2026-12-21T10:04:00' }, {}).querySelectorAll('.chat-react').length, 0, 'no React without an id');
+eq(rel.querySelectorAll('.chat-working').length, 0, 'nobody at work: no line');
+eq(chatMessageEl({ ...rm, working: ['@coder'] }, {}).querySelector('.chat-working').text, '@coder is working on it…', 'agent at work');
+eq(chatMessageEl({ ...rm, working: ['@coder', '@lead'] }, {}).querySelector('.chat-working').text, '@coder, @lead are working on it…', 'two at work');
 eq(chatMessageEl({ id: 61, body: 'x', created_at: '2026-12-21T10:04:00', reactions: [] }, {}).querySelector('.chat-reactions').className.includes('hidden'), true, 'no reactions: hidden');
 replies['POST /api/task-messages/60/reactions'] = { message: { ...rm, reactions: [...rm.reactions, { emoji: '✅', by: [''] }] }, retired: 90 };
 calls.length = 0; toasts.length = 0;

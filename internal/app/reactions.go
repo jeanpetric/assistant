@@ -143,3 +143,71 @@ func reactorName(sess store.Session) string {
 	}
 	return fmt.Sprintf("session #%d", sess.ID)
 }
+
+// MarkWorking sets Working on each message: the agents whose 👀 is on it and
+// whose session on the message's task (channel or thread) is running a turn,
+// so the user sees an agent at work on a message that has no thread of its
+// own (and so no "running" status). An agent that has posted since in the
+// same task has said something already: it is not marked. msgs are in order,
+// oldest first.
+func (a *App) MarkWorking(ctx context.Context, msgs ...*store.TaskMessage) error {
+	running := map[int64]map[string]int64{} // task → reactor name → session
+	for _, m := range msgs {
+		if m == nil || m.Author != "" || m.SessionID != nil || !hasLooked(m) {
+			continue
+		}
+		if _, ok := running[m.TaskID]; ok {
+			continue
+		}
+		ss, err := a.Store.Sessions(ctx, m.TaskID, store.StatusRunning)
+		if err != nil {
+			return err
+		}
+		byName := map[string]int64{}
+		for _, s := range ss {
+			byName[reactorName(s)] = s.ID
+		}
+		running[m.TaskID] = byName
+	}
+	for i, m := range msgs {
+		if m == nil {
+			continue
+		}
+		m.Working = nil
+		byName := running[m.TaskID]
+		if len(byName) == 0 || m.Author != "" || m.SessionID != nil {
+			continue
+		}
+		for _, r := range m.Reactions {
+			if r.Emoji != store.Looked {
+				continue
+			}
+			for _, by := range r.By {
+				sid, ok := byName[by]
+				if ok && !postedAfter(msgs[i+1:], m.TaskID, sid) {
+					m.Working = append(m.Working, by)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func hasLooked(m *store.TaskMessage) bool {
+	for _, r := range m.Reactions {
+		if r.Emoji == store.Looked && len(r.By) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// postedAfter: the session wrote one of later in the task.
+func postedAfter(later []*store.TaskMessage, taskID, sid int64) bool {
+	for _, m := range later {
+		if m != nil && m.TaskID == taskID && m.SessionID != nil && *m.SessionID == sid {
+			return true
+		}
+	}
+	return false
+}
