@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -289,8 +290,13 @@ func TestWorkflowTurnWithoutReport(t *testing.T) {
 	if run.Status != store.RunNeedsYou || runStep(t, run, "Guard").Status != store.StepNeedsYou {
 		t.Fatalf("run %s, step %s", run.Status, runStep(t, run, "Guard").Status)
 	}
-	if qs := workflowQuestions(t, a, task.ID); len(qs) != 1 || !strings.Contains(qs[0].Body, "without report_step") {
-		t.Fatalf("questions = %+v", qs)
+	// The run's reason and the task's status say so; no question of the
+	// workflow's on the thread (task #566).
+	if qs := workflowQuestions(t, a, task.ID); len(qs) != 0 || !strings.Contains(run.Reason, "without report_step") {
+		t.Fatalf("reason %q, questions = %+v", run.Reason, qs)
+	}
+	if got, _ := a.Store.Task(ctx, task.ID); got.Status != store.TaskNeedsYou {
+		t.Fatalf("task %s", got.Status)
 	}
 	manual, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "hi"})
 	if err != nil {
@@ -311,8 +317,70 @@ func TestWorkflowTurnWithoutReport(t *testing.T) {
 	if run = latestRun(t, a, task.ID); run.Status != store.RunDone {
 		t.Fatalf("run = %s", run.Status)
 	}
-	if qs := workflowQuestions(t, a, task.ID); qs[0].AnsweredAt == nil {
-		t.Fatal("the workflow's question stays open")
+}
+
+// A step's session that asks on the thread makes the run need the user
+// without a question of the workflow's beside it: the user's reply answers
+// the agent's question and goes to its session (task #566).
+func TestWorkflowNeedsYouLeavesTheAnswerToTheAgent(t *testing.T) {
+	a, r := newApp(t)
+	ctx := context.Background()
+	w := newWFScript(a, r)
+	w.queue("Guard", "")
+	var asked store.TaskMessage
+	r.fail = func(req agent.Request) error {
+		m := sessRe.FindStringSubmatch(req.SystemPrompt)
+		if m == nil || stepRe.FindStringSubmatch(req.Prompt) == nil {
+			return nil
+		}
+		sid, _ := strconv.ParseInt(m[1], 10, 64)
+		sess, _ := a.Store.Session(ctx, sid)
+		x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: sess.TaskID, SessionID: &sid, Body: "Which API?", Question: true}, PostOpts{})
+		if err != nil {
+			t.Error(err)
+		}
+		asked = x.TaskMessage
+		return nil
+	}
+	saveWF(t, a, store.Workflow{Phases: []store.WorkflowPhase{{Steps: []store.WorkflowStep{skillStep("Guard", mkSkill(t, a, "Guard"), nil)}}}})
+	task := codingTask(t, a, 1, nil)
+	if _, err := a.StartWorkflow(ctx, task.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	run := latestRun(t, a, task.ID)
+	if run.Status != store.RunNeedsYou || !strings.Contains(run.Reason, "asked a question") {
+		t.Fatalf("run %s: %q", run.Status, run.Reason)
+	}
+	if got, _ := a.Store.Task(ctx, task.ID); got.Status != store.TaskNeedsYou {
+		t.Fatalf("task %s", got.Status)
+	}
+	msgs, _ := a.Store.TaskMessages(ctx, task.ID)
+	for _, m := range msgs {
+		if m.Author == store.WorkflowAuthor {
+			t.Fatalf("the workflow posted %q", m.Body)
+		}
+	}
+	ns, _ := a.Store.Notifications(ctx, false)
+	var notified bool
+	for _, n := range ns {
+		notified = notified || strings.Contains(n.Message, "needs you")
+	}
+	if !notified {
+		t.Fatalf("notifications = %+v", ns)
+	}
+
+	x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: task.ID, Body: "The new one"}, PostOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.AnsweredID == nil || *x.AnsweredID != asked.ID {
+		t.Fatalf("answered %v, want the agent's question %d", x.AnsweredID, asked.ID)
+	}
+	a.Wait()
+	reqs := r.requests()
+	if last := reqs[len(reqs)-1]; last.Prompt != fmt.Sprintf(AnswerPrompt, "Which API?", "The new one") {
+		t.Fatalf("last request = %q", last.Prompt)
 	}
 }
 
@@ -454,9 +522,8 @@ func TestWorkflowRoundLimitAndNoFixer(t *testing.T) {
 	if run.Status != store.RunNeedsYou || w.count("fix C") != 1 || w.count("step C") != 2 {
 		t.Fatalf("run %s, turns %v", run.Status, w.entries())
 	}
-	qs := workflowQuestions(t, a, task.ID)
-	if len(qs) != 1 || !strings.Contains(qs[0].Body, `"C" still fails after 1 fix rounds`) || qs[0].Author != "Workflow" {
-		t.Fatalf("questions = %+v", qs)
+	if qs := workflowQuestions(t, a, task.ID); len(qs) != 0 || !strings.Contains(run.Reason, `"C" still fails after 1 fix rounds`) {
+		t.Fatalf("reason %q, questions = %+v", run.Reason, qs)
 	}
 
 	// Resume starts the round count over: the fixer runs once more.
@@ -737,7 +804,7 @@ func TestWorkflowRecover(t *testing.T) {
 	}
 	a.Wait()
 	run, _ := a.Store.WorkflowRun(ctx, died.ID)
-	if run.Status != store.RunNeedsYou || runStep(t, run, "S1").Status != store.StepNeedsYou || len(workflowQuestions(t, a, run.TaskID)) != 1 {
+	if run.Status != store.RunNeedsYou || runStep(t, run, "S1").Status != store.StepNeedsYou || len(workflowQuestions(t, a, run.TaskID)) != 0 {
 		t.Fatalf("died: %s %+v", run.Status, run.Steps)
 	}
 	run, _ = a.Store.WorkflowRun(ctx, between.ID)

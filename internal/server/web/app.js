@@ -977,7 +977,7 @@ function activityPanel(taskId, messages, { openSession, onChange }) {
   const target = h('div', { class: 'muted small activity-target' });
   const input = h('textarea', { rows: 2, placeholder: 'Message the task\'s agents… (⌘↵ to send)' });
   const send = h('button', {}, 'Send', hint('⌘↵'));
-  const openQuestions = () => xs.filter(m => m.question && !m.answered_at);
+  const openQuestions = () => xs.filter(m => m.question && !m.answered_at && m.session_id);
   const author = m => m.session_id
     ? h('a', {
       href: '#', class: 'activity-author', title: 'Open the session',

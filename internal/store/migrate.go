@@ -1115,6 +1115,13 @@ CREATE INDEX lead_decisions_thread ON lead_decisions(thread_id, id);
 	// itself, which outlives the thread (moving or deleting it unlinks the
 	// message). Every message so far is no such root.
 	`ALTER TABLE task_messages ADD COLUMN anchored INTEGER NOT NULL DEFAULT 0;`,
+	// A workflow no longer asks on its task's thread (task #566): its open
+	// questions there are closed, so none keeps taking the user's answers.
+	// The messages stay. Runs on every node.
+	`
+UPDATE task_messages SET answered_at = created_at
+	WHERE author = 'Workflow' AND session_id IS NULL AND question AND answered_at IS NULL;
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

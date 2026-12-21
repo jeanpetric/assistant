@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -157,5 +158,74 @@ func TestTaskMessagesMigrationKeepsData(t *testing.T) {
 	sid := int64(7)
 	if x, err := s.AddTaskMessage(ctx, TaskMessage{TaskID: 5, SessionID: &sid, Body: "Done."}); err != nil || x.SessionTitle != "Guard" {
 		t.Fatalf("message = %+v, %v", x, err)
+	}
+}
+
+// Upgrading closes the workflow's open questions (task #566) and keeps every
+// message; the agents' questions stay open.
+func TestWorkflowQuestionsMigrationKeepsData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := migrationWith(t, "UPDATE task_messages SET answered_at = created_at")
+	for _, m := range migrations[:n] {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		fmt.Sprintf(`PRAGMA user_version = %d`, n),
+		`INSERT INTO tasks (id, title, lane_id, position, project_id, created_at, updated_at) VALUES (5, 'Ship it', 1, 0, 1, 0, 0)`,
+		`INSERT INTO sessions (id, task_id, title, status, mode, created_at, updated_at) VALUES (7, 5, 'Fixer', 'idle', 'plan', 0, 0)`,
+		`INSERT INTO task_messages (id, task_id, session_id, author, body, question, answered_at, created_at) VALUES
+			(10, 5, 7, '', 'Which API?', 1, NULL, 100),
+			(11, 5, NULL, 'Workflow', 'Workflow "Coding" needs you.', 1, NULL, 200),
+			(12, 5, NULL, 'Workflow', 'Workflow "Coding" needs you. Older.', 1, 50, 40),
+			(13, 5, NULL, 'Workflow', 'Workflow "Coding" is done.', 0, NULL, 300),
+			(14, 5, NULL, '', 'my reply', 0, NULL, 400)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	xs, err := s.TaskMessages(ctx, 5)
+	if err != nil || len(xs) != 5 {
+		t.Fatalf("thread = %+v, %v", xs, err)
+	}
+	byID := map[int64]TaskMessage{}
+	for _, x := range xs {
+		byID[x.ID] = x
+	}
+	if q := byID[11]; q.AnsweredAt == nil || !q.Question || q.Body != `Workflow "Coding" needs you.` {
+		t.Fatalf("workflow question = %+v", q)
+	}
+	if byID[10].AnsweredAt != nil || byID[13].AnsweredAt != nil || byID[14].AnsweredAt != nil || byID[12].AnsweredAt == nil {
+		t.Fatalf("thread = %+v", xs)
+	}
+	if q, err := s.OpenQuestion(ctx, 5); err != nil || q.ID != 10 {
+		t.Fatalf("open question = %+v, %v", q, err)
+	}
+}
+
+// A question without a session is never the one a reply goes to.
+func TestOpenQuestionNeedsASession(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	task, _ := s.CreateTask(ctx, Task{Title: "t"})
+	if _, err := s.AddTaskMessage(ctx, TaskMessage{TaskID: task.ID, Author: WorkflowAuthor, Body: "needs you", Question: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenQuestion(ctx, task.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("open question: %v", err)
 	}
 }

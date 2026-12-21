@@ -340,7 +340,7 @@ func (a *App) stopWorkflow(ctx context.Context, taskID int64, why string) error 
 	if err := a.Store.UpdateWorkflowRun(ctx, run); err != nil {
 		return err
 	}
-	a.postWorkflow(ctx, taskID, fmt.Sprintf("Workflow %q stopped: %s. The task is back in the backlog.", run.Workflow.Name, why), false)
+	a.postWorkflow(ctx, taskID, fmt.Sprintf("Workflow %q stopped: %s. The task is back in the backlog.", run.Workflow.Name, why))
 	return nil
 }
 
@@ -613,7 +613,7 @@ func (a *App) RejectGate(ctx context.Context, stepID int64, comment string) erro
 	if comment != "" {
 		body += "\n\n" + comment
 	}
-	a.postWorkflow(ctx, run.TaskID, body, false)
+	a.postWorkflow(ctx, run.TaskID, body)
 	return nil
 }
 
@@ -1066,7 +1066,7 @@ func (a *App) nextPhase(ctx context.Context, run store.WorkflowRun) {
 	}
 	a.answerWorkflow(ctx, run.TaskID)
 	msg := fmt.Sprintf("Workflow %q is done: the task waits for your Approve.", run.Workflow.Name)
-	a.postWorkflow(ctx, run.TaskID, msg, false)
+	a.postWorkflow(ctx, run.TaskID, msg)
 	taskID := run.TaskID
 	a.Store.Notify(ctx, &taskID, msg)
 	a.threadEvent(ctx, run.TaskID, msg)
@@ -1091,8 +1091,11 @@ func (a *App) yourTurn(ctx context.Context, run store.WorkflowRun, reason string
 	}
 }
 
-// needsYou makes the run wait for the user, asking on the task's thread and
-// notifying them; the same reason again asks nothing new.
+// needsYou makes the run wait for the user and notifies them; the same
+// reason again notifies nothing new. It posts nothing on the task's thread:
+// the run's status and the task's needs-you badge show it, and a question of
+// its own there would take the user's answer from the agent's question
+// (task #566). @lead still hears of it, as that is its only signal.
 func (a *App) needsYou(ctx context.Context, run store.WorkflowRun, reason string) {
 	ask := run.Status != store.RunNeedsYou || run.Reason != reason
 	run.Status, run.Reason = store.RunNeedsYou, reason
@@ -1104,14 +1107,13 @@ func (a *App) needsYou(ctx context.Context, run store.WorkflowRun, reason string
 		return
 	}
 	a.answerWorkflow(ctx, run.TaskID)
-	a.postWorkflow(ctx, run.TaskID, fmt.Sprintf("Workflow %q needs you. %s", run.Workflow.Name, reason), true)
 	taskID := run.TaskID
 	a.Store.Notify(ctx, &taskID, fmt.Sprintf("Workflow %q needs you: %s", run.Workflow.Name, reason))
 	a.threadEvent(ctx, run.TaskID, fmt.Sprintf("Workflow %q needs the user: %s", run.Workflow.Name, reason))
 }
 
-func (a *App) postWorkflow(ctx context.Context, taskID int64, body string, question bool) {
-	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: taskID, Author: store.WorkflowAuthor, Body: body, Question: question}); err != nil {
+func (a *App) postWorkflow(ctx context.Context, taskID int64, body string) {
+	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: taskID, Author: store.WorkflowAuthor, Body: body}); err != nil {
 		log.Printf("task %d: workflow message: %v", taskID, err)
 	}
 }

@@ -113,6 +113,39 @@ func TestAnswerQueuedWhileRunning(t *testing.T) {
 	}
 }
 
+// An open question without a session (a workflow's, from before task #566)
+// takes no reply: the agent's question gets it, even when older.
+func TestReplySkipsQuestionWithoutSession(t *testing.T) {
+	a, r := newApp(t)
+	ctx := context.Background()
+	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "t"})
+	sess, _ := a.StartSession(ctx, StartOpts{TaskID: task.ID, Prompt: "go"})
+	a.Wait()
+	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: task.ID, SessionID: &sess.ID, Body: "A or B?", Question: true}, PostOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: task.ID, Author: store.WorkflowAuthor, Body: `Workflow "Coding" needs you.`, Question: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: task.ID, Body: "B"}, PostOpts{})
+	if err != nil || x.AnsweredID == nil || *x.AnsweredID != q.ID {
+		t.Fatalf("answer = %+v, %v", x, err)
+	}
+	a.Wait()
+	if reqs := r.requests(); len(reqs) != 2 || reqs[1].Prompt != fmt.Sprintf(AnswerPrompt, "A or B?", "B") {
+		t.Fatalf("requests = %+v", reqs)
+	}
+	// With no agent question left, the next message only joins the thread.
+	if x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: task.ID, Body: "thanks"}, PostOpts{}); err != nil || x.AnsweredID != nil {
+		t.Fatalf("message = %+v, %v", x, err)
+	}
+	if m, _ := a.Store.TaskMessage(ctx, old.ID); m.AnsweredAt != nil {
+		t.Fatal("the workflow's old question was answered")
+	}
+}
+
 // The user's message with no open question only joins the thread; one that
 // cannot be delivered leaves everything as it was.
 func TestTaskMessageWithoutQuestion(t *testing.T) {

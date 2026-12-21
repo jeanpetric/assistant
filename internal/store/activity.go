@@ -112,11 +112,13 @@ func (s *Store) TaskMessages(ctx context.Context, taskID int64) ([]TaskMessage, 
 	return out, rows.Err()
 }
 
-// OpenQuestion is the task's latest question not answered yet; ErrNotFound if
-// none waits.
+// OpenQuestion is the task's latest question not answered yet that a session
+// asked, the one a reply goes to; ErrNotFound if none waits. A question
+// without a session (the workflow's, before task #566) has no one to take
+// the answer.
 func (s *Store) OpenQuestion(ctx context.Context, taskID int64) (TaskMessage, error) {
 	return scanTaskMessage(s.db.QueryRowContext(ctx, `SELECT `+taskMessageCols+`
-		WHERE m.task_id = ? AND m.question AND m.answered_at IS NULL ORDER BY m.id DESC LIMIT 1`, taskID))
+		WHERE m.task_id = ? AND m.session_id IS NOT NULL AND m.question AND m.answered_at IS NULL ORDER BY m.id DESC LIMIT 1`, taskID))
 }
 
 // HasOpenQuestion reports whether the session asked a question on a task's
