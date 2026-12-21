@@ -180,8 +180,29 @@ function authorKey(m) {
 
 function authorName(m) {
   if (m.session_id) return m.session_title || `Session #${m.session_id}`;
-  if (m.author === 'Workflow') return 'Workflow';
+  if (SYSTEM_AUTHORS.includes(m.author)) return m.author;
   return m.author ? `${m.author} (Slack)` : 'You';
+}
+
+// The app's own authors: the workflow's lines and the channel's (who joined, events).
+const SYSTEM_AUTHORS = ['Workflow', 'Channels'];
+
+// The square beside the first message of an author's run, as in Slack: the name's initial on a
+// colour of its own (the same author always gets the same one); the app's lines get a gear.
+function avatar(m) {
+  if (!m.session_id && SYSTEM_AUTHORS.includes(m.author)) return { text: '⚙', cls: 'system' };
+  if (isMine(m)) return { text: 'Y', cls: 'me' };
+  const name = authorName(m).replace(/ \(Slack\)$/, '');
+  let hash = 0;
+  for (const c of name) hash = (hash * 31 + c.codePointAt(0)) >>> 0;
+  const letter = [...name.replace(/^[@#]/, '')][0] || '?';
+  return { text: letter.toUpperCase(), hue: hash % 360 };
+}
+
+function avatarEl(m) {
+  const a = avatar(m);
+  return h('div', { class: 'chat-avatar' + (a.cls ? ' ' + a.cls : ''), 'aria-hidden': 'true',
+    style: a.hue == null ? null : `background: hsl(${a.hue} 55% 45%)` }, a.text);
 }
 
 function dayKey(ts) {
@@ -299,6 +320,7 @@ function chatMessageEl(m, { first, onThread, onReply, isNew }) {
   const body = h('div', { class: 'md chat-text' }, markdown(m.body));
   const open = m.question && !m.answered_at;
   const el = h('div', { class: 'chat-msg' + (first ? ' first' : '') + (open ? ' open' : '') + (isNew ? ' new' : ''), 'data-id': m.id || null },
+    first ? avatarEl(m) : null,
     first ? h('div', { class: 'chat-msg-head' }, h('strong', {}, authorName(m)), h('span', { class: 'muted small', title: fmtTime(m.created_at) }, clock(m.created_at)))
       : h('span', { class: 'chat-msg-time muted small', title: fmtTime(m.created_at) }, clock(m.created_at)),
     body,

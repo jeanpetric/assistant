@@ -203,11 +203,18 @@ eq(groupMessages(msgs).map(d => [d.day, d.groups.map(g => [g.key, g.msgs.map(m =
   [['2026-12-20', [['me', [1]], ['s7', [2, 3]]]], ['2026-12-21', [['s7', [4]], ['a:Ana', [5]], ['me', [6]]]]], 'groups');
 eq(firstNew(msgs, 1), 2, 'first new');
 eq(firstNew([msgs[0], msgs[5]], 0), 0, 'own messages are never new');
-eq([authorName(msgs[0]), authorName(msgs[1]), authorName(msgs[4]), authorName({ author: 'Workflow' })], ['You', 'Agent', 'Ana (Slack)', 'Workflow'], 'authors');
+eq([authorName(msgs[0]), authorName(msgs[1]), authorName(msgs[4]), authorName({ author: 'Workflow' }), authorName({ author: 'Channels' })],
+  ['You', 'Agent', 'Ana (Slack)', 'Workflow', 'Channels'], 'authors');
+const av = m => { const a = avatar(m); return [a.text, a.cls || (a.hue >= 0 && a.hue < 360 ? 'hue' : 'none')]; };
+eq([av(msgs[0]), av(msgs[1]), av(msgs[4]), av({ author: 'Workflow' }), av({ author: 'Channels' }), av({ session_id: 9, session_title: '@coder' })],
+  [['Y', 'me'], ['A', 'hue'], ['A', 'hue'], ['⚙', 'system'], ['⚙', 'system'], ['C', 'hue']], 'avatars: initial, the app gets a gear');
+eq(avatar({ session_id: 9, session_title: '@coder' }).hue, avatar({ session_id: 12, session_title: '@coder' }).hue, 'an author keeps its colour');
+eq(avatar({ session_id: 9, session_title: '@coder' }).hue !== avatar({ session_id: 9, session_title: '@lead' }).hue, true, 'authors differ in colour');
 const listed = messageList(msgs, { lastRead: 2, onThread: () => {} });
 const kinds = listed.map(e => e.classList.contains('chat-day') ? 'day' : e.classList.contains('chat-new-line') ? 'NEW' : e.attrs['data-id']);
 eq(kinds, ['day', 1, 2, 'NEW', 3, 'day', 4, 5, 6], 'list with the New line');
 eq(listed.filter(e => e.classList?.contains('first')).map(e => e.attrs['data-id']), [1, 2, 3, 4, 5, 6], 'names start a run, a day or the new part');
+eq(listed.filter(e => e.querySelector?.('.chat-avatar')).map(e => e.attrs['data-id']), [1, 2, 3, 4, 5, 6], 'an avatar starts each run');
 const root = listed.at(-1);
 const sum = root.querySelector('.chat-thread-sum');
 eq([sum.text.includes('3 replies'), sum.text.includes('Needs you'), sum.classList.contains('unread')], [true, true, true], 'thread summary');

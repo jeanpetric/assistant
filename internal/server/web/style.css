@@ -625,8 +625,12 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-day span { position: relative; top: -10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1px 12px; font-size: 12px; font-weight: 600; }
 .chat-new-line { border-top: 1px solid #e01e5a; margin: 6px 0; height: 0; text-align: right; }
 .chat-new-line span { position: relative; top: -9px; background: var(--surface); color: #e01e5a; font-size: 11px; font-weight: 700; padding: 0 6px; margin-right: 12px; }
-.chat-msg { position: relative; padding: 2px 70px 2px 16px; }
-.chat-msg.first { margin-top: 6px; }
+.chat-msg { position: relative; padding: 2px 70px 2px 62px; }
+.chat-msg.first { margin-top: 8px; padding-top: 4px; min-height: 40px; }
+.chat-avatar { position: absolute; left: 16px; top: 6px; width: 36px; height: 36px; border-radius: 6px; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 700; font-size: 16px; user-select: none; }
+.chat-avatar.me { background: var(--accent); }
+.chat-avatar.system { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
 .chat-msg:hover { background: var(--surface-2); }
 .chat-msg.open { background: rgba(201, 138, 18, .08); }
 .chat-msg-head { display: flex; align-items: baseline; gap: 8px; }
@@ -645,6 +649,7 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-reaction-n { margin-left: 4px; color: var(--muted); font-size: 12px; }
 .chat-react-menu { position: absolute; right: 0; bottom: 26px; display: flex; gap: 2px; padding: 3px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; z-index: 5; }
 .chat-react-menu button { padding: 2px 5px; font-size: 16px; }
+.chat-msg.chat-inbox-row { padding-left: 16px; min-height: 0; }
 .chat-inbox-row.unread .chat-msg-head a { font-weight: 700; }
 .chat-thread-sum { display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; background: transparent; color: var(--accent); border: 1px solid transparent; padding: 2px 6px; font-size: 13px; }
 .chat-thread-sum:hover { border-color: var(--border); background: var(--surface); }
