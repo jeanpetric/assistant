@@ -102,3 +102,40 @@ console.log(JSON.stringify(JSON.parse(fs.readFileSync(cases, 'utf8')).map(c => m
 		}
 	}
 }
+
+// opts.text turns plain text into nodes (Channels' @agent and #channel
+// links), but never code nor a link's text.
+func TestMarkdownTextHook(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	js, err := webFS.ReadFile("web/markdown.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "markdown.js")
+	if err := os.WriteFile(src, js, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+const src = process.argv.at(-1);
+const html = n => typeof n === 'string' ? n : '<' + n.tag + '>' + n.children.map(html).join('') + '</' + n.tag + '>';
+function h(tag, attrs, ...children) {
+  return { tag, tagName: tag.toUpperCase(), attrs: attrs || {}, children: children.flat(Infinity).filter(c => c != null), prepend() {} };
+}
+const markdown = eval(require('fs').readFileSync(src, 'utf8') + '; markdown');
+const text = s => s.split(/(@\w+)/).map((x, i) => i % 2 ? h('b', {}, x) : x).filter(Boolean);
+const hooked = markdown('hi @qa, **@qa** ` + "`@qa`" + ` [@qa](#/x) - @qa', { text }).map(html).join('');
+const plain = markdown('hi @qa').map(html).join('');
+console.log(JSON.stringify([hooked, plain]));
+`
+	out, err := exec.Command(node, "-e", script, "--", src).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, strings.TrimSpace(string(out)))
+	}
+	want := `["<p>hi <b>@qa</b>, <strong><b>@qa</b></strong> <code>@qa</code> <a>@qa</a> - <b>@qa</b></p>","<p>hi @qa</p>"]`
+	if got := strings.TrimSpace(string(out)); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}

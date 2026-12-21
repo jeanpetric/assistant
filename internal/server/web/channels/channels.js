@@ -22,6 +22,7 @@ const chat = {
   panelHidden: false, // ⌘. hid the panel of the open thread
   seenHard: null, // what notified at the last poll (hardItems); null before the first
   seq: 0,
+  agents: [], // the agents and teams that names in messages link to (loadNames)
 };
 
 // ---------- pure parts (tested under node) ----------
@@ -282,6 +283,59 @@ function channelSlug(s) {
   return String(s || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
 }
 
+// The @agents, @teams and #channels in a run of text, as links: 'ask @qa in #alpha' → ['ask ',
+// { text: '@qa', href: '#/agents/3' }, ' in ', { text: '#alpha', href: '#/c/10' }]. names maps a
+// lowercase @handle or #name to its address; an unknown one, an email or a word's middle stays text.
+function nameRefs(text, names) {
+  const out = [];
+  const re = /(^|[^\w@#/&.-])([@#][A-Za-z0-9](?:[\w-]*\w)?)/g;
+  let at = 0;
+  for (let m; (m = re.exec(text));) {
+    const href = names.get(m[2].toLowerCase());
+    if (!href) continue;
+    const start = m.index + m[1].length;
+    if (start > at) out.push(text.slice(at, start));
+    out.push({ text: m[2], href });
+    at = start + m[2].length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+// What nameRefs links: the agents and teams (to their page on Agents), every channel and #inbox.
+function namesOf(mentionables, channels) {
+  const names = new Map([['#inbox', '#/c/inbox']]);
+  for (const c of channels || []) names.set('#' + c.name.toLowerCase(), '#/c/' + c.id);
+  for (const x of mentionables || []) {
+    if (x.kind === 'agent') names.set(x.handle.toLowerCase(), '#/agents/' + x.id);
+    else if (x.kind === 'team') names.set(x.handle.toLowerCase(), '#/agents/team/' + x.id);
+  }
+  return names;
+}
+
+// The agents and teams, once loaded (loadNames), with the channels of the last poll.
+function chatNames() {
+  return namesOf(chat.agents, chat.data.channels);
+}
+
+// Loads (again) the agents and teams that names link to.
+async function loadNames() {
+  mentionablesP = null;
+  try { chat.agents = await mentionables(); } catch (_) { /* the next load tries again */ }
+}
+
+// A run of a message's text with its names as links (markdown's opts.text).
+function chatText(s) {
+  const names = chatNames();
+  return nameRefs(s, names).map(x => typeof x === 'string' ? x : h('a', { href: x.href, class: 'chat-ref' }, x.text));
+}
+
+// An @agent or #channel as a link when it is known, else as text.
+function nameLink(name, attrs = {}) {
+  const href = chatNames().get(String(name).toLowerCase());
+  return href ? h('a', { href, class: 'chat-ref', ...attrs }, name) : name;
+}
+
 // ---------- drawing ----------
 
 const notifyLabels = { default: 'Every new message', all: 'Notify on every message', mentions: 'Only mentions and questions', muted: 'Muted' };
@@ -399,11 +453,11 @@ function announceHard() {
 // One message of a channel or a thread; first: it starts its author's run (name shown). onReply:
 // the message is a channel's own and gets "Reply in thread" (its thread when it has one).
 function chatMessageEl(m, { first, onThread, onReply, isNew }) {
-  const body = h('div', { class: 'md chat-text' }, markdown(m.body));
+  const body = h('div', { class: 'md chat-text' }, markdown(m.body, { text: chatText }));
   const open = m.question && !m.answered_at;
   const el = h('div', { class: 'chat-msg' + (first ? ' first' : '') + (open ? ' open' : '') + (isNew ? ' new' : ''), 'data-id': m.id || null },
     first ? avatarEl(m) : null,
-    first ? h('div', { class: 'chat-msg-head' }, h('strong', {}, authorName(m)), h('span', { class: 'muted small', title: fmtTime(m.created_at) }, clock(m.created_at)))
+    first ? h('div', { class: 'chat-msg-head' }, h('strong', {}, m.session_id ? nameLink(authorName(m), { title: 'Open on Agents' }) : authorName(m)), h('span', { class: 'muted small', title: fmtTime(m.created_at) }, clock(m.created_at)))
       : h('span', { class: 'chat-msg-time muted small', title: fmtTime(m.created_at) }, clock(m.created_at)),
     body,
     m.question ? h('span', { class: 'badge' + (open ? ' needs-input' : '') }, open ? '✋ question' : 'answered') : null,
@@ -505,7 +559,7 @@ function startEdit(m, el, body) {
       if (!text || text === m.body) { done(); return; }
       const saved = await api('PATCH', `/api/task-messages/${m.id}`, { body: text });
       m.body = saved.body;
-      body.replaceChildren(...markdown(saved.body));
+      body.replaceChildren(...markdown(saved.body, { text: chatText }));
       done();
     }
   });
@@ -668,6 +722,12 @@ function editLastIn(list) {
   else toast('No message of yours to edit here');
 }
 
+// A channel's name in a row that is itself a link: a click opens the channel, not the row's target.
+function channelRef(name, id) {
+  return h('span', { class: 'muted small chat-ref', role: 'link', title: 'Open #' + name,
+    onclick: e => { e.preventDefault(); e.stopPropagation(); location.hash = '#/c/' + (id || 'inbox'); } }, '# ' + name);
+}
+
 const onThreadOpen = taskId => { location.hash = chatHashOf(chat.cur, taskId); };
 
 // ---------- pages ----------
@@ -805,7 +865,7 @@ async function threadsPage() {
     shown = j;
     list.replaceChildren(...(xs.length ? xs.map(t => h('a', {
       href: '#/threads/t/' + t.task_id, class: 'chat-thread-row' + (t.unread ? ' unread' : '') + (chat.cur.thread === t.task_id ? ' active' : ''),
-    }, h('span', { class: 'muted small' }, '# ' + t.channel), h('span', { class: 'chat-thread-title' }, `#${t.task_id} ${t.title}`),
+    }, channelRef(t.channel, t.parent_id), h('span', { class: 'chat-thread-title' }, `#${t.task_id} ${t.title}`),
     t.open_question ? h('span', { class: 'badge needs-input' }, '✋ question') : null, statusBadge(t.status),
     t.last_reply_at ? h('span', { class: 'muted small' }, ago(t.last_reply_at)) : null, countBadge(t.hard)))
       : [h('p', { class: 'muted chat-empty' }, 'No thread waits for you: threads you follow show here when they get replies, and any thread with a question or @jean.')]));
@@ -830,7 +890,7 @@ async function threadPanel(taskId) {
     const latest = sessions.reduce((a, s) => !a || s.id > a.id ? s : a, null);
     // Without members or limits: nothing (replaceChildren would write "null").
     head.replaceChildren(...[
-      h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), where ? h('span', { class: 'muted small' }, '# ' + where) : null,
+      h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), where ? h('a', { class: 'muted small chat-ref', href: '#/c/' + (t.parent_id || 'inbox') }, '# ' + where) : null,
         moreMenu([
           h('button', { onclick: async () => { await api('PUT', `/api/tasks/${t.id}/follow`, { followed: !data.followed }); reload(true); refreshChat(); } }, data.followed ? 'Unfollow' : 'Follow'),
           h('button', { title: '⌥⇧U', onclick: () => toggleMute() }, data.notify === 'muted' ? 'Unmute' : 'Mute'),
@@ -840,7 +900,8 @@ async function threadPanel(taskId) {
         h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
       h('div', { class: 'chat-thread-name' }, `#${t.id} ${t.title}`),
       h('div', { class: 'chat-thread-meta' }, statusBadge(t.status), kindBadge(t.kind)),
-      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', [JEAN, ...members].map(m => m.handle).join(', ')) : null,
+      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', JEAN.handle,
+        members.flatMap(m => [', ', h('a', { href: '#/agents/' + m.agent_id, class: 'chat-ref', title: m.role || null }, m.handle)])) : null,
       limitsEl(t.id, limits, () => reload(true))].filter(Boolean));
   };
   const reload = async force => {
@@ -925,7 +986,7 @@ async function replyPanel(channelId, msgId) {
   const where = chat.data.channels.find(c => c.id === channelId)?.name || 'channel';
   const open = m.question && !m.answered_at;
   const head = h('div', { class: 'chat-thread-head' },
-    h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), h('span', { class: 'muted small' }, '# ' + where),
+    h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), h('a', { class: 'muted small chat-ref', href: '#/c/' + channelId }, '# ' + where),
       h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
     h('div', { class: 'chat-thread-name muted' }, 'Reply in thread'));
   const list = h('div', { class: 'chat-list' }, ...messageList([{ ...m, thread: null }], { lastRead: m.id, onThread: () => {} }));
@@ -1084,7 +1145,7 @@ function proposalCard(p) {
     chat.panel?.reload(true);
   };
   return h('div', { class: 'chat-proposal' + (p.status !== 'pending' ? ' decided' : '') },
-    h('div', { class: 'chat-proposal-head' }, h('strong', {}, cur ? `Change ${cur.handle}` : `New agent ${a.handle}`),
+    h('div', { class: 'chat-proposal-head' }, h('strong', {}, cur ? ['Change ', nameLink(cur.handle)] : `New agent ${a.handle}`),
       p.status !== 'pending' ? h('span', { class: 'badge' }, p.status === 'applied' ? (cur ? 'applied' : 'created') : 'dismissed') : null),
     p.reason ? h('div', { class: 'muted small' }, p.reason) : null,
     ...changed.map(([k, label]) => h('div', { class: 'small' }, h('span', { class: 'muted' }, label + ': '), String(a[k]),
@@ -1160,7 +1221,7 @@ async function agentsPage(id) {
     chat.pageKey = '';
     chatRoute();
   };
-  const reopen = hash => { chat.pageKey = ''; if (location.hash === hash) chatRoute(); else location.hash = hash; };
+  const reopen = hash => { loadNames(); chat.pageKey = ''; if (location.hash === hash) chatRoute(); else location.hash = hash; };
   const list = h('nav', { class: 'chat-agents-list' },
     h('div', { class: 'chat-sep' }, 'Agents'),
     ...(agents || []).map(a => h('a', { href: '#/agents/' + a.id, class: 'chat-item' + (String(a.id) === id ? ' active' : '') + (a.paused ? ' muted' : '') },
@@ -1499,7 +1560,7 @@ if (appName() === 'channels') (async function bootChannels() {
   // Coming back to the window marks the channel in view read, as Slack does.
   window.addEventListener('focus', () => chat.page?.reload());
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/channels-sw.js', { scope: '/channels' }).catch(() => {});
-  await refreshChat();
+  await Promise.all([refreshChat(), loadNames()]);
   await chatRoute();
   setInterval(async () => {
     await refreshChat();

@@ -91,7 +91,7 @@ global.window = { focus() {}, addEventListener() {}, Notification };
 
 // app.js's helpers, as stubs.
 const toasts = [], calls = [];
-const toast = m => toasts.push(m), ago = () => '1m ago', fmtTime = () => '', trunc = s => s, markdown = s => [String(s)];
+const toast = m => toasts.push(m), ago = () => '1m ago', fmtTime = () => '', trunc = s => s, markdown = (s, o) => o && o.text ? o.text(String(s)) : [String(s)];
 const hint = k => h('span', { class: 'kbd-hint' }, k), kindBadge = k => k && k !== 'task' ? h('span', {}, k) : null;
 const statusText = { needs_you: 'Needs you', review: 'For review', running: 'Running', backlog: 'Backlog', done: 'Done' };
 const select = (options, value, attrs) => { const e = h('select', attrs, options.map(([v, l]) => h('option', { value: v }, l))); e.value = String(value); return e; };
@@ -627,5 +627,36 @@ await themeBtn().fire('click');
 eq([themeBtn().text, stored['chat.theme'], 'data-theme' in doc.documentElement.attrs], ['◐', '', false], 'back to the system');
 stored['chat.theme'] = 'bogus';
 eq(chatTheme(), '', 'an unknown theme is the system');
+
+// Names: @agents and @teams open their page on Agents, #channels (and #inbox) the channel; unknown
+// ones, emails, a word's middle, a URL's fragment stay text.
+const names = namesOf([{ kind: 'user', handle: '@jean' }, { kind: 'agent', id: 3, handle: '@qa' }, { kind: 'team', id: 2, handle: '@coding' }], [{ id: 10, name: 'impl-channels' }]);
+eq(nameRefs('ask @QA and @coding in #impl-channels, #inbox.', names),
+  ['ask ', { text: '@QA', href: '#/agents/3' }, ' and ', { text: '@coding', href: '#/agents/team/2' }, ' in ', { text: '#impl-channels', href: '#/c/10' }, ', ', { text: '#inbox', href: '#/c/inbox' }, '.'], 'name refs');
+eq(nameRefs('@jean, @nobody, a@qa.io, x#impl-channels, /#impl-channels, #impl, @qa-', names), ['@jean, @nobody, a@qa.io, x#impl-channels, /#impl-channels, #impl, ', { text: '@qa', href: '#/agents/3' }, '-'], 'not names');
+eq(nameRefs('', names), [], 'empty');
+chat.agents = [{ kind: 'user', handle: '@jean' }, { kind: 'agent', id: 3, handle: '@qa' }];
+chat.data = { ...data, channels: [{ id: 10, name: 'alpha' }] };
+const nm = chatMessageEl({ id: 50, session_id: 9, session_title: '@qa', body: 'done in #alpha, @qa', created_at: '2026-12-21T09:00:00', reactions: [] }, { first: true });
+const refs = [];
+walk(nm, x => { if (x.tag === 'a' && x.classList.contains('chat-ref')) refs.push([x.text, x.attrs.href]); });
+eq(refs, [['@qa', '#/agents/3'], ['#alpha', '#/c/10'], ['@qa', '#/agents/3']], 'author and names in a message link');
+const other = chatMessageEl({ id: 51, session_id: 8, session_title: 'Session #8', body: 'x', created_at: '2026-12-21T09:00:00' }, { first: true });
+eq(find(other, x => x.tag === 'a' && x.classList.contains('chat-ref')), null, 'a session that is no agent is text');
+replies['GET /api/threads/93'] = { task: { id: 93, title: 'work', status: 'running', parent_id: 10 }, root: null, replies: [], last_read_id: 0 };
+replies['GET /api/sessions?task_id=93'] = [];
+replies['GET /api/tasks/93/members'] = [{ handle: '@jean', user: true }, { handle: '@qa', agent_id: 3, role: 'tests' }];
+replies['GET /api/tasks/93/limits'] = null;
+const ntp = await threadPanel(93);
+const prefs = [];
+walk(ntp.el, x => { if (x.tag === 'a' && x.classList.contains('chat-ref')) prefs.push([x.text, x.attrs.href]); });
+eq(prefs, [['# alpha', '#/c/10'], ['@qa', '#/agents/3']], 'thread panel links its channel and members');
+eq(find(ntp.el, x => x.classList.contains('chat-thread-members')).text, 'Members: @jean, @qa', 'members text');
+chat.data = { ...data, threads: [{ task_id: 20, title: 'Split it', channel: 'alpha', parent_id: 10, unread: 0, hard: 0, status: 'running' }] };
+chat.cur = { view: 'threads', id: 0, thread: 0 };
+const thp = await threadsPage();
+location.hash = '';
+find(thp.el, x => x.classList.contains('chat-ref')).fire('click');
+eq(location.hash, '#/c/10', 'a thread row\'s channel opens the channel');
 })().catch(e => fail(e.stack));
 `
