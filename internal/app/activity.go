@@ -175,6 +175,9 @@ func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo
 			return PostedMessage{}, fmt.Errorf("%w: answer_to is not an open question of the task", ErrBadMessage)
 		}
 	} else if q, err = a.Store.OpenQuestion(ctx, m.TaskID); errors.Is(err, store.ErrNotFound) {
+		if err := a.Store.AnswerQuestionsWithoutSession(ctx, m.TaskID); err != nil {
+			return PostedMessage{}, err
+		}
 		x, err := a.Store.AddTaskMessage(ctx, m)
 		return PostedMessage{TaskMessage: x}, err
 	}
@@ -184,6 +187,11 @@ func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo
 	out := PostedMessage{AnsweredID: &q.ID}
 	if out.Queued, err = a.answer(ctx, q, m.Body); err != nil {
 		return PostedMessage{}, err
+	}
+	// A question no session asked (a held thread's) is answered by any
+	// reply of the user's, though the reply goes to no one there.
+	if err := a.Store.AnswerQuestionsWithoutSession(ctx, m.TaskID); err != nil {
+		return out, err
 	}
 	out.TaskMessage, err = a.Store.AddTaskMessage(ctx, m)
 	return out, err

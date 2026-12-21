@@ -121,6 +121,16 @@ func (s *Store) OpenQuestion(ctx context.Context, taskID int64) (TaskMessage, er
 		WHERE m.task_id = ? AND m.session_id IS NOT NULL AND m.question AND m.answered_at IS NULL ORDER BY m.id DESC LIMIT 1`, taskID))
 }
 
+// AnswerQuestionsWithoutSession marks the task's open questions that no
+// session asked (a held thread's, the workflow's from before task #566)
+// answered: the user's message on the task answers them, though it goes to
+// no one.
+func (s *Store) AnswerQuestionsWithoutSession(ctx context.Context, taskID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE task_messages SET answered_at = ? WHERE task_id = ? AND session_id IS NULL
+		AND question AND answered_at IS NULL`, s.ts(), taskID)
+	return err
+}
+
 // HasOpenQuestion reports whether the session asked a question on a task's
 // thread that waits for an answer.
 func (s *Store) HasOpenQuestion(ctx context.Context, sessionID int64) (bool, error) {

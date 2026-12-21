@@ -137,12 +137,32 @@ func TestReplySkipsQuestionWithoutSession(t *testing.T) {
 	if reqs := r.requests(); len(reqs) != 2 || reqs[1].Prompt != fmt.Sprintf(AnswerPrompt, "A or B?", "B") {
 		t.Fatalf("requests = %+v", reqs)
 	}
-	// With no agent question left, the next message only joins the thread.
+	// The reply closes the sessionless question too, so it stops showing as
+	// open; the next message only joins the thread.
+	if m, _ := a.Store.TaskMessage(ctx, old.ID); m.AnsweredAt == nil {
+		t.Fatal("the workflow's old question stays open")
+	}
 	if x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: task.ID, Body: "thanks"}, PostOpts{}); err != nil || x.AnsweredID != nil {
 		t.Fatalf("message = %+v, %v", x, err)
 	}
-	if m, _ := a.Store.TaskMessage(ctx, old.ID); m.AnsweredAt != nil {
-		t.Fatal("the workflow's old question was answered")
+}
+
+// A held thread's question has no session: the user's message closes it and
+// goes on as an answer to no one.
+func TestReplyClosesQuestionWithoutSession(t *testing.T) {
+	a, _ := newApp(t)
+	ctx := context.Background()
+	task, _ := a.Store.CreateTask(ctx, store.Task{Title: "t"})
+	held, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: task.ID, Author: SystemAuthor, Body: "Held: too costly.", Question: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: task.ID, Body: "ok, go on"}, PostOpts{})
+	if err != nil || x.AnsweredID != nil {
+		t.Fatalf("message = %+v, %v", x, err)
+	}
+	if m, _ := a.Store.TaskMessage(ctx, held.ID); m.AnsweredAt == nil {
+		t.Fatal("the held thread's question stays open")
 	}
 }
 
