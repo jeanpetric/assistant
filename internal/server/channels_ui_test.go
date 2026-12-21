@@ -546,6 +546,17 @@ replies['GET /api/sessions?task_id=90'] = [];
 replies['GET /api/tasks/90/members'] = [];
 const tp = await threadPanel(90);
 eq(tp.el.querySelectorAll('.chat-reply').length, 0, 'no nesting');
+// Its rarely used actions sit in the ⋯ menu, closed until asked for; picking one or Esc closes it.
+const more = tp.el.querySelector('.chat-more'), moreList = tp.el.querySelector('.chat-more-menu');
+eq([moreList.classList.contains('hidden'), moreList.children.map(x => x.text)], [true, ['Follow', 'Mute', 'Move to channel…', 'Open task ↗']], 'thread ⋯ menu');
+eq(find(tp.el.querySelector('.chat-thread-meta'), x => x.tag === 'button'), null, 'no action buttons in the header');
+await more.fire('click');
+eq(moreList.classList.contains('hidden'), false, 'menu opens');
+await moreList.fire('click');
+eq(moreList.classList.contains('hidden'), true, 'picking closes it');
+await more.fire('click');
+await chatEscape();
+eq([moreList.classList.contains('hidden'), chat.closePopover], [true, null], 'Esc closes the menu');
 
 // Reactions: chips under the message, with a count and who on hover; ✅ retires the task and says so,
 // taking it off brings it back.

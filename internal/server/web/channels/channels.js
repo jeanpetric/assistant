@@ -755,14 +755,15 @@ async function threadPanel(taskId) {
     // Without members or limits: nothing (replaceChildren would write "null").
     head.replaceChildren(...[
       h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), where ? h('span', { class: 'muted small' }, '# ' + where) : null,
+        moreMenu([
+          h('button', { onclick: async () => { await api('PUT', `/api/tasks/${t.id}/follow`, { followed: !data.followed }); reload(true); refreshChat(); } }, data.followed ? 'Unfollow' : 'Follow'),
+          h('button', { title: '⌥⇧U', onclick: () => toggleMute() }, data.notify === 'muted' ? 'Unmute' : 'Mute'),
+          h('button', { title: '⌥⇧M', onclick: () => moveToChannelDialog() }, 'Move to channel…'),
+          h('a', { href: `/#/task/${t.id}`, target: 'assistant-board', title: 'The task in the board app' }, 'Open task ↗'),
+          latest ? h('button', { title: `Open session #${latest.id} in the terminal`, onclick: () => openTerminal(latest) }, 'Terminal') : null]),
         h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
       h('div', { class: 'chat-thread-name' }, `#${t.id} ${t.title}`),
-      h('div', { class: 'chat-thread-meta' }, statusBadge(t.status), kindBadge(t.kind),
-        h('button', { class: 'ghost small', onclick: async () => { await api('PUT', `/api/tasks/${t.id}/follow`, { followed: !data.followed }); reload(true); refreshChat(); } }, data.followed ? 'Unfollow' : 'Follow'),
-        h('button', { class: 'ghost small', title: '⌥⇧U', onclick: () => toggleMute() }, data.notify === 'muted' ? 'Unmute' : 'Mute'),
-        h('button', { class: 'ghost small', title: '⌥⇧M', onclick: () => moveToChannelDialog() }, 'Move…'),
-        h('a', { class: 'small', href: `/#/task/${t.id}`, target: 'assistant-board', title: 'The task in the board app' }, 'Open task ↗'),
-        latest ? h('button', { class: 'ghost small', title: `Open session #${latest.id} in the terminal`, onclick: () => openTerminal(latest) }, 'Terminal') : null),
+      h('div', { class: 'chat-thread-meta' }, statusBadge(t.status), kindBadge(t.kind)),
       members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', members.map(m => m.handle).join(', ')) : null,
       limitsEl(t.id, limits, () => reload(true))].filter(Boolean));
   };
@@ -807,6 +808,27 @@ async function threadPanel(taskId) {
   if (parent?.archived_at) el.append(head, list, archivedBar(parent));
   else el.append(head, list, box.el, hintEl);
   return { id: taskId, el, reload, toEnd: () => { list.scrollTop = list.scrollHeight; }, notify: () => data.notify, focus: () => box.input.focus() };
+}
+
+// A "⋯" button with a menu of the rarely used actions (buttons and links); picking one, the button
+// again or Esc closes it.
+function moreMenu(items) {
+  const list = h('div', { class: 'chat-more-menu hidden' }, items.filter(Boolean));
+  const hide = () => {
+    list.classList.add('hidden');
+    if (chat.closePopover === hide) chat.closePopover = null;
+  };
+  list.addEventListener('click', hide);
+  list.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hide(); } });
+  const button = h('button', { class: 'ghost small chat-more', title: 'More actions', 'aria-haspopup': 'menu',
+    onclick: e => {
+      e.stopPropagation();
+      if (!list.classList.contains('hidden')) { hide(); return; }
+      chat.closePopover?.();
+      list.classList.remove('hidden');
+      chat.closePopover = hide;
+    } }, '⋯');
+  return h('div', { class: 'chat-more-wrap' }, button, list);
 }
 
 // The panel of a reply in thread to a channel's message that has no thread yet: the message as its
