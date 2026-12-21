@@ -45,6 +45,7 @@ var syncTables = map[string][]string{
 	"bots":                 {"id"},
 	"bot_runs":             {"id"},
 	"bot_findings":         {"id"},
+	"channel_reads":        {"task_id"},
 }
 
 // localTables stay on their node. Every table is in exactly one of
@@ -474,10 +475,11 @@ func (a *applier) upsert(tbl, key string, row json.RawMessage) error {
 		if !ok || !have[col] || slices.Contains(keyCols, col) || try > 100 {
 			return err
 		}
+		u := uniqueScopes[tbl+"."+col]
 		if idTables[tbl] {
 			var other, id int64
-			err := a.tx.QueryRowContext(a.ctx, `SELECT (SELECT id FROM "`+tbl+`" WHERE "`+col+`" = json_extract(?1, '$."`+col+`"')),
-				json_extract(?2, '$[0]')`, r, key).Scan(&other, &id)
+			err := a.tx.QueryRowContext(a.ctx, `SELECT COALESCE((SELECT id FROM "`+tbl+`" WHERE "`+col+`" = json_extract(?1, '$."`+col+`"')`+u.where+`
+				AND id != json_extract(?2, '$[0]') LIMIT 1), 0), json_extract(?2, '$[0]')`, r, key).Scan(&other, &id)
 			if err != nil {
 				return err
 			}
@@ -489,7 +491,7 @@ func (a *applier) upsert(tbl, key string, row json.RawMessage) error {
 			}
 		}
 		if err := a.tx.QueryRowContext(a.ctx, `SELECT json_set(?1, '$."`+col+`"', json_extract(?1, '$."`+col+`"') || ?2)`,
-			string(row), fmt.Sprintf(" (%d)", try)).Scan(&r); err != nil {
+			string(row), u.suffix(try)).Scan(&r); err != nil {
 			return err
 		}
 		a.renamed = append(a.renamed, renamed{tbl, col, key})
@@ -498,10 +500,31 @@ func (a *applier) upsert(tbl, key string, row json.RawMessage) error {
 	return nil
 }
 
+// uniqueScope is a partial unique index on one column: the rows it covers
+// (where, ANDed to a query on the table) and the suffix a renamed one gets.
+type uniqueScope struct {
+	where string
+	dash  bool // "-2" rather than " (2)"
+}
+
+func (u uniqueScope) suffix(try int) string {
+	if u.dash {
+		return fmt.Sprintf("-%d", try)
+	}
+	return fmt.Sprintf(" (%d)", try)
+}
+
+// uniqueScopes are the partial unique indexes on one column: an open
+// channel's name (see channels.go) stays a channel's name when renamed.
+var uniqueScopes = map[string]uniqueScope{
+	"tasks.title": {where: " AND " + openChannel, dash: true},
+}
+
 // rename gives tbl's row id a suffix to col that makes it unique.
 func (a *applier) rename(tbl, col string, id int64) error {
+	u := uniqueScopes[tbl+"."+col]
 	for try := 2; ; try++ {
-		_, err := a.tx.ExecContext(a.ctx, `UPDATE "`+tbl+`" SET "`+col+`" = "`+col+`" || ? WHERE id = ?`, fmt.Sprintf(" (%d)", try), id)
+		_, err := a.tx.ExecContext(a.ctx, `UPDATE "`+tbl+`" SET "`+col+`" = "`+col+`" || ? WHERE id = ?`, u.suffix(try), id)
 		if err == nil {
 			a.renamed = append(a.renamed, renamed{tbl, col, fmt.Sprintf("[%d]", id)})
 			return nil

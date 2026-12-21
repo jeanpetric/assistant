@@ -91,7 +91,9 @@ func TestStatusMigration(t *testing.T) {
 	}
 	defer s.Close()
 	after := counts(s.db)
-	before["field_defs"]++ // the bots migration adds the bot field
+	before["field_defs"]++                   // the bots migration adds the bot field
+	before["task_kinds"]++                   // the channels migration adds channel
+	before["channel_reads"] = after["tasks"] // and a read state for every task
 	for tbl, c := range before {
 		if after[tbl] != c {
 			t.Errorf("%s: %d rows, had %d", tbl, after[tbl], c)

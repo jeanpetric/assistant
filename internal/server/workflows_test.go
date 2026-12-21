@@ -37,7 +37,7 @@ func TestWorkflowsAPI(t *testing.T) {
 	var list []store.Workflow
 	c.do("GET", "/api/workflows", nil, 200, &list)
 	// Every kind is listed: coding with its own, the others with the built-in Conversation.
-	if len(list) != 5 || list[0].Kind != "task" || !list[0].Builtin || list[0].Phases[0].Steps[0].Type != store.StepConversation ||
+	if len(list) != 6 || list[0].Kind != "task" || !list[0].Builtin || list[0].Phases[0].Steps[0].Type != store.StepConversation ||
 		list[1].Name != "Coding" || list[1].Builtin {
 		t.Fatalf("list = %+v", list)
 	}

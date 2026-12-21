@@ -635,7 +635,7 @@ func TestApplyKinds(t *testing.T) {
 	}
 	exchange(t, a, b)
 	same(t, a, b)
-	want := []string{"task", "coding", "research", "reminder", "bug"}
+	want := []string{"task", "coding", "research", "reminder", "channel", "bug"}
 	if kinds, err := b.Kinds(ctx); err != nil || !slices.Equal(kinds, want) {
 		t.Fatalf("kinds on b = %v, %v", kinds, err)
 	}

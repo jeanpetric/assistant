@@ -91,9 +91,9 @@ func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	}
 	if err := fn(tx); err != nil {
 		tx.Rollback()
-		return err
+		return channelNameErr(err)
 	}
-	return tx.Commit()
+	return channelNameErr(tx.Commit())
 }
 
 func affected(res sql.Result, err error) error {

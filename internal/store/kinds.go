@@ -15,8 +15,8 @@ var (
 )
 
 // BuiltInKinds can't be deleted: task is a new task's kind, reminder the
-// Remind dialog's.
-var BuiltInKinds = []string{"task", "reminder"}
+// Remind dialog's, channel a channel's (see channels.go).
+var BuiltInKinds = []string{"task", "reminder", KindChannel}
 
 // Kinds are the task kinds, in order.
 func (s *Store) Kinds(ctx context.Context) ([]string, error) {

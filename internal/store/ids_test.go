@@ -216,7 +216,8 @@ func TestIDTablesCoverIntegerKeys(t *testing.T) {
 	}
 	rows.Close()
 	local := map[string]bool{"settings": true, "sync_node": true, "sync_state": true, "sync_outbox": true, "local_settings": true,
-		"slack_connections": true} // this computer's
+		"slack_connections": true, // this computer's
+		"channel_reads":     true} // keyed by its task
 	for _, name := range tables {
 		if !idTables[name] && !local[name] {
 			t.Errorf("table %s is not in idTables", name)

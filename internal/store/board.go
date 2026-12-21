@@ -26,7 +26,13 @@ type Task struct {
 	Description string `json:"description"`
 	Kind        string `json:"kind"`
 	ProjectID   int64  `json:"project_id"`
-	LaneID      int64  `json:"-"` // from before statuses; kept, unused
+	// ParentID is the channel the task is a thread of (see channels.go);
+	// nil: none, a task in #inbox or a channel.
+	ParentID *int64 `json:"parent_id"`
+	// RootBy is the session that made the task a thread, author of the
+	// message starting it in its channel; nil: the user. Not stored.
+	RootBy *int64 `json:"-"`
+	LaneID int64  `json:"-"` // from before statuses; kept, unused
 	// Status is where the task is: backlog, running, needs_you, review or
 	// done (see the Task* constants). A task in the backlog shows as running
 	// while a session runs on it; StoredStatus is its status all the same.
@@ -210,15 +216,17 @@ var taskCols = `id, title, description, kind, project_id, lane_id,
 	CASE WHEN status = 'backlog' AND EXISTS (SELECT 1 FROM sessions s WHERE s.task_id = tasks.id AND s.status = 'running') THEN 'running' ELSE status END,
 	status, position, ` + localWorkdir("task", "tasks") + `, due_at, reminded_at, archived_at, lane_changed_at, created_at, updated_at, watched,
 	(SELECT json_group_array(json_object('id', id, 'channel_id', channel_id, 'channel_name', channel_name, 'scope', scope, 'thread_ts', thread_ts,
-		'session_id', session_id)) FROM slack_connections sc WHERE sc.task_id = tasks.id)`
+		'session_id', session_id)) FROM slack_connections sc WHERE sc.task_id = tasks.id), parent_id`
 
 func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var laneChanged, created, updated int64
 	var due, reminded, archived sql.NullInt64
 	var slack sql.NullString
+	var parent sql.NullInt64
 	err := sc.Scan(&t.ID, &t.Title, &t.Description, &t.Kind, &t.ProjectID, &t.LaneID, &t.Status, &t.StoredStatus, &t.Position, &t.Workdir, &t.WorkdirDefault, &due, &reminded, &archived,
-		&laneChanged, &created, &updated, &t.Watched, &slack)
+		&laneChanged, &created, &updated, &t.Watched, &slack, &parent)
+	t.ParentID = fromNullID(parent)
 	t.Slack = []TaskSlack{}
 	if err == nil && slack.Valid {
 		err = json.Unmarshal([]byte(slack.String), &t.Slack)
@@ -423,13 +431,31 @@ func (s *Store) Task(ctx context.Context, id int64) (Task, error) {
 
 // CreateTask appends the task to the end of its project's backlog. LaneID 0
 // means the first lane (lanes are kept, unused), ProjectID 0 the first
-// project; nil Memories inherits them (see Task).
+// project; nil Memories inherits them (see Task). A channel's title is
+// normalized (see NormalizeChannelName); a task with ParentID is a thread
+// of that channel, started by a message there (see channels.go).
 func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
+	var id int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		id, err = s.createTaskTx(ctx, tx, t)
+		return err
+	})
+	if err != nil {
+		return Task{}, err
+	}
+	return s.Task(ctx, id)
+}
+
+func (s *Store) createTaskTx(ctx context.Context, tx *sql.Tx, t Task) (int64, error) {
 	if t.Kind == "" {
 		t.Kind = "task"
 	}
+	if err := checkChannelRules(ctx, tx, 0, &t); err != nil {
+		return 0, err
+	}
 	var id int64
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	err := func() error {
 		if t.LaneID == 0 {
 			if err := tx.QueryRowContext(ctx, `SELECT id FROM lanes ORDER BY position, id LIMIT 1`).Scan(&t.LaneID); err != nil {
 				return err
@@ -443,9 +469,9 @@ func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 		now := s.ts()
 		var err error
 		id, err = s.insertTx(ctx, tx, "tasks", `
-			INSERT INTO tasks (id, title, description, kind, project_id, lane_id, status, position, workdir, due_at, lane_changed_at, created_at, updated_at, watched, node_id)
-			VALUES (?, ?, ?, ?, ?, ?, 'backlog', `+nextPosition+`, ?, ?, ?, ?, ?, ?, (SELECT node_id FROM sync_node WHERE id = 1))`,
-			t.Title, t.Description, t.Kind, t.ProjectID, t.LaneID, t.ProjectID, t.Workdir, toNullMillis(t.DueAt), now, now, now, boolInt(t.Watched))
+			INSERT INTO tasks (id, title, description, kind, project_id, lane_id, status, position, workdir, due_at, lane_changed_at, created_at, updated_at, watched, node_id, parent_id)
+			VALUES (?, ?, ?, ?, ?, ?, 'backlog', `+nextPosition+`, ?, ?, ?, ?, ?, ?, (SELECT node_id FROM sync_node WHERE id = 1), ?)`,
+			t.Title, t.Description, t.Kind, t.ProjectID, t.LaneID, t.ProjectID, t.Workdir, toNullMillis(t.DueAt), now, now, now, boolInt(t.Watched), t.ParentID)
 		if err != nil {
 			return err
 		}
@@ -464,24 +490,38 @@ func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 		if err := setTaskMemories(ctx, tx, id, mems); err != nil {
 			return err
 		}
-		return setFields(ctx, tx, id, t.Fields)
-	})
-	if err != nil {
-		return Task{}, err
-	}
-	return s.Task(ctx, id)
+		if err := setFields(ctx, tx, id, t.Fields); err != nil {
+			return err
+		}
+		return s.moveThreadTx(ctx, tx, id, nil, t.ParentID, t.RootBy)
+	}()
+	return id, err
 }
 
 // UpdateTask overwrites the editable attributes (not lane/position) and merges fields:
 // an empty field value removes that field. Changing the due time re-arms its reminder.
+// ParentID moves the task to that channel, or out of its channel to #inbox
+// (nil), by the rules of channels.go.
 func (s *Store) UpdateTask(ctx context.Context, t Task) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		var old sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT parent_id FROM tasks WHERE id = ?`, t.ID).Scan(&old); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if err := checkChannelRules(ctx, tx, t.ID, &t); err != nil {
+			return err
+		}
 		due := toNullMillis(t.DueAt)
 		err := affected(tx.ExecContext(ctx,
-			`UPDATE tasks SET title = ?, description = ?, kind = ?,
+			`UPDATE tasks SET title = ?, description = ?, kind = ?, parent_id = ?,
 				reminded_at = CASE WHEN due_at IS ? THEN reminded_at END, due_at = ?, updated_at = ? WHERE id = ?`,
-			t.Title, t.Description, t.Kind, due, due, s.ts(), t.ID))
+			t.Title, t.Description, t.Kind, t.ParentID, due, due, s.ts(), t.ID))
 		if err != nil {
+			return err
+		}
+		if err := s.moveThreadTx(ctx, tx, t.ID, fromNullID(old), t.ParentID, t.RootBy); err != nil {
 			return err
 		}
 		if err := setLocalWorkdir(ctx, tx, "task", "tasks", t.ID, t.Workdir); err != nil {

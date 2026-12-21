@@ -929,6 +929,31 @@ CREATE TRIGGER slack_messages_connection AFTER DELETE ON slack_connections
 	DELETE FROM slack_messages WHERE channel_id = OLD.channel_id;
 END;
 `,
+	// Channels: a channel is a task of kind channel, a thread a task whose
+	// parent_id is its channel; deleting a channel puts its threads back in
+	// #inbox (no parent). A channel's message that starts a thread names it
+	// (thread_task_id) and goes with it. An open channel's name (its title)
+	// is unique. channel_reads is what the user has read of a task, and how
+	// it notifies; every task there is starts read up to its latest message,
+	// so nothing is new after the upgrade. Only adds; synced.
+	`
+ALTER TABLE tasks ADD COLUMN parent_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL;
+CREATE INDEX tasks_parent ON tasks(parent_id);
+ALTER TABLE task_messages ADD COLUMN thread_task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE;
+CREATE INDEX task_messages_thread ON task_messages(thread_task_id);
+INSERT OR IGNORE INTO task_kinds (name, position) SELECT 'channel', COALESCE(MAX(position), -1) + 1 FROM task_kinds;
+CREATE UNIQUE INDEX tasks_channel_name ON tasks(title) WHERE kind = 'channel' AND status != 'done' AND archived_at IS NULL;
+CREATE TABLE channel_reads (
+	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+	last_read_id INTEGER NOT NULL DEFAULT 0,
+	read_at INTEGER NOT NULL,
+	notify TEXT NOT NULL DEFAULT 'default',
+	followed INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO channel_reads (task_id, last_read_id, read_at)
+	SELECT id, COALESCE((SELECT MAX(m.id) FROM task_messages m WHERE m.task_id = tasks.id), 0), CAST(unixepoch('subsec') * 1000 AS INTEGER)
+	FROM tasks;
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

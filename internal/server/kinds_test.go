@@ -18,7 +18,7 @@ func kindNames(xs []store.Kind) []string {
 
 func TestKindsAPI(t *testing.T) {
 	c := newClient(t)
-	base := []string{"task", "coding", "research", "discussion", "reminder"}
+	base := []string{"task", "coding", "research", "discussion", "reminder", "channel"}
 	var kinds []store.Kind
 	c.do("GET", "/api/kinds", nil, 200, &kinds)
 	if !slices.Equal(kindNames(kinds), base) || !kinds[0].BuiltIn || kinds[1].BuiltIn || !kinds[4].BuiltIn {
@@ -110,7 +110,7 @@ func TestMCPKinds(t *testing.T) {
 	if text, isErr := c.tool("list_kinds", nil); isErr || !strings.Contains(text, `{"name":"bug","built_in":false,"tasks":1,"rules":0,"automations":0}`) {
 		t.Fatalf("list_kinds: %s", text)
 	}
-	if text, _ := c.tool("get_board", nil); !strings.Contains(text, `"kinds":["task","coding","research","discussion","reminder","bug"]`) {
+	if text, _ := c.tool("get_board", nil); !strings.Contains(text, `"kinds":["task","coding","research","discussion","reminder","channel","bug"]`) {
 		t.Fatalf("get_board: %s", text)
 	}
 	if text, isErr := c.tool("delete_kind", map[string]any{"name": "task"}); !isErr || !strings.Contains(text, "kind task is built in") {

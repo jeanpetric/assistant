@@ -25,31 +25,48 @@ type TaskMessage struct {
 	Question    bool       `json:"question"`
 	AnsweredAt  *time.Time `json:"answered_at"`
 	CreatedAt   time.Time  `json:"created_at"`
+	// ThreadTaskID is the thread a channel's message starts (see channels.go).
+	ThreadTaskID *int64 `json:"thread_task_id"`
 }
 
 const taskMessageCols = `m.id, m.task_id, m.session_id, m.author, COALESCE(s.title, ''),
 	CASE WHEN s.node_id != (SELECT node_id FROM sync_node WHERE id = 1)
-		THEN CASE WHEN s.node_name != '' THEN s.node_name ELSE 'node ' || s.node_id END ELSE '' END, m.body, m.question, m.answered_at, m.created_at
+		THEN CASE WHEN s.node_name != '' THEN s.node_name ELSE 'node ' || s.node_id END ELSE '' END, m.body, m.question, m.answered_at, m.created_at, m.thread_task_id
 	FROM task_messages m LEFT JOIN sessions s ON s.id = m.session_id`
 
 func scanTaskMessage(row interface{ Scan(...any) error }) (TaskMessage, error) {
 	var x TaskMessage
-	var sess, answered sql.NullInt64
+	var sess, answered, thread sql.NullInt64
 	var created int64
-	if err := row.Scan(&x.ID, &x.TaskID, &sess, &x.Author, &x.SessionTitle, &x.SessionNode, &x.Body, &x.Question, &answered, &created); err != nil {
+	if err := row.Scan(&x.ID, &x.TaskID, &sess, &x.Author, &x.SessionTitle, &x.SessionNode, &x.Body, &x.Question, &answered, &created, &thread); err != nil {
 		if err == sql.ErrNoRows {
 			err = ErrNotFound
 		}
 		return x, err
 	}
 	x.SessionID, x.AnsweredAt, x.CreatedAt = fromNullID(sess), fromNullMillis(answered), fromMillis(created)
+	x.ThreadTaskID = fromNullID(thread)
 	return x, nil
 }
 
-// AddTaskMessage adds a message to the end of its task's thread.
+// AddTaskMessage adds a message to the end of its task's thread. The
+// user's own message (no session, no author) follows a task that is not a
+// channel (see channels.go).
 func (s *Store) AddTaskMessage(ctx context.Context, x TaskMessage) (TaskMessage, error) {
-	id, err := s.insert(ctx, "task_messages", `INSERT INTO task_messages (id, task_id, session_id, author, body, question, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		x.TaskID, x.SessionID, x.Author, x.Body, boolInt(x.Question), s.ts())
+	var id int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		id, err = s.insertTx(ctx, tx, "task_messages", `INSERT INTO task_messages (id, task_id, session_id, author, body, question, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			x.TaskID, x.SessionID, x.Author, x.Body, boolInt(x.Question), s.ts())
+		if err != nil || x.SessionID != nil || x.Author != "" {
+			return err
+		}
+		var kind string
+		if err := tx.QueryRowContext(ctx, `SELECT kind FROM tasks WHERE id = ?`, x.TaskID).Scan(&kind); err != nil || kind == KindChannel {
+			return err
+		}
+		return upsertRead(ctx, tx, x.TaskID, "followed", 1)
+	})
 	if err != nil {
 		return x, err
 	}

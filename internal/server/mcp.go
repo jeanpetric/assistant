@@ -126,6 +126,9 @@ var (
 		"Use search_memories to find the memories on the task's topic."}
 	pMemoryID          = prop("integer", "Memory id (see list_memories)")
 	pMemoryDescription = prop("string", "What the memory is about; it tells agents what belongs in it")
+	pParentID          = prop("integer", "Channel id (see list_channels): the task becomes a thread of that open channel, started by a message there. A channel can't be a thread")
+	pRootSession       = prop("integer", "Your session's id, when you make it a thread: the message starting the thread is yours")
+	pChannelTask       = prop("integer", "Task id of a channel or a thread")
 	pContextFrom       = map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Ids of earlier tasks this task builds on, e.g. the research it follows from. Summaries of their agent sessions (or the final replies, where a session has no up-to-date summary) go into the context of this task's agents (include_context and workflows using {{.Context}}). Empty: the task starts from scratch."}
 )
 
@@ -185,9 +188,10 @@ func (s *Server) mcpTools() []mcpTool {
 			InputSchema: schema([]string{"title"}, map[string]any{
 				"title": prop("string", "Short title"), "description": prop("string", "Markdown description"), "project_id": pProjectID,
 				"kind": pKind, "workdir": pWorkdir, "due_at": pDueAt, "fields": pFields, "context_from": pContextFrom,
-				"memories": pMemories,
-				"watched":  prop("boolean", "Watch the task: the project picker counts watched tasks; once it is done it is no longer watched"),
-				"ready":    prop("boolean", "Start the task's workflow at once (default false: it waits in the backlog)"),
+				"memories":  pMemories,
+				"watched":   prop("boolean", "Watch the task: the project picker counts watched tasks; once it is done it is no longer watched"),
+				"ready":     prop("boolean", "Start the task's workflow at once (default false: it waits in the backlog)"),
+				"parent_id": pParentID, "session_id": pRootSession,
 			}),
 			call: fixed("POST", "/api/tasks", true),
 		},
@@ -198,7 +202,9 @@ func (s *Server) mcpTools() []mcpTool {
 				"task_id": pTaskID, "project_id": pProjectID, "title": prop("string", "New title"), "description": prop("string", "New description (replaces the old one)"),
 				"kind": pKind, "workdir": pWorkdir, "due_at": map[string]any{"type": []string{"string", "null"}, "description": pDueAt["description"]}, "fields": pFields,
 				"context_from": pContextFrom, "memories": pMemories,
-				"watched": prop("boolean", "Watch the task: the project picker counts watched tasks; moving it to Done stops watching"),
+				"watched":    prop("boolean", "Watch the task: the project picker counts watched tasks; moving it to Done stops watching"),
+				"parent_id":  map[string]any{"type": []string{"integer", "null"}, "description": pParentID["description"].(string) + "; null takes it out of its channel, back to #inbox"},
+				"session_id": pRootSession,
 			}),
 			call: byID("PATCH", "/api/tasks/%d", "task_id", true),
 		},
@@ -245,6 +251,119 @@ func (s *Server) mcpTools() []mcpTool {
 			Description: "Archived tasks of one project, or of all projects if project_id is left out.",
 			InputSchema: schema(nil, map[string]any{"project_id": pProjectID}),
 			call:        list("/api/archive", "project_id"),
+		},
+		{
+			Name: "list_channels",
+			Description: "The channels (tasks of kind channel; name = title, topic = description), by name: the open ones, all of them with all: true. " +
+				"Each with notify (default, all, mentions or muted) and its own new top-level messages: unread (they show) and hard (they notify: questions, @jean, every message with notify all); " +
+				"replies in threads count in their threads (list_threads). inbox has the counts of #inbox: tasks with no channel that are not channels, each a thread.",
+			InputSchema: schema(nil, map[string]any{"all": prop("boolean", "Include done and archived channels")}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				var all bool
+				json.Unmarshal(a["all"], &all)
+				if all {
+					return "GET", "/api/channels?all=1", nil, nil
+				}
+				return "GET", "/api/channels", nil, nil
+			},
+		},
+		{
+			Name: "create_channel",
+			Description: "Create a channel: a task of kind channel named name (made lowercase, spaces and _ become -: \"Budget Forecast\" is budget-forecast; letters a-z, digits and dashes, at most 80), " +
+				"unique among open channels. Its project is project_id, else project 1.",
+			InputSchema: schema([]string{"name"}, map[string]any{"name": prop("string", "Channel name"), "topic": prop("string", "What the channel is about"), "project_id": pProjectID}),
+			call:        fixed("POST", "/api/channels", true),
+		},
+		{
+			Name: "get_channel_messages",
+			Description: "A channel's messages, oldest first: the latest limit (default 100) before message before. A message starting a thread has thread: {task_id, title, kind, status, reply_count, last_reply_at, unread, hard}. " +
+				"channel \"inbox\" lists #inbox: each task with no channel as the message starting its thread. last_read_id: the latest message the user has read.",
+			InputSchema: schema([]string{"channel"}, map[string]any{
+				"channel": map[string]any{"type": []string{"integer", "string"}, "description": "Channel id, or \"inbox\""},
+				"before":  prop("integer", "Only messages before this message id"), "limit": prop("integer", "At most this many (default 100, max 500)"),
+			}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				var ch any
+				if err := json.Unmarshal(a["channel"], &ch); err != nil {
+					return "", "", nil, fmt.Errorf("channel must be a channel id or \"inbox\"")
+				}
+				path := ""
+				switch v := ch.(type) {
+				case float64:
+					path = fmt.Sprintf("/api/channels/%d/messages", int64(v))
+				case string:
+					path = "/api/channels/" + url.PathEscape(v) + "/messages"
+				default:
+					return "", "", nil, fmt.Errorf("channel must be a channel id or \"inbox\"")
+				}
+				q, err := a.query("before", "limit")
+				return "GET", path + q, nil, err
+			},
+		},
+		{
+			Name: "get_thread",
+			Description: "A task as a thread: task {id, title, kind, status, parent_id}, root (the message starting it in its channel; null in #inbox), replies (its activity thread, oldest first), " +
+				"notify, followed and last_read_id (the latest reply the user has read).",
+			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
+			call:        byID("GET", "/api/threads/%d", "task_id", false),
+		},
+		{
+			Name: "list_threads",
+			Description: "The Threads view: threads the user follows (they wrote in them, or chose Follow) with new replies or an open question, the latest first, each with its channel, " +
+				"unread and hard (replies that notify: in a followed thread every reply, unless the thread or its channel is muted; questions always).",
+			InputSchema: schema(nil, map[string]any{}),
+			call:        list("/api/threads"),
+		},
+		{
+			Name:        "mark_read",
+			Description: "Mark read for the user: one channel or thread (task_id, up to last_read_id, else its latest message), every task of #inbox (channel: \"inbox\"), or everything (all: true).",
+			InputSchema: schema(nil, map[string]any{
+				"task_id": pChannelTask, "last_read_id": prop("integer", "Read up to this message id (never goes back)"),
+				"channel": prop("string", "\"inbox\" for every task of #inbox"), "all": prop("boolean", "Every channel, thread and #inbox"),
+			}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				var all bool
+				var ch string
+				json.Unmarshal(a["all"], &all)
+				json.Unmarshal(a["channel"], &ch)
+				switch {
+				case all:
+					return "POST", "/api/channels/read-all", nil, nil
+				case ch == "inbox":
+					return "POST", "/api/channels/inbox/read", nil, nil
+				case ch != "":
+					return "", "", nil, fmt.Errorf("channel can only be \"inbox\"; give a channel's task_id")
+				}
+				return byID("POST", "/api/tasks/%d/read", "task_id", true)(a)
+			},
+		},
+		{
+			Name: "set_notify",
+			Description: "How a channel or thread notifies the user: default (new messages show; questions, @jean and replies in followed threads notify), all (every message notifies), " +
+				"mentions (only questions, @jean and followed replies, which notify) or muted (a channel: only questions and @jean; a thread: only questions).",
+			InputSchema: schema([]string{"task_id", "notify"}, map[string]any{
+				"task_id": pChannelTask, "notify": map[string]any{"type": "string", "enum": []string{"default", "all", "mentions", "muted"}, "description": "The level"},
+			}),
+			call: byID("PUT", "/api/tasks/%d/notify", "task_id", true),
+		},
+		{
+			Name:        "follow_thread",
+			Description: "Follow (or unfollow) a thread for the user: every reply in a followed thread notifies them. Writing in a thread follows it.",
+			InputSchema: schema([]string{"task_id", "followed"}, map[string]any{"task_id": pTaskID, "followed": prop("boolean", "Follow (true) or unfollow (false)")}),
+			call:        byID("PUT", "/api/tasks/%d/follow", "task_id", true),
+		},
+		{
+			Name: "move_to_channel",
+			Description: "Move a task to a channel: it becomes a thread of channel_id, or of a new channel made by this move (new_channel; in the task's project unless it names one); " +
+				"channel_id null puts it back in #inbox. The message starting the thread moves with it.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{
+				"task_id":    pTaskID,
+				"channel_id": map[string]any{"type": []string{"integer", "null"}, "description": "An open channel's id; null: back to #inbox"},
+				"new_channel": map[string]any{"type": "object", "description": "A channel to create: {name, topic, project_id}", "properties": map[string]any{
+					"name": prop("string", "Channel name"), "topic": prop("string", "Topic"), "project_id": pProjectID}},
+				"session_id": pRootSession,
+			}),
+			call: byID("POST", "/api/tasks/%d/channel", "task_id", true),
 		},
 		{
 			Name:        "create_project",

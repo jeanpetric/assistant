@@ -409,7 +409,8 @@ func (s *Server) deleteKind(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		store.Task
-		Ready bool `json:"ready"`
+		Ready     bool   `json:"ready"`
+		SessionID *int64 `json:"session_id"` // the session creating it: its thread's first message is that session's
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
@@ -429,6 +430,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.LaneID = 0
+	t.RootBy = in.SessionID
 	t.Fields = s.app.WithLinkFields(r.Context(), t.Description, t.Fields)
 	t, err := s.app.Store.CreateTask(r.Context(), t)
 	if err != nil {
@@ -699,10 +701,19 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		ContextFrom *[]int64          `json:"context_from"` // replaces the list
 		Memories    *[]int64          `json:"memories"`     // replaces the list
 		Watched     *bool             `json:"watched"`
+		ParentID    json.RawMessage   `json:"parent_id"`  // absent: keep, null: back to #inbox
+		SessionID   *int64            `json:"session_id"` // the session making it a thread
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if in.ParentID != nil {
+		if cur.ParentID, err = optionalID(in.ParentID, "parent_id"); err != nil {
+			writeErr(w, err)
+			return
+		}
+		cur.RootBy = in.SessionID
 	}
 	if in.Title != nil {
 		if strings.TrimSpace(*in.Title) == "" {
@@ -759,6 +770,11 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// First, so a change against the rules of channels changes nothing.
+	if err := s.app.Store.UpdateTask(r.Context(), cur); err != nil {
+		writeErr(w, err)
+		return
+	}
 	if in.ContextFrom != nil {
 		if err := s.app.Store.SetContextFrom(r.Context(), id, *in.ContextFrom); err != nil {
 			writeErr(w, err)
@@ -776,10 +792,6 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
-	}
-	if err := s.app.Store.UpdateTask(r.Context(), cur); err != nil {
-		writeErr(w, err)
-		return
 	}
 	if in.ProjectID != nil && *in.ProjectID != 0 {
 		if err := s.app.Store.MoveTaskToProject(r.Context(), id, *in.ProjectID); err != nil {

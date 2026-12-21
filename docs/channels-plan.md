@@ -1,6 +1,7 @@
 # Plan: channels — a Slack-like front door for the assistant
 
-Status: draft for review (task #555). Nothing here is built yet.
+Status: phase 1 (model and API, task #556) is built; see [channels.md](channels.md). The rest is
+a plan (task #555).
 
 ## Why
 
@@ -43,12 +44,15 @@ ALTER TABLE tasks ADD COLUMN parent_id INTEGER REFERENCES tasks(id) ON DELETE SE
 CREATE INDEX tasks_parent ON tasks(parent_id);
 ```
 
-- A **channel** is a task of the new kind `channel` (a row in `task_kinds`, workflow
-  *Conversation*). Its name is the task's title, kept slug-like (`budget-forecast`, lowercase,
+- A **channel** is a task of the new kind `channel` (a built-in row in `task_kinds`). It has no
+  workflow of its own, so like every such kind it goes through the built-in *Conversation*
+  when made ready; the router (phase 4) decides more. Its name is the task's title, kept slug-like (`budget-forecast`, lowercase,
   dashes) and unique among open channels; the UI shows it as `#budget-forecast`. Its
   description is the channel's topic.
-- A **thread** is a task with `parent_id` = the channel task. Its root message is the task's
-  first activity message; its replies are its activity thread. Any kind (a coding task is a
+- A **thread** is a task with `parent_id` = the channel task. Its root message is a message
+  of the channel the server makes when the task gets its channel (`#<id> <title>`, by whoever
+  made the move), which moves with it and goes when it is back in #inbox; its replies are
+  its activity thread. Any kind (a coding task is a
   thread of its feature's channel).
 - A channel's **top-level messages** are the channel task's `task_messages`. A message that
   starts a thread links to it: new column `task_messages.thread_task_id` (synced, NULL for a
@@ -78,7 +82,9 @@ CREATE TABLE channel_reads (
 ```
 
 Synced, so what is read on one computer is read on the others. A row is a channel's or a
-thread's (both are tasks). As in Slack, two levels:
+thread's (both are tasks). As in Slack, two levels (the exact table per level is in
+[channels.md](channels.md); a channel's counts are its top-level messages only, replies count
+in their threads):
 
 - **Soft:** the channel is bold in the sidebar, the app icon gets a dot. Any new message you
   did not write in a channel that is not muted.
@@ -87,7 +93,7 @@ thread's (both are tasks). As in Slack, two levels:
   thread you follow (you started it or wrote in it; an agent answering your question there is
   the main case), a question to you (`question: true`), `@jean` in a message, and every
   message of a channel set to *all*.
-- **Mute** a thread or a channel (its menu, or `⌥⇧U`): a muted thread gives nothing, a muted
+- **Mute** a thread or a channel (its menu, or `⌥⇧U`): a muted thread gives nothing but questions (they block an agent), a muted
   channel is greyed out and gives only mentions and questions, as in Slack.
 
 The icon: `navigator.setAppBadge(n)` for the number, `setAppBadge()` with no number for the

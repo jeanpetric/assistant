@@ -55,7 +55,7 @@ func TestTaskKindsMigrationKeepsData(t *testing.T) {
 	}
 	// The seeded research automation keeps its kind too.
 	kinds, err := s.Kinds(ctx)
-	want := []string{"task", "coding", "research", "discussion", "reminder", "bug", "spike"}
+	want := []string{"task", "coding", "research", "discussion", "reminder", "bug", "spike", "channel"}
 	if err != nil || !slices.Equal(kinds, want) {
 		t.Fatalf("kinds = %v, %v; want %v", kinds, err, want)
 	}
@@ -76,11 +76,11 @@ func TestKinds(t *testing.T) {
 	if ok, err := s.HasKind(ctx, "nope"); err != nil || ok {
 		t.Fatalf("has nope: %v, %v", ok, err)
 	}
-	if kinds, _ := s.Kinds(ctx); !slices.Equal(kinds, []string{"task", "coding", "research", "discussion", "reminder", "bug"}) {
+	if kinds, _ := s.Kinds(ctx); !slices.Equal(kinds, []string{"task", "coding", "research", "discussion", "reminder", "channel", "bug"}) {
 		t.Fatalf("kinds = %v", kinds)
 	}
 
-	for _, k := range []string{"task", "reminder"} {
+	for _, k := range []string{"task", "reminder", "channel"} {
 		if err := s.DeleteKind(ctx, k); !errors.Is(err, ErrKindBuiltIn) || err.Error() != "kind "+k+" is built in" {
 			t.Fatalf("delete %s: %v", k, err)
 		}
@@ -97,7 +97,7 @@ func TestKinds(t *testing.T) {
 	}
 	c, _ := s.CreateTask(ctx, Task{Title: "c", Kind: "coding"})
 	uses, err := s.KindUses(ctx)
-	if err != nil || uses[5] != (Kind{Name: "bug", Tasks: 2}) || uses[0] != (Kind{Name: "task", BuiltIn: true}) {
+	if err != nil || uses[6] != (Kind{Name: "bug", Tasks: 2}) || uses[0] != (Kind{Name: "task", BuiltIn: true}) {
 		t.Fatalf("uses = %+v, %v", uses, err)
 	}
 	if err := s.DeleteKind(ctx, "bug"); err != nil {
@@ -138,14 +138,14 @@ func TestKinds(t *testing.T) {
 	if err := s.DeleteKind(ctx, "discussion"); err != nil {
 		t.Fatal(err)
 	}
-	if kinds, _ := s.Kinds(ctx); !slices.Equal(kinds, []string{"task", "coding", "research", "reminder"}) {
+	if kinds, _ := s.Kinds(ctx); !slices.Equal(kinds, []string{"task", "coding", "research", "reminder", "channel"}) {
 		t.Fatalf("kinds = %v", kinds)
 	}
 	// A new one goes at the end.
 	if err := s.AddKind(ctx, "discussion"); err != nil {
 		t.Fatal(err)
 	}
-	if kinds, _ := s.Kinds(ctx); !slices.Equal(kinds, []string{"task", "coding", "research", "reminder", "discussion"}) {
+	if kinds, _ := s.Kinds(ctx); !slices.Equal(kinds, []string{"task", "coding", "research", "reminder", "channel", "discussion"}) {
 		t.Fatalf("kinds = %v", kinds)
 	}
 }

@@ -83,6 +83,18 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/tasks/{id}/approve", s.approveTask)
 	m.HandleFunc("POST /api/tasks/{id}/status", s.setTaskStatus)
 	m.HandleFunc("DELETE /api/slack/{id}", s.disconnectSlack)
+	m.HandleFunc("POST /api/tasks/{id}/read", s.markRead)
+	m.HandleFunc("PUT /api/tasks/{id}/notify", s.setNotify)
+	m.HandleFunc("PUT /api/tasks/{id}/follow", s.setFollow)
+	m.HandleFunc("POST /api/tasks/{id}/channel", s.moveToChannel)
+
+	m.HandleFunc("GET /api/channels", s.listChannels)
+	m.HandleFunc("POST /api/channels", s.createChannel)
+	m.HandleFunc("GET /api/channels/{id}/messages", s.channelMessages)
+	m.HandleFunc("POST /api/channels/inbox/read", s.markInboxRead)
+	m.HandleFunc("POST /api/channels/read-all", s.markAllRead)
+	m.HandleFunc("GET /api/threads", s.listThreads)
+	m.HandleFunc("GET /api/threads/{id}", s.getThread)
 
 	m.HandleFunc("GET /api/sessions", s.listSessions)
 	m.HandleFunc("POST /api/sessions", s.startStandaloneSession)
@@ -196,9 +208,9 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, app.ErrReviewNotReady), errors.Is(err, app.ErrNoWorkflow), errors.Is(err, app.ErrWorkflowActive),
 		errors.Is(err, app.ErrNoActiveRun), errors.Is(err, app.ErrWorkflowState), errors.Is(err, app.ErrNotStepSession),
 		errors.Is(err, app.ErrNotInReview), errors.Is(err, store.ErrNotInBacklog),
-		errors.Is(err, store.ErrBotRunning), errors.Is(err, app.ErrNotBotRun):
+		errors.Is(err, store.ErrBotRunning), errors.Is(err, app.ErrNotBotRun), errors.Is(err, store.ErrChannelNameTaken):
 		status = http.StatusConflict
-	case errors.As(err, new(badRequest)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
+	case errors.As(err, new(badRequest)), errors.As(err, new(store.ChannelError)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
 		errors.Is(err, app.ErrNotOnTask), errors.Is(err, app.ErrBadSlack), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
 		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),
