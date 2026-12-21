@@ -294,3 +294,38 @@ func TestChannelsMCP(t *testing.T) {
 		t.Fatalf("update_task parent_id null = %+v", moved)
 	}
 }
+
+// archive_channel / unarchive_channel (POST /api/channels/{id}/archive,
+// /unarchive): only a channel; it leaves the list with its threads, refuses
+// the user's messages and comes back with them.
+func TestArchiveChannelAPI(t *testing.T) {
+	c := newClient(t)
+	var ch, th store.Task
+	c.do("POST", "/api/channels", map[string]any{"name": "done-work"}, 201, &ch)
+	c.do("POST", "/api/tasks", map[string]any{"title": "a thread", "parent_id": ch.ID}, 201, &th)
+	c.do("POST", "/api/channels/"+itoa(th.ID)+"/archive", nil, 400, nil)
+	if text, isErr := c.tool("archive_channel", map[string]any{"channel_id": ch.ID}); isErr || !strings.Contains(text, `"archived_at":"`) {
+		t.Fatalf("archive_channel: %s", text)
+	}
+	var list channelList
+	c.do("GET", "/api/channels", nil, 200, &list)
+	if len(list.Channels) != 0 {
+		t.Fatalf("channels = %+v", list.Channels)
+	}
+	c.do("GET", "/api/channels?all=1", nil, 200, &list)
+	if len(list.Channels) != 1 || !list.Channels[0].Archived {
+		t.Fatalf("all channels = %+v", list.Channels)
+	}
+	c.do("POST", "/api/tasks/"+itoa(ch.ID)+"/messages", map[string]any{"body": "hi"}, 400, nil)
+	c.do("POST", "/api/tasks/"+itoa(th.ID)+"/unarchive", nil, 400, nil)
+	if text, isErr := c.tool("unarchive_channel", map[string]any{"channel_id": ch.ID}); isErr || !strings.Contains(text, `"archived_at":null`) {
+		t.Fatalf("unarchive_channel: %s", text)
+	}
+	var got store.Task
+	c.do("GET", "/api/tasks/"+itoa(th.ID), nil, 200, &struct {
+		Task *store.Task `json:"task"`
+	}{&got})
+	if got.ArchivedAt != nil {
+		t.Fatalf("thread = %+v", got)
+	}
+}

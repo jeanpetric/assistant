@@ -78,11 +78,18 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 	if err != nil {
 		return PostedMessage{}, err
 	}
+	if isUsers(m) {
+		if err := a.checkNotArchived(ctx, m.TaskID); err != nil {
+			return PostedMessage{}, err
+		}
+	}
 	to, err := a.slackTarget(ctx, m, o)
 	if err != nil {
 		return PostedMessage{}, err
 	}
-	if m.SessionID != nil && task.Kind == store.KindChannel && to == nil && !o.TopLevel {
+	// An archived channel gets no new threads: a session's message there
+	// stays at the top.
+	if m.SessionID != nil && task.Kind == store.KindChannel && to == nil && !o.TopLevel && task.ArchivedAt == nil {
 		root, err := a.Store.LatestUserMessage(ctx, task.ID)
 		if err == nil {
 			return a.answerInThread(ctx, root, m)
@@ -173,6 +180,11 @@ func (a *App) ReplyInThread(ctx context.Context, msgID int64, m store.TaskMessag
 			return ThreadReply{}, err
 		}
 	}
+	if root, err := a.Store.TaskMessage(ctx, msgID); err == nil {
+		if err := a.checkNotArchived(ctx, root.TaskID); err != nil {
+			return ThreadReply{}, err
+		}
+	}
 	r, err := a.Store.StartReplyThread(ctx, msgID, store.TaskMessage{SessionID: m.SessionID, Body: m.Body})
 	if err != nil {
 		return ThreadReply{}, err
@@ -188,6 +200,16 @@ func (a *App) ReplyInThread(ctx context.Context, msgID int64, m store.TaskMessag
 		a.lookedAt(ctx, &out.Message)
 	}
 	return out, nil
+}
+
+// checkNotArchived refuses a message to an archived channel or one of its
+// threads: read-only until the channel is unarchived, as in Slack.
+func (a *App) checkNotArchived(ctx context.Context, taskID int64) error {
+	name, archived, err := a.Store.ArchivedChannel(ctx, taskID)
+	if err != nil || !archived {
+		return err
+	}
+	return fmt.Errorf("%w: #%s is archived: unarchive it to post", ErrBadMessage, name)
 }
 
 func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo int64) (PostedMessage, error) {

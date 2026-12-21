@@ -125,6 +125,9 @@ func (a *App) route(ctx context.Context, m store.TaskMessage) *Routed {
 	if err != nil {
 		return &Routed{Error: err.Error()}
 	}
+	if _, archived, err := a.Store.ArchivedChannel(ctx, task.ID); err != nil || archived {
+		return nil // an archived channel wakes no one
+	}
 	switch {
 	case task.Kind == store.KindChannel:
 		return a.toLead(ctx, task, m)
@@ -334,7 +337,7 @@ func (a *App) threadEvent(ctx context.Context, taskID int64, what string) {
 		return
 	}
 	channel, err := a.Store.Task(ctx, *task.ParentID)
-	if err != nil {
+	if err != nil || channel.ArchivedAt != nil {
 		return
 	}
 	lead, err := a.leadSession(ctx, channel.ID)

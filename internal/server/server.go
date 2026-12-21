@@ -67,6 +67,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/tasks/{id}/move", s.moveTask)
 	m.HandleFunc("POST /api/tasks/{id}/archive", s.archiveTask)
 	m.HandleFunc("POST /api/tasks/{id}/unarchive", s.unarchiveTask)
+	m.HandleFunc("POST /api/channels/{id}/archive", s.archiveChannel)
+	m.HandleFunc("POST /api/channels/{id}/unarchive", s.unarchiveChannel)
 	m.HandleFunc("POST /api/tasks/{id}/sessions", s.startSession)
 	m.HandleFunc("GET /api/tasks/{id}/artifacts", s.listArtifacts)
 	m.HandleFunc("GET /api/tasks/{id}/reviews", s.listReviews)

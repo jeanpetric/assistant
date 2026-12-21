@@ -516,5 +516,31 @@ replies['POST /api/task-messages/60/reactions'] = { message: { ...rm, reactions:
 toasts.length = 0;
 await rel.querySelectorAll('.chat-reaction')[2].fire('click');
 eq([chips().map(c => c[0]), toasts], [['👀2', '👍'], ['#90 is back on the board']], 'restored');
+// Archiving a channel: its header's Archive (confirmed) archives it and opens #inbox; an archived
+// channel and its threads have Unarchive in place of the composer; the sidebar lists archived ones.
+global.confirm = () => true;
+replies['GET /api/tasks/10'] = { task: { id: 10, title: 'alpha', description: 'topic', status: 'backlog' } };
+replies['GET /api/channels/10/messages'] = page;
+let chp = await channelPage(10);
+calls.length = 0;
+await find(chp.el, x => x.tag === 'button' && x.text === 'Archive').fire('click');
+eq([calls.filter(c => c[0] === 'POST').map(c => c[1]), location.hash], [['/api/channels/10/archive'], '#/c/inbox'], 'archive');
+replies['GET /api/tasks/10'] = { task: { id: 10, title: 'alpha', description: 'topic', status: 'backlog', archived_at: '2026-12-21T12:00:00' } };
+chp = await channelPage(10);
+eq([!!find(chp.el, x => x.tag === 'textarea'), !!find(chp.el, x => x.tag === 'button' && x.text === 'Archive'), chp.el.querySelectorAll('.chat-archived').length], [false, false, 1], 'archived channel is read-only');
+calls.length = 0;
+await find(chp.el, x => x.tag === 'button' && x.text === 'Unarchive').fire('click');
+eq(calls.filter(c => c[0] === 'POST').map(c => c[1]), ['/api/channels/10/unarchive'], 'unarchive');
+replies['GET /api/threads/92'] = { task: { id: 92, title: 'old work', status: 'done', parent_id: 10, archived_at: '2026-12-21T12:00:00' }, root: null, replies: [], last_read_id: 0 };
+replies['GET /api/sessions?task_id=92'] = [];
+replies['GET /api/tasks/92/members'] = [];
+const atp = await threadPanel(92);
+eq([!!find(atp.el, x => x.tag === 'textarea'), atp.el.querySelectorAll('.chat-archived').length], [false, 1], 'thread of an archived channel is read-only');
+replies['GET /api/channels?all=1'] = { channels: [{ id: 10, name: 'alpha', archived: true, topic: 't' }, { id: 11, name: 'beta', archived: false }], inbox: {} };
+picker = null;
+await archivedChannelsDialog();
+eq(picker.items.map(c => c.name), ['alpha'], 'archived channels');
+picker.onPick(picker.items[0]);
+eq(location.hash, '#/c/10', 'opens an archived channel');
 })().catch(e => fail(e.stack));
 `

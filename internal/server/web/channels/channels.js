@@ -105,7 +105,7 @@ function switcherItems(d, allChannels, recent) {
   const open = new Set(d.channels.map(c => c.id));
   const name = id => allChannels.find(c => c.id === id)?.name;
   return {
-    places: [...sidebarEntries(d), ...allChannels.filter(c => !open.has(c.id)).map(c => ({ view: 'channel', id: c.id, name: c.name, channel: true, done: true, unread: 0, hard: 0 }))],
+    places: [...sidebarEntries(d), ...allChannels.filter(c => !open.has(c.id)).map(c => ({ view: 'channel', id: c.id, name: c.name, channel: true, done: true, archived: c.archived, unread: 0, hard: 0 }))],
     threads: recent.filter(t => t.kind !== 'channel' && !t.archived_at).map(t => ({
       view: 'thread', id: t.id, parent_id: t.parent_id, name: t.title, status: t.status, where: '#' + (t.parent_id ? name(t.parent_id) || 'channel' : 'inbox'),
     })),
@@ -281,7 +281,8 @@ function drawSidebar() {
       h('button', { class: 'ghost small', title: 'Keyboard shortcuts (?)', onclick: shortcutsDialog }, '?')),
     h('button', { class: 'chat-jump', onclick: () => chatSwitcher() }, 'Jump to…', hint('⌘K')),
     h('a', { href: '#/agents', class: 'chat-agents-link' + (cur.view === 'agents' ? ' active' : '') }, 'Agents', hint('⌥⇧P')),
-    h('nav', { class: 'chat-nav' }, entries.slice(0, 2).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.slice(2).map(item)),
+    h('nav', { class: 'chat-nav' }, entries.slice(0, 2).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.slice(2).map(item),
+      h('button', { class: 'ghost small chat-archived-link', title: 'Channels archived when their work was done', onclick: () => archivedChannelsDialog() }, 'Archived channels…')),
     ...(perm ? [perm] : []));
 }
 
@@ -519,8 +520,10 @@ async function channelPage(id) {
     notifySel,
     inbox ? null : h('button', { class: 'ghost small chat-members-btn', title: 'Who is in this channel', onclick: () => members.toggle() }, members.count),
     inbox ? null : h('a', { class: 'small', href: `/#/task/${id}`, target: 'assistant-board', title: 'The channel\'s task in the board app' }, 'Open in board ↗'),
+    inbox || task.archived_at ? null : h('button', { class: 'ghost small', title: 'Archive the channel when its work is done: it leaves the sidebar with its threads, keeps every message, and can be unarchived', onclick: () => archiveChannel(task) }, 'Archive'),
     members?.el);
-  const box = inbox ? null : composer({
+  const archived = !inbox && !!task.archived_at;
+  const box = inbox || archived ? null : composer({
     placeholder: `Message #${task.title}`,
     send: async body => {
       if (await slashCommand(id, body)) { members.reload(); await reload(true); return; }
@@ -558,7 +561,7 @@ async function channelPage(id) {
   };
   await reload();
   return {
-    el: h('div', { class: 'chat-page' }, head, list, box ? box.el : h('div', { class: 'muted small chat-composer-hint' }, 'Open a task to reply in its thread.')),
+    el: h('div', { class: 'chat-page' }, head, list, box ? box.el : archived ? archivedBar(task) : h('div', { class: 'muted small chat-composer-hint' }, 'Open a task to reply in its thread.')),
     reload, markRead, show,
     message: msgId => msgs.find(m => m.id === msgId) || null,
     toEnd: () => { list.scrollTop = list.scrollHeight; },
@@ -705,7 +708,10 @@ async function threadPanel(taskId) {
     editLast: () => editLastIn(list),
   });
   await reload();
-  el.append(head, list, box.el, hintEl);
+  // A thread of an archived channel is read-only, as the channel is.
+  const parent = data.task.archived_at && data.task.parent_id ? (await api('GET', `/api/tasks/${data.task.parent_id}`)).task : null;
+  if (parent?.archived_at) el.append(head, list, archivedBar(parent));
+  else el.append(head, list, box.el, hintEl);
   return { id: taskId, el, reload, toEnd: () => { list.scrollTop = list.scrollHeight; }, notify: () => data.notify, focus: () => box.input.focus() };
 }
 
@@ -1102,11 +1108,48 @@ async function chatSwitcher() {
     start: items.places.findIndex(e => e.view === chat.cur.view && e.id === chat.cur.id),
     label: e => e.view === 'thread'
       ? [h('span', { class: 'muted' }, '↳ '), `#${e.id} ${e.name}`, h('span', { class: 'small task-search-note' }, ` · ${e.where} · ${statusText[e.status] || e.status}`)]
-      : [e.channel ? '# ' + e.name : e.name, countBadge(e.hard), e.done ? h('span', { class: 'small task-search-note' }, ' · done') : null,
+      : [e.channel ? '# ' + e.name : e.name, countBadge(e.hard), e.done ? h('span', { class: 'small task-search-note' }, e.archived ? ' · archived' : ' · done') : null,
         e.unread && !e.hard ? h('span', { class: 'small task-search-note' }, ' · new') : null],
     help: 'Type to filter (bf finds budget-forecast), ↑/↓ to choose, Enter opens it, Esc closes. ⌘G searches messages.',
     filter: e => e.name, match: q => switcherMatches(items, q),
     onPick: e => { location.hash = e.view === 'thread' ? threadHash(e.id, e.parent_id) : chatHashOf(e, 0); },
+  });
+}
+
+// Archives the channel, as in Slack: it leaves the sidebar with its threads (and the board), keeps
+// its messages and wakes no agent; #inbox opens in its place.
+async function archiveChannel(task) {
+  if (!confirm(`Archive #${task.title}? It leaves the sidebar with its threads and becomes read-only; its messages stay, and you can unarchive it.`)) return;
+  await api('POST', `/api/channels/${task.id}/archive`);
+  toast(`#${task.title} archived`);
+  await refreshChat();
+  location.hash = '#/c/inbox';
+}
+
+async function unarchiveChannel(task) {
+  await api('POST', `/api/channels/${task.id}/unarchive`);
+  toast(`#${task.title} is back`);
+  await refreshChat();
+  chat.pageKey = null;
+  chatRoute();
+}
+
+// In place of the composer of an archived channel or one of its threads.
+function archivedBar(channel) {
+  return h('div', { class: 'chat-archived' }, h('span', { class: 'grow' }, `#${channel.title} is archived: read-only, and no agent is woken by it.`),
+    h('button', { class: 'small', onclick: () => unarchiveChannel(channel) }, 'Unarchive'));
+}
+
+// The archived channels, latest first by activity; one opens (read-only, with Unarchive).
+async function archivedChannelsDialog() {
+  const all = await api('GET', '/api/channels?all=1');
+  const xs = all.channels.filter(c => c.archived).sort((a, b) => (b.last_activity_at || '').localeCompare(a.last_activity_at || ''));
+  pickerDialog({
+    title: 'Archived channels', items: xs, start: 0,
+    label: c => ['# ' + c.name, h('span', { class: 'small task-search-note' }, c.topic ? ' · ' + trunc(c.topic, 60) : '')],
+    help: xs.length ? 'Enter opens it (read-only); Unarchive brings it back with its threads.' : 'No archived channels. Archive one from its header when its work is done.',
+    filter: c => c.name,
+    onPick: c => { location.hash = '#/c/' + c.id; },
   });
 }
 

@@ -24,7 +24,15 @@ type Reaction struct {
 // channel's message the thread it starts (a channel itself is never
 // retired). The task is marked done, which stops a workflow under way, and
 // archived. Taking ✅ off brings the task back on the board, still done.
+//
+// An archived channel and its threads take no reactions (read-only, see
+// checkNotArchived).
 func (a *App) React(ctx context.Context, msgID int64, emoji string) (Reaction, error) {
+	if old, err := a.Store.TaskMessage(ctx, msgID); err == nil {
+		if err := a.checkNotArchived(ctx, old.TaskID); err != nil {
+			return Reaction{}, err
+		}
+	}
 	m, added, err := a.Store.ToggleReaction(ctx, msgID, emoji)
 	if err != nil || strings.TrimSpace(emoji) != store.Done {
 		return Reaction{Message: m}, err

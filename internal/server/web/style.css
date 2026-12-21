@@ -661,6 +661,8 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-composer { margin: 0 16px; border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 8px; }
 .chat-input { width: 100%; border: 0; resize: none; outline: none; background: transparent; min-height: 22px; }
 .chat-composer-hint { padding: 4px 16px 10px; }
+.chat-archived { display: flex; align-items: center; gap: 10px; margin: 0 16px 12px; padding: 8px 10px; border-radius: var(--radius); background: var(--surface-2); }
+.chat-archived-link { display: block; margin-top: 6px; text-align: left; }
 .chat-composer .chat-composer-hint { padding: 2px 0 0; }
 .chat-unread-sec { margin-bottom: 18px; }
 .chat-unread-head { display: flex; align-items: center; gap: 10px; padding: 6px 16px; font-weight: 700; }

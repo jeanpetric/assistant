@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func ptr(id int64) *int64 { return &id }
@@ -722,5 +723,80 @@ func TestSyncChannels(t *testing.T) {
 	same(t, a, b)
 	if got, _ := task(t, a, th.ID); got.ParentID != nil {
 		t.Fatalf("thread on a after b deleted its channel = %+v", got)
+	}
+}
+
+// Archiving a channel takes its threads with it; unarchiving brings back
+// those, not a thread archived before, and a thread of an archived channel
+// can't be unarchived alone. Messages stay.
+func TestArchiveChannel(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	c := mustChannel(t, s, "feature")
+	open1 := mustTask(t, s, Task{Title: "open", ParentID: ptr(c.ID)})
+	done := mustTask(t, s, Task{Title: "done", ParentID: ptr(c.ID)})
+	if _, err := s.SetTaskStatus(ctx, done.ID, TaskDone); err != nil {
+		t.Fatal(err)
+	}
+	early := mustTask(t, s, Task{Title: "archived before", ParentID: ptr(c.ID)})
+	if err := s.ArchiveTask(ctx, early.ID); err != nil {
+		t.Fatal(err)
+	}
+	other := mustTask(t, s, Task{Title: "elsewhere"})
+	say(t, s, c.ID, nil, "", "hello", false)
+
+	if _, ok, err := s.ArchivedChannel(ctx, open1.ID); err != nil || ok {
+		t.Fatalf("open channel: %v %v", ok, err)
+	}
+	s.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
+	if err := s.ArchiveTask(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{c.ID, open1.ID, done.ID, early.ID} {
+		if got, _ := s.Task(ctx, id); got.ArchivedAt == nil {
+			t.Fatalf("task %d not archived", id)
+		}
+	}
+	if got, _ := s.Task(ctx, other.ID); got.ArchivedAt != nil {
+		t.Fatal("a task of no channel was archived")
+	}
+	for _, id := range []int64{c.ID, open1.ID} {
+		if name, ok, err := s.ArchivedChannel(ctx, id); err != nil || !ok || name != "feature" {
+			t.Fatalf("ArchivedChannel(%d) = %q %v %v", id, name, ok, err)
+		}
+	}
+	if _, ok, _ := s.ArchivedChannel(ctx, other.ID); ok {
+		t.Fatal("a task of no channel is in an archived channel")
+	}
+	chans, _, err := s.Channels(ctx, false)
+	if err != nil || len(chans) != 0 {
+		t.Fatalf("open channels = %+v %v", chans, err)
+	}
+	if chans, _, _ = s.Channels(ctx, true); len(chans) != 1 || !chans[0].Archived {
+		t.Fatalf("all channels = %+v", chans)
+	}
+	if err := s.UnarchiveTask(ctx, open1.ID); !isChannelErr(err) {
+		t.Fatalf("unarchive a thread of an archived channel: %v", err)
+	}
+	// No new threads in it.
+	if _, err := s.CreateTask(ctx, Task{Title: "new", ParentID: ptr(c.ID)}); !isChannelErr(err) {
+		t.Fatalf("thread in an archived channel: %v", err)
+	}
+
+	s.SetClock(func() time.Time { return time.Now().Add(2 * time.Hour) })
+	if err := s.UnarchiveTask(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]bool{c.ID: false, open1.ID: false, done.ID: false, early.ID: true} {
+		if got, _ := s.Task(ctx, id); (got.ArchivedAt != nil) != want {
+			t.Fatalf("task %d archived = %v, want %v", id, got.ArchivedAt != nil, want)
+		}
+	}
+	if got, _ := s.Task(ctx, done.ID); got.Status != TaskDone {
+		t.Fatalf("done thread came back as %q", got.Status)
+	}
+	msgs, err := s.TaskMessages(ctx, c.ID)
+	if err != nil || len(msgs) == 0 {
+		t.Fatalf("messages = %v %v", msgs, err)
 	}
 }

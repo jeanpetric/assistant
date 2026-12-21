@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -60,11 +61,54 @@ func (s *Store) SaveSettings(ctx context.Context, x Settings) error {
 }
 
 // ArchiveTask takes the task off the board; it keeps its lane. Archiving an
-// archived task is a no-op.
+// archived task is a no-op. A channel takes its threads that are not
+// archived with it, archived at the same time, so UnarchiveTask brings back
+// just those (see docs/channels.md, Archiving a channel).
 func (s *Store) ArchiveTask(ctx context.Context, id int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		return archive(ctx, tx, id, s.ts())
+		var kind string
+		var archived bool
+		err := tx.QueryRowContext(ctx, `SELECT kind, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).Scan(&kind, &archived)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil || archived {
+			return err
+		}
+		now := s.ts()
+		if err := archive(ctx, tx, id, now); err != nil || kind != KindChannel {
+			return err
+		}
+		threads, err := idsTx(ctx, tx, `SELECT id FROM tasks WHERE parent_id = ? AND archived_at IS NULL ORDER BY id`, id)
+		if err != nil {
+			return err
+		}
+		for _, t := range threads {
+			if err := archive(ctx, tx, t, now); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+}
+
+// idsTx runs a query of ids and returns them, read to the end before the
+// caller runs another query (the DB has a single connection).
+func idsTx(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func archive(ctx context.Context, tx *sql.Tx, id, now int64) error {
@@ -89,24 +133,71 @@ func archive(ctx context.Context, tx *sql.Tx, id, now int64) error {
 }
 
 // UnarchiveTask puts the task back at the end of its lane. Its time in the
-// lane starts over, so auto-archive doesn't take it straight back.
+// lane starts over, so auto-archive doesn't take it straight back. A channel
+// brings back the threads archived with it (at the same time); a thread of
+// an archived channel stays archived until its channel is unarchived.
 func (s *Store) UnarchiveTask(ctx context.Context, id int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		var project int64
-		var archived bool
-		err := tx.QueryRowContext(ctx, `SELECT project_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
-			Scan(&project, &archived)
+		var kind string
+		var archivedAt sql.NullInt64
+		var parent sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT kind, archived_at, parent_id FROM tasks WHERE id = ?`, id).
+			Scan(&kind, &archivedAt, &parent)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
-		if err != nil || !archived {
+		if err != nil || !archivedAt.Valid {
 			return err
 		}
+		if parent.Valid {
+			var name string
+			var closed bool
+			err := tx.QueryRowContext(ctx, `SELECT title, archived_at IS NOT NULL FROM tasks WHERE id = ?`, parent.Int64).Scan(&name, &closed)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if closed {
+				return ChannelError{fmt.Sprintf("its channel #%s is archived: unarchive the channel", name)}
+			}
+		}
 		now := s.ts()
-		_, err = tx.ExecContext(ctx, `UPDATE tasks SET archived_at = NULL, position = `+nextPosition+`,
-			lane_changed_at = ?, updated_at = ? WHERE id = ?`, project, now, now, id)
-		return err
+		if err := unarchive(ctx, tx, id, now); err != nil || kind != KindChannel {
+			return err
+		}
+		threads, err := idsTx(ctx, tx, `SELECT id FROM tasks WHERE parent_id = ? AND archived_at = ? ORDER BY id`, id, archivedAt.Int64)
+		if err != nil {
+			return err
+		}
+		for _, t := range threads {
+			if err := unarchive(ctx, tx, t, now); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+}
+
+// unarchive puts the archived task id back at the end of its project's
+// backlog order.
+func unarchive(ctx context.Context, tx *sql.Tx, id, now int64) error {
+	var project int64
+	if err := tx.QueryRowContext(ctx, `SELECT project_id FROM tasks WHERE id = ?`, id).Scan(&project); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE tasks SET archived_at = NULL, position = `+nextPosition+`,
+		lane_changed_at = ?, updated_at = ? WHERE id = ?`, project, now, now, id)
+	return err
+}
+
+// ArchivedChannel is the archived channel the task is in: itself, or the
+// channel of a thread; ok false when it is in none.
+func (s *Store) ArchivedChannel(ctx context.Context, taskID int64) (name string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT c.title FROM tasks t JOIN tasks c ON c.id = CASE WHEN t.kind = 'channel' THEN t.id ELSE t.parent_id END
+		WHERE t.id = ? AND c.kind = 'channel' AND c.archived_at IS NOT NULL`, taskID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return name, err == nil, err
 }
 
 // ArchiveStale archives the tasks done at or before cutoff (their status

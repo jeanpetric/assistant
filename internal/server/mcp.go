@@ -283,6 +283,19 @@ func (s *Server) mcpTools() []mcpTool {
 			},
 		},
 		{
+			Name: "archive_channel",
+			Description: "Archive a channel, as in Slack, when its work is done: it leaves the channel list (list_channels with all: true still has it) and its threads leave the board with it. " +
+				"It keeps every message and thread, is read-only until unarchived (posting is refused) and wakes no agent; its Slack connections end.",
+			InputSchema: schema([]string{"channel_id"}, map[string]any{"channel_id": prop("integer", "The channel's task id")}),
+			call:        byID("POST", "/api/channels/%d/archive", "channel_id", false),
+		},
+		{
+			Name:        "unarchive_channel",
+			Description: "Reopen an archived channel, with the threads archived with it. Refused (409) while another open channel has its name.",
+			InputSchema: schema([]string{"channel_id"}, map[string]any{"channel_id": prop("integer", "The channel's task id")}),
+			call:        byID("POST", "/api/channels/%d/unarchive", "channel_id", false),
+		},
+		{
 			Name: "create_channel",
 			Description: "Create a channel: a task of kind channel named name (made lowercase, spaces and _ become -: \"Budget Forecast\" is budget-forecast; letters a-z, digits and dashes, at most 80), " +
 				"unique among open channels. Its project is project_id, else project 1.",

@@ -104,6 +104,9 @@ func (a *App) memberMessage(m store.TaskMessage) {
 	if _, members, err := a.Store.Membership(context.Background(), m.TaskID); err != nil || len(members) == 0 {
 		return
 	}
+	if _, archived, err := a.Store.ArchivedChannel(context.Background(), m.TaskID); err != nil || archived {
+		return // an archived channel wakes no one
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopping {

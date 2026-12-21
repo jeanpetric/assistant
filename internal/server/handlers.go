@@ -907,10 +907,15 @@ func (s *Server) archivedTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) archiveTask(w http.ResponseWriter, r *http.Request) {
-	s.setArchived(w, r, func(ctx context.Context, id int64) error {
-		s.app.StopWorkflowFor(ctx, id)
-		return s.app.Store.ArchiveTask(ctx, id)
-	})
+	s.setArchived(w, r, s.app.ArchiveTask)
+}
+
+func (s *Server) archiveChannel(w http.ResponseWriter, r *http.Request) {
+	s.setArchived(w, r, s.app.ArchiveChannel)
+}
+
+func (s *Server) unarchiveChannel(w http.ResponseWriter, r *http.Request) {
+	s.setArchived(w, r, s.app.UnarchiveChannel)
 }
 
 func (s *Server) unarchiveTask(w http.ResponseWriter, r *http.Request) {

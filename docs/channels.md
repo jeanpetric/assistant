@@ -200,6 +200,8 @@ Slack or from you, and is the connection's session. In the sidebar it carries th
   work was asked in. A thread you moved there and the app's own lines (author *Channels*) stay
   here; so do threads' sessions' own messages: `@lead` posts the outcome in Slack.
 - **Removed, archived or deleted** in Slack: the connection ends and the channel is done.
+- **Archived here** (see [Archiving a channel](#archiving-a-channel)): its connections end at
+  once; the bot stays in the Slack channel. Unarchiving doesn't reconnect it.
 - **Private channels** (made here) never post to Slack.
 
 A channel's `@lead` turns don't change the channel's status. A `@lead` runs on the computer
@@ -315,6 +317,28 @@ answers there, that is one **round** of the pair. A pair may go 3 rounds (the th
 The numbers are per agent (`max_rounds`), team (`max_rounds`) and channel or thread
 (`PUT /api/tasks/{id}/limits`, MCP `set_limits`).
 
+## Archiving a channel
+
+As in Slack: once a channel's work is done, archive it to cut the noise. *Archive* in its header
+(confirmed), MCP `archive_channel`, or `POST /api/channels/{id}/archive`; a channel is a task, so
+`archive_task` does the same.
+
+- It **leaves the sidebar** (and the board) **with its threads**: each thread not yet archived is
+  archived with it, at the same time, and their workflows here stop. *Archived channels…* at the
+  bottom of the sidebar lists them (and `⌘K` marks them *archived*); one opens as before.
+- **Nothing is lost**: messages, threads, members and sessions stay, and search finds them.
+- **Read-only**: your messages to it or to its threads, replies in thread and reactions there are
+  refused (400) until it is unarchived; the composer gives way to *Unarchive*. A session finishing
+  its turn may still post (at the top: no new threads), but **no one is woken**: no `@lead`, no
+  member attention, no thread events.
+- A thread of an archived channel can't be unarchived alone (400), nor can a task move into it.
+- Its **name is free** for a new channel; its Slack connections end (see above).
+- **Unarchive** (the bar, MCP `unarchive_channel`, `POST /api/channels/{id}/unarchive`) brings it
+  back with the threads archived with it; a thread archived on its own before stays archived.
+  It is 409 while another open channel has its name.
+
+Auto-archive of done tasks archives a done channel alone, not its threads.
+
 ## What is what
 
 - **Channel**: a task of kind `channel`. Its title is its name, its description its topic.
@@ -413,6 +437,7 @@ come by sync.
 | `GET /api/search` | `?q=<query>&limit=<n a group, 50, max 200>&sort=relevance\|recent` → `{query, messages, tasks, channels, summaries, memories}`; a hit is `{type, id, task_id, title, kind, status, archived, channel_id, channel, thread_id, author, session_id, snippet, marks, created_at}`: `channel` its channel's name or `inbox` (`channel_id` null), `thread_id` the thread it opens (null: a channel's own message), `marks` the matched parts of `snippet` as `[start, end)` in UTF-16 units; a query the syntax doesn't take is 400. MCP: `search` |
 | `GET /api/channels` | `{channels: [{id, name, topic, project_id, status, archived, notify, unread, hard, last_activity_at, slack}], inbox: {unread, hard}}`; open channels by name, `?all=1` all; `slack` links a channel connected to company Slack (on this computer), else `""` |
 | `POST /api/channels` | `{name, topic?, project_id?}` (default project 1) → the channel task, 201 |
+| `POST /api/channels/{id}/archive`, `/unarchive` | archive or unarchive the channel with its threads (see [Archiving a channel](#archiving-a-channel)) → the channel task; 400 for a task that isn't a channel, 409 unarchiving a taken name. MCP: `archive_channel`, `unarchive_channel` |
 | `GET /api/channels/{id}/messages` | `?before=<msg id>&limit=<n>` (100, max 500) → `{last_read_id, messages}`, oldest first; a root message has `thread: {task_id, title, kind, status, reply_count, last_reply_at, unread, hard}`. `{id}` = `inbox` lists #inbox's tasks as root messages (`id` 0), by last activity |
 | `GET /api/threads/{id}` | `{task: {id, title, kind, status, parent_id}, root, replies, notify, followed, last_read_id}` |
 | `GET /api/threads` | followed threads with new replies or an open question, and threads not followed (not archived) whose new replies notify, latest first: `[{task_id, title, kind, status, parent_id, channel, open_question, last_reply_at, unread, hard}]` |
