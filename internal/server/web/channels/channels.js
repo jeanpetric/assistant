@@ -333,12 +333,38 @@ function drawSidebar() {
       h('strong', {}, workspaces.length > 1 ? d.workspace : 'Channels'),
       h('a', { href: '/', target: 'assistant-board', class: 'small', title: 'The board, in its own window' }, 'Board ↗'),
       h('button', { class: 'ghost small', title: 'New channel (⌥N)', onclick: () => newChannelDialog() }, '+'),
+      themeButton(),
       h('button', { class: 'ghost small', title: 'Keyboard shortcuts (?)', onclick: shortcutsDialog }, '?')),
     h('button', { class: 'chat-jump', onclick: () => chatSwitcher() }, 'Jump to…', hint('⌘K')),
     h('a', { href: '#/agents', class: 'chat-agents-link' + (cur.view === 'agents' ? ' active' : '') }, 'Agents', hint('⌥⇧P')),
     h('nav', { class: 'chat-nav' }, entries.slice(0, 2).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.slice(2).map(item),
       h('button', { class: 'ghost small chat-archived-link', title: 'Channels archived when their work was done', onclick: () => archivedChannelsDialog() }, 'Archived channels…')),
     ...(perm ? [perm] : []));
+}
+
+// Themes: '' follows the system's light or dark, else the one chosen; kept in this browser.
+const THEMES = [['', 'System', '◐'], ['light', 'Light', '☀'], ['dark', 'Dark', '☾']];
+
+function chatTheme() {
+  const t = recall('chat.theme');
+  return THEMES.some(x => x[0] === t) ? t : '';
+}
+
+function applyTheme(t) {
+  const root = document.documentElement;
+  if (t) root.setAttribute('data-theme', t);
+  else root.removeAttribute('data-theme');
+}
+
+// The sidebar's theme button: each click takes the next theme (System → Light → Dark).
+function themeButton() {
+  const i = THEMES.findIndex(x => x[0] === chatTheme());
+  const [, name, icon] = THEMES[i], next = THEMES[(i + 1) % THEMES.length];
+  return h('button', { class: 'ghost small chat-theme', title: `Theme: ${name} (click for ${next[1]})`, onclick: () => {
+    remember('chat.theme', next[0]);
+    applyTheme(next[0]);
+    drawSidebar();
+  } }, icon);
 }
 
 // The tab's and the installed app's marks: the number that notifies, else a dot for anything new.
@@ -522,7 +548,7 @@ function routedToast(res) {
   else if (r.started) toast(`Started session #${r.session_id} for it`);
 }
 
-// Agents and teams, for @-mentions and invites: loaded once per page load.
+// Agents, teams and you (@jean), for @-mentions and invites: loaded once per page load.
 let mentionablesP = null;
 // The user, a member of every channel as a user: tagging @jean notifies him, nothing waits on him.
 const JEAN = { handle: '@jean', name: 'Jean', kind: 'user', role: 'you' };
@@ -626,7 +652,7 @@ function composer({ placeholder, send, editLast }) {
       editLast();
     }
   });
-  return { el: h('div', { class: 'chat-composer' }, mention.el, input, h('div', { class: 'muted small chat-composer-hint' }, 'Enter sends, ⇧Enter a new line, ↑ edits your last message, @ mentions an agent, /invite @agent and /kick @agent')), input, mention };
+  return { el: h('div', { class: 'chat-composer' }, mention.el, input, h('div', { class: 'muted small chat-composer-hint' }, 'Enter sends, ⇧Enter a new line, ↑ edits your last message, @ mentions an agent or you (@jean), /invite @agent and /kick @agent')), input, mention };
 }
 
 // Keeps a list scrolled to its end when it was there before a redraw.
@@ -977,7 +1003,7 @@ async function slashCommand(taskId, body) {
   return true;
 }
 
-// A channel's members, in a popover under its header: you, @lead, the agents (with their team) and a
+// A channel's members, in a popover under its header: you (@jean), @lead, the agents (with their team) and a
 // box to invite one; count is the header's button.
 function memberList(taskId) {
   const el = h('div', { class: 'chat-members hidden' });
@@ -1466,6 +1492,7 @@ async function moveToChannelDialog() {
 // ---------- boot ----------
 
 if (appName() === 'channels') (async function bootChannels() {
+  applyTheme(chatTheme());
   document.addEventListener('keydown', onShortcut);
   showHints(flag('ui.hints'));
   window.addEventListener('hashchange', chatRoute);

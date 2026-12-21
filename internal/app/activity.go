@@ -247,6 +247,9 @@ func (a *App) checkNotArchived(ctx context.Context, taskID int64) error {
 	return fmt.Errorf("%w: #%s is archived: unarchive it to post", ErrBadMessage, name)
 }
 
+// JeanHandle is the user's handle in Channels: writing it notifies him.
+const JeanHandle = store.JeanHandle
+
 func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo int64) (PostedMessage, error) {
 	if m.SessionID != nil {
 		if answerTo != 0 {
@@ -393,5 +396,5 @@ func tagJean(body string) string {
 	if store.MentionsJean(body) {
 		return body
 	}
-	return "@jean " + body
+	return JeanHandle + " " + body
 }

@@ -793,6 +793,7 @@ func (s *Server) mcpTools() []mcpTool {
 				"your session shows it needs them, and their answer arrives as your next message, so end your turn after asking. " +
 				"In channels and their threads there are no questions (except from a workflow's step or fixer): question is ignored and the message tags @jean instead (added if missing), so the user is notified but nothing waits on him. " +
 				"On a channel your message answers the user's latest message there and goes into that message's thread (made if it has none; the result's task_id is the thread), unless top_level. " +
+				"Not in Channels (a channel or its thread): there write @jean in the message instead, which notifies him; a question there is posted as such a message. " +
 				"On a task connected to Slack the message is posted there too: a Slack connection's session's to its connection (a thread's in its thread; a channel's by default in the thread of the latest Slack message you were given, " +
 				"else at the top of the channel), anyone else's only if the task has a single connection; reply_to (a Slack message's task_message id) or top_level choose otherwise. The result's slack says where it went, or its error.",
 			InputSchema: schema([]string{"task_id", "session_id", "body"}, map[string]any{

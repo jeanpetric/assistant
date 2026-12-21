@@ -75,8 +75,7 @@ var (
 	mentionJean   = regexp.MustCompile(`(?i)(^|\W)@jean\b`)
 )
 
-// MentionsJean reports whether a message names the user: @jean, which
-// pings him in Channels.
+// MentionsJean reports whether a message's body writes @jean.
 func MentionsJean(body string) bool { return mentionJean.MatchString(body) }
 
 // MaxChannelName is the longest a channel's name may be (Slack's limit).

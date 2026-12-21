@@ -37,9 +37,8 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   its `@lead` (see [The router](#the-router-lead)).
 - **Thread panel** (right): the root message and replies, the task's status and kind, *Follow*,
   *Mute*, *Move…*, *Open task ↗* and *Terminal* (its latest session's tmux). A reply goes on the
-  task's thread; with an open question (none are asked in Channels any more, see
-  [@jean](#jean-no-questions-in-channels)) it answers it, and the session that asked continues;
-  otherwise it goes to the thread's session.
+  task's thread and goes to the thread's session. Channels have no questions (see
+  [@jean](#jean-no-questions-in-channels)).
 - **#inbox:** each task in no channel, as a thread, by last activity. It has no composer;
   `⌥⇧M` on an open one moves it to a channel, a new channel, or back.
 - **All unreads:** the new messages of every channel, each with *Mark read*.
@@ -104,8 +103,9 @@ message becomes its root, *anchored*, and the reply its first message, in one tr
 is a thread like any: summary under the message, Threads, Follow, Move…, work. Messages in a
 thread and #inbox rows have no *Reply in thread* (threads don't nest).
 
-Who gets your reply: a root with an open question is answered by it (the session that asked
-continues); a thread with a session of its own gets it as any thread does; otherwise the
+Who gets your reply: the session that last named `@jean` in the thread since your previous reply
+gets it (as `The user answered your question …`), and a root a session wrote naming `@jean` gets
+every reply; else a thread with a session of its own gets it as any thread does; otherwise the
 channel's `@lead` (started if it has none) gets `[#name] Jean in thread #N (reply to task_message
 M) — task_message K: …` with the replied message, and passes it to the agent it concerns, answers
 in the thread, starts work on the thread, or, when no agent can answer, tags you there with
@@ -202,6 +202,9 @@ reaches the members and sessions as any message does.
   true}`), without *Remove*, and first in the composer's @-dropdown. It is no stored member: nothing
   wakes, pairs or limits you, and `/invite @jean` or `/kick @jean` is refused (*@jean is the user,
   not an agent*). Writing `@jean` wakes no agent.
+- **Your reply** goes where any of yours goes: in the channel to `@lead`, in a thread to its
+  session or members; but in a thread, the session that named `@jean` there since your previous
+  message gets it, and a reply thread made on a session's `@jean` message stays that session's.
 - **A session in Channels** (any session on a channel or one of its threads; see
   `App.InChannels`) that posts with `question: true` gets a plain message instead: the flag is
   dropped, and `@jean ` is put in front of the body when it doesn't name you already. Its activity

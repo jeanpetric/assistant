@@ -217,6 +217,35 @@ func (a *App) adoptSlackLead(ctx context.Context, channelID, sessionID int64) {
 // latest session; if it has none that can go on, its members take it (they
 // follow the thread), or with none a new session reporting to the
 // channel's @lead.
+// askedJean is the latest message in the thread, before the user's m and
+// after their previous one, that a session wrote naming @jean; else the
+// thread's anchored root, when a session wrote it naming @jean.
+func (a *App) askedJean(ctx context.Context, threadID int64, m store.TaskMessage, root store.TaskMessage, anchored bool) (store.TaskMessage, bool) {
+	msgs, err := a.Store.TaskMessages(ctx, threadID)
+	if err != nil {
+		return store.TaskMessage{}, false
+	}
+	if anchored {
+		msgs = append([]store.TaskMessage{root}, msgs...)
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		x := msgs[i]
+		switch {
+		case x.ID == m.ID:
+		case x.SessionID == nil && x.Author == "":
+			i = 0
+		case x.SessionID != nil && store.MentionsJean(x.Body):
+			return x, true
+		}
+	}
+	// A thread made by replying to a session's @jean message stays that
+	// session's conversation with the user.
+	if anchored && root.SessionID != nil && store.MentionsJean(root.Body) {
+		return root, true
+	}
+	return store.TaskMessage{}, false
+}
+
 func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage) *Routed {
 	channel := "channel"
 	if ch, err := a.Store.Task(ctx, *task.ParentID); err == nil {
@@ -235,6 +264,17 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 			return &Routed{SessionID: *root.SessionID, Error: err.Error()}
 		}
 		return &Routed{SessionID: *root.SessionID, Queued: queued, answered: root.ID}
+	}
+	// A reply to a session that asked Jean by name (in Channels they ask so,
+	// task #566) goes to that session.
+	if asked, ok := a.askedJean(ctx, task.ID, m, root, anchored); ok {
+		queued, err := a.SendMessage(ctx, *asked.SessionID, fmt.Sprintf(AnswerPrompt, asked.Body, m.Body))
+		if err == nil {
+			return &Routed{SessionID: *asked.SessionID, Queued: queued}
+		}
+		if !errors.Is(err, ErrNoResume) {
+			return &Routed{SessionID: *asked.SessionID, Error: err.Error()}
+		}
 	}
 	target, err := a.threadSession(ctx, task)
 	if err != nil {

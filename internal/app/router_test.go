@@ -105,27 +105,20 @@ func TestRouteOnlyUsersMessages(t *testing.T) {
 	if x := say(t, a, other.ID, "note to self"); x.Routed != nil {
 		t.Fatalf("routed = %+v", x.Routed)
 	}
-	if x := say(t, a, ch.ID, "hi"); x.Routed == nil {
-		t.Fatal("the user's message went to no @lead")
-	}
-	asker, err := a.StartSession(ctx, StartOpts{TaskID: ch.ID, Prompt: "work"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Wait()
+	x := say(t, a, ch.ID, "hi")
+	lead := x.Routed.SessionID
 	n := len(r.requests())
-	if y, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "On it."}, PostOpts{TopLevel: true}); err != nil || y.Routed != nil {
-		t.Fatalf("routed = %+v, %v", y, err)
-	}
-	// A question asked before Channels asked by @jean.
-	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Which team first?", Question: true}); err != nil {
-		t.Fatal(err)
+	// A channel has no questions: @lead's asks @jean, and the reply goes to
+	// @lead as any message of the channel (task #566).
+	if y, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "Which team first?", Question: true}, PostOpts{TopLevel: true}); err != nil || y.Routed != nil || y.Question {
+		t.Fatalf("question = %+v, %v", y, err)
 	}
 	ans := say(t, a, ch.ID, "sales")
-	if ans.Routed != nil || ans.AnsweredID == nil {
+	if ans.Routed == nil || ans.Routed.SessionID != lead || ans.AnsweredID != nil {
 		t.Fatalf("answer = %+v", ans)
 	}
-	if reqs := r.requests(); len(reqs) != n+1 || !strings.HasPrefix(reqs[n].Prompt, "The user answered your question") {
+	a.Wait()
+	if reqs := r.requests(); len(reqs) != n+1 || !strings.Contains(reqs[n].Prompt, "sales") {
 		t.Fatalf("requests = %+v", reqs[n:])
 	}
 	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, Author: "Ana", Body: "from Slack"}); err != nil {

@@ -15,8 +15,9 @@
   --radius: 8px;
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+/* Dark: the system's, unless the page chose light (data-theme, set by Channels); or chosen. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #14161a;
     --surface: #1c1f24;
     --surface-2: #252930;
@@ -26,8 +27,22 @@
     --accent: #6d93ff;
     --user-bg: #22304f;
     --shadow: 0 1px 3px rgba(0, 0, 0, .4);
+    color-scheme: dark;
   }
 }
+:root[data-theme="dark"] {
+  --bg: #14161a;
+  --surface: #1c1f24;
+  --surface-2: #252930;
+  --border: #2f343c;
+  --text: #e4e7ec;
+  --muted: #8e96a3;
+  --accent: #6d93ff;
+  --user-bg: #22304f;
+  --shadow: 0 1px 3px rgba(0, 0, 0, .4);
+  color-scheme: dark;
+}
+:root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 body {
   margin: 0;

@@ -1132,9 +1132,20 @@ UPDATE task_messages SET answered_at = created_at
 ALTER TABLE projects ADD COLUMN workspace TEXT NOT NULL DEFAULT 'Work';
 UPDATE projects SET workspace = 'Private' WHERE name IN ('Private', 'Fina');
 `,
-	// No questions in channels and their threads: the user is tagged
-	// (@jean) and nothing waits on him (tasks #582, #586). Questions open
-	// there are closed and their sessions' waits cleared. The messages stay.
+	// Channels have no questions (task #566): an agent there writes @jean.
+	// The open questions of channels and their threads are closed and their
+	// sessions stop waiting on them; the messages stay.
+	`
+UPDATE sessions SET needs_input = '' WHERE needs_input = 'asked a question on the task' AND id IN (
+	SELECT m.session_id FROM task_messages m JOIN tasks t ON t.id = m.task_id LEFT JOIN tasks p ON p.id = t.parent_id
+	WHERE m.question AND m.answered_at IS NULL AND m.session_id IS NOT NULL AND (t.kind = 'channel' OR p.kind = 'channel'));
+UPDATE task_messages SET answered_at = created_at WHERE question AND answered_at IS NULL AND task_id IN (
+	SELECT t.id FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id WHERE t.kind = 'channel' OR p.kind = 'channel');
+`,
+	// After #566's: no question waits on the user in Channels (tasks #582,
+	// #586), nor a turn that ended asking. Questions still open there are
+	// closed and the sessions' "asked a question" waits cleared, the turn
+	// ends' too. The messages stay.
 	`
 UPDATE task_messages SET answered_at = created_at
 	WHERE question AND answered_at IS NULL
