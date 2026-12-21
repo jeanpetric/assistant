@@ -231,6 +231,15 @@ func (s *Store) NotifySession(ctx context.Context, taskID, sessionID *int64, msg
 	return err
 }
 
+// NotifyMention notifies of a message that names the user (@jean in
+// Channels): unlike NotifySession it stays on the panel even when the task is
+// done, as a mention in Slack does.
+func (s *Store) NotifyMention(ctx context.Context, taskID, sessionID *int64, msg string) error {
+	_, err := s.insert(ctx, "notifications", `INSERT INTO notifications (id, task_id, session_id, message, created_at) VALUES (?, ?, ?, ?, ?)`,
+		taskID, sessionID, msg, s.ts())
+	return err
+}
+
 func (s *Store) Notifications(ctx context.Context, unreadOnly bool) ([]Notification, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT n.id, n.task_id, COALESCE(t.title, ''), n.session_id, n.message, n.created_at, n.read_at
 		FROM notifications n LEFT JOIN tasks t ON t.id = n.task_id
