@@ -108,8 +108,12 @@ func TestRouteOnlyUsersMessages(t *testing.T) {
 	x := say(t, a, ch.ID, "hi")
 	lead := x.Routed.SessionID
 	n := len(r.requests())
-	if y, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "Which team first?", Question: true}, PostOpts{TopLevel: true}); err != nil || y.Routed != nil {
+	if y, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "On it."}, PostOpts{TopLevel: true}); err != nil || y.Routed != nil {
 		t.Fatalf("routed = %+v, %v", y.Routed, err)
+	}
+	// A question asked before Channels asked by @jean.
+	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "Which team first?", Question: true}); err != nil {
+		t.Fatal(err)
 	}
 	ans := say(t, a, ch.ID, "sales")
 	if ans.Routed != nil || ans.AnsweredID == nil {

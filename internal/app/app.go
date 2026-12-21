@@ -1199,7 +1199,8 @@ func RenderSessionPrompt(tmpl string, d SessionPromptData) (string, error) {
 }
 
 // sessionPrompt is the session prompts for sess's project, rendered afresh each
-// turn so it follows renames, then for a session on a task the ActivityNote,
+// turn so it follows renames, then for a session on a task the ActivityNote
+// (ChannelsActivityNote in Channels),
 // and for a Slack connection's session its note (see slackNote).
 // A session without a project gets the first one, where tasks go when no
 // project is named.
@@ -1208,12 +1209,15 @@ func (a *App) sessionPrompt(ctx context.Context, sess store.Session) (string, er
 	if sess.TaskID == 0 {
 		return prompt, err
 	}
-	prompt = strings.TrimSpace(prompt + "\n\n" + fmt.Sprintf(ActivityNote, sess.TaskID, sess.ID))
+	task, taskErr := a.Store.Task(ctx, sess.TaskID)
+	activity := ActivityNote
+	if taskErr == nil && a.inChannels(ctx, task) {
+		activity = ChannelsActivityNote
+	}
+	prompt = strings.TrimSpace(prompt + "\n\n" + fmt.Sprintf(activity, sess.TaskID, sess.ID))
 	note, noteErr := a.slackNote(ctx, sess)
-	if note == "" && noteErr == nil {
-		if task, err := a.Store.Task(ctx, sess.TaskID); err == nil {
-			note = a.routerNote(ctx, sess, task)
-		}
+	if note == "" && noteErr == nil && taskErr == nil {
+		note = a.routerNote(ctx, sess, task)
 	}
 	if note != "" {
 		prompt += "\n\n" + note

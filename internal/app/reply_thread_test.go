@@ -61,7 +61,7 @@ func TestReplyThreadGoesToLead(t *testing.T) {
 	if got := lastPrompt(t, r, a, lead); got != want {
 		t.Fatalf("lead got %q, want %q", got, want)
 	}
-	for _, s := range []string{"post_task_message with task_id", "send_message", "start_workflow", "question: true"} {
+	for _, s := range []string{"post_task_message with task_id", "send_message", "start_workflow", "@jean"} {
 		if !strings.Contains(want, s) {
 			t.Fatalf("ReplyMessage lacks %q", s)
 		}
@@ -118,8 +118,8 @@ func TestReplyThreadStartsLead(t *testing.T) {
 	}
 }
 
-// A reply to a message asking the user something answers it: the session
-// that asked continues with the answer; @lead hears nothing.
+// A reply to a question asked before Channels asked by @jean answers it:
+// the session that asked continues with the answer; @lead hears nothing.
 func TestReplyThreadAnswersRootQuestion(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
@@ -130,7 +130,7 @@ func TestReplyThreadAnswersRootQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Wait()
-	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Roll back or fix forward?", Question: true}, PostOpts{TopLevel: true})
+	q, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Roll back or fix forward?", Question: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestReplyThreadNotToSlack(t *testing.T) {
 
 // A session's message on a channel answers the user's latest message there:
 // it goes into that message's thread (made by the first answer, used by the
-// next ones, a question included), so the channel keeps one message per
+// next ones, a question to @jean included), so the channel keeps one message per
 // idea. top_level keeps it at the top; a channel the user never wrote in
 // gets it at the top too.
 func TestSessionAnswersInThread(t *testing.T) {
@@ -306,14 +306,15 @@ func TestSessionAnswersInThread(t *testing.T) {
 		t.Fatalf("answer = %+v, root %+v", x, root)
 	}
 	th := *root.ThreadTaskID
+	// In Channels a question asks Jean by name: a plain message with @jean.
 	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &coder.ID, Body: "Which channel first?", Question: true}, PostOpts{})
-	if err != nil || q.TaskID != th || !q.Question {
+	if err != nil || q.TaskID != th || q.Question || q.Body != "@jean Which channel first?" {
 		t.Fatalf("question = %+v, %v", q, err)
 	}
-	if s, _ := a.Store.Session(ctx, coder.ID); s.NeedsInput == "" {
-		t.Fatal("the asker doesn't wait for the answer")
+	if s, _ := a.Store.Session(ctx, coder.ID); s.NeedsInput != "" {
+		t.Fatalf("the asker waits as on the board: %q", s.NeedsInput)
 	}
-	if ans := say(t, a, th, "this one"); ans.AnsweredID == nil || *ans.AnsweredID != q.ID {
+	if ans := say(t, a, th, "this one"); ans.AnsweredID != nil {
 		t.Fatalf("answer in thread = %+v", ans)
 	}
 	if top, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "News for all."}, PostOpts{TopLevel: true}); err != nil || top.TaskID != ch.ID {

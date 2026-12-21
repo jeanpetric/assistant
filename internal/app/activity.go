@@ -14,11 +14,22 @@ import (
 var ErrBadMessage = errors.New("bad task message")
 
 // ActivityNote follows the session prompt on every turn of a session on a
-// task: how its agent keeps the task's activity thread.
-const ActivityNote = `This task has an activity thread: a short chat between its agent sessions and the user, which get_task returns as activity; read it before you start. ` +
-	`At the end of every turn, and whenever you hand work over to another session, post one short message on it with post_task_message (task_id %d, session_id %d): ` +
-	`what you did or passed on, in 1-3 sentences like on Slack; the details stay in this session. ` +
-	`When you need the user's decision, post it as a question (question: true) and end your turn instead of guessing: their answer comes as your next message.`
+// task: how its agent keeps the task's activity thread. A task in Channels
+// gets ChannelsActivityNote instead.
+const ActivityNote = activityThread + askQuestion
+
+// ChannelsActivityNote is the ActivityNote of a channel or one of its
+// threads: there the user is asked by name (@jean), as in Slack, not with
+// a question.
+const ChannelsActivityNote = activityThread + askJean
+
+const (
+	activityThread = `This task has an activity thread: a short chat between its agent sessions and the user, which get_task returns as activity; read it before you start. ` +
+		`At the end of every turn, and whenever you hand work over to another session, post one short message on it with post_task_message (task_id %d, session_id %d): ` +
+		`what you did or passed on, in 1-3 sentences like on Slack; the details stay in this session. `
+	askQuestion = `When you need the user's decision, post it as a question (question: true) and end your turn instead of guessing: their answer comes as your next message.`
+	askJean     = `When you need the user's decision, ask him by name in a normal message: write @jean in it (post_task_message without question), which pings him, and end your turn instead of guessing: his reply in the thread comes as your next message.`
+)
 
 // AnswerPrompt continues the session that asked a question on the thread
 // with the user's answer.
@@ -51,7 +62,10 @@ type PostOpts struct {
 
 // PostTaskMessage adds a message to the task's activity thread.
 //
-// From a session (SessionID set), a question flags the session as waiting
+// In Channels (a channel or one of its threads) a session asks the user by
+// name, as in Slack: its question is a plain message that names him (@jean
+// is added if it doesn't), and any of its messages that names him pings him
+// with a notification. Elsewhere, from a session (SessionID set), a question flags the session as waiting
 // for the user and notifies them. From the user, the message answers the
 // question o.AnswerTo (0: the task's latest open one, if any): it goes to
 // the session that asked as its next message, queued while it works, and
@@ -70,6 +84,55 @@ type PostOpts struct {
 // from Slack (Author set); see PostOpts for where. Failing to post it leaves
 // it on the thread and shows in the connection's Slack status.
 func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOpts) (PostedMessage, error) {
+	ping := false
+	if m.SessionID != nil {
+		if task, err := a.Store.Task(ctx, m.TaskID); err == nil && a.inChannels(ctx, task) {
+			m.Question, m.Body = false, askedByName(m.Body, m.Question)
+			ping = store.MentionsJean(m.Body)
+		}
+	}
+	x, err := a.post(ctx, m, o)
+	if err == nil && ping {
+		a.pingJean(ctx, *m.SessionID, m.Body)
+	}
+	return x, err
+}
+
+// inChannels reports whether the task is a channel or one of its threads,
+// where the user is asked with @jean rather than with a question.
+func (a *App) inChannels(ctx context.Context, task store.Task) bool {
+	if task.Kind == store.KindChannel {
+		return true
+	}
+	if task.ParentID == nil {
+		return false
+	}
+	parent, err := a.Store.Task(ctx, *task.ParentID)
+	return err == nil && parent.Kind == store.KindChannel
+}
+
+// askedByName turns a session's question in Channels into a plain message
+// that names the user, so it pings him as a mention does.
+func askedByName(body string, question bool) string {
+	body = strings.TrimSpace(body)
+	if !question || body == "" || store.MentionsJean(body) {
+		return body
+	}
+	return "@jean " + body
+}
+
+// pingJean notifies the user of a session's message in Channels that names
+// him (@jean), as Slack does a mention.
+func (a *App) pingJean(ctx context.Context, sessionID int64, body string) {
+	sess, err := a.Store.Session(ctx, sessionID)
+	if err != nil {
+		return
+	}
+	a.notifySession(ctx, sess, fmt.Sprintf("%s mentioned you: %s", sess.Title, body))
+}
+
+// post is PostTaskMessage after a message in Channels was settled.
+func (a *App) post(ctx context.Context, m store.TaskMessage, o PostOpts) (PostedMessage, error) {
 	m.Body = strings.TrimSpace(m.Body)
 	if m.Body == "" {
 		return PostedMessage{}, fmt.Errorf("%w: body is required", ErrBadMessage)
@@ -121,7 +184,7 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 func (a *App) answerInThread(ctx context.Context, root store.TaskMessage, m store.TaskMessage) (PostedMessage, error) {
 	if root.ThreadTaskID != nil {
 		m.TaskID = *root.ThreadTaskID
-		return a.PostTaskMessage(ctx, m, PostOpts{})
+		return a.post(ctx, m, PostOpts{})
 	}
 	sess, err := a.Store.Session(ctx, *m.SessionID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -135,7 +198,7 @@ func (a *App) answerInThread(ctx context.Context, root store.TaskMessage, m stor
 	}
 	if r.Reply == nil {
 		m.TaskID = r.TaskID
-		return a.PostTaskMessage(ctx, m, PostOpts{})
+		return a.post(ctx, m, PostOpts{})
 	}
 	out := PostedMessage{TaskMessage: *r.Reply}
 	if m.Question {
@@ -195,6 +258,11 @@ func (a *App) ReplyInThread(ctx context.Context, msgID int64, m store.TaskMessag
 		return out, err
 	}
 	out.Message.TaskMessage = *r.Reply
+	if m.SessionID != nil && store.MentionsJean(m.Body) {
+		if task, err := a.Store.Task(ctx, r.TaskID); err == nil && a.inChannels(ctx, task) {
+			a.pingJean(ctx, *m.SessionID, m.Body)
+		}
+	}
 	if m.SessionID == nil {
 		out.Message.routed(a.route(ctx, *r.Reply))
 		a.lookedAt(ctx, &out.Message)

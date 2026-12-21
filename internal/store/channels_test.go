@@ -481,7 +481,7 @@ func TestUnreadLevels(t *testing.T) {
 		{NotifyMentions, NotifyDefault, false, Counts{Unread: 2, Hard: 2}},
 		{NotifyMentions, NotifyDefault, true, Counts{Unread: 4, Hard: 4}},
 		{NotifyMentions, NotifyMuted, true, Counts{Unread: 2, Hard: 2}},
-		{NotifyMuted, NotifyDefault, true, Counts{Unread: 1, Hard: 1}},
+		{NotifyMuted, NotifyDefault, true, Counts{Unread: 2, Hard: 2}}, // the question and @jean
 	} {
 		s.SetNotify(ctx, th.ID, tc.notify)
 		s.SetNotify(ctx, c.ID, tc.channel)
