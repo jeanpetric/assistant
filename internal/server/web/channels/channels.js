@@ -481,11 +481,13 @@ function chatMessageEl(m, { first, onThread, onReply, isNew }) {
   const open = m.question && !m.answered_at;
   const el = h('div', { class: 'chat-msg' + (first ? ' first' : '') + (open ? ' open' : '') + (isNew ? ' new' : ''), 'data-id': m.id || null },
     first ? avatarEl(m) : null,
-    first ? h('div', { class: 'chat-msg-head' }, h('strong', {}, m.session_id ? nameLink(authorName(m), { title: 'Open on Agents' }) : authorName(m)), h('span', { class: 'muted small', title: fmtTime(m.created_at) }, clock(m.created_at)))
+    // The header: name, the thread's status, the time.
+    first ? h('div', { class: 'chat-msg-head' }, h('strong', {}, m.session_id ? nameLink(authorName(m), { title: 'Open on Agents' }) : authorName(m)),
+      m.thread ? statusBadge(m.thread.status) : null, h('span', { class: 'muted small', title: fmtTime(m.created_at) }, clock(m.created_at)))
       : h('span', { class: 'chat-msg-time muted small', title: fmtTime(m.created_at) }, clock(m.created_at)),
     body,
     m.question ? h('span', { class: 'badge' + (open ? ' needs-input' : '') }, open ? '✋ question' : 'answered') : null,
-    m.thread ? threadSummaryEl(m.thread, onThread) : null,
+    m.thread ? threadSummaryEl(m.thread, onThread, !first) : null,
     m.proposal ? proposalCard(m.proposal) : null);
   el.msgId = m.id;
   el.startEdit = () => startEdit(m, el, body);
@@ -561,12 +563,13 @@ async function toggleReaction(m, emoji, row) {
   if (res.retired || res.restored) refreshChat();
 }
 
-// A message starting a thread shows it: replies, the last one's time and its task's status.
-function threadSummaryEl(t, onThread) {
+// A message starting a thread shows it: replies, the last one's time and, unless the message's
+// header shows it (withStatus false), its task's status.
+function threadSummaryEl(t, onThread, withStatus = true) {
   return h('button', { class: 'chat-thread-sum' + (t.unread ? ' unread' : ''), onclick: () => onThread(t.task_id) },
     h('span', { class: 'chat-thread-replies' }, t.reply_count ? `${t.reply_count} ${t.reply_count === 1 ? 'reply' : 'replies'}` : 'No replies yet'),
     t.last_reply_at ? h('span', { class: 'muted small' }, 'last ' + ago(t.last_reply_at)) : null,
-    statusBadge(t.status), countBadge(t.hard));
+    withStatus ? statusBadge(t.status) : null, countBadge(t.hard));
 }
 
 // Turns a message of the user's into a box: Enter saves, Esc leaves it as it was.

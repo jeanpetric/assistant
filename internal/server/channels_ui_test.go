@@ -233,7 +233,11 @@ eq(listed.filter(e => e.classList?.contains('first')).map(e => e.attrs['data-id'
 eq(listed.filter(e => e.querySelector?.('.chat-avatar')).map(e => e.attrs['data-id']), [1, 2, 3, 4, 5, 6], 'an avatar starts each run');
 const root = listed.at(-1);
 const sum = root.querySelector('.chat-thread-sum');
-eq([sum.text.includes('3 replies'), sum.text.includes('Needs you'), sum.classList.contains('unread')], [true, true, true], 'thread summary');
+eq([sum.text.includes('3 replies'), sum.text.includes('Needs you'), sum.classList.contains('unread')], [true, false, true], 'thread summary: the status is in the header');
+eq(root.querySelector('.chat-msg-head').children.map(c => c.classList.contains('chat-status') ? 'status' : c.tag), ['strong', 'status', 'span'], 'header: name, status, time');
+eq(root.querySelector('.chat-msg-head').querySelector('.chat-status')?.text, 'Needs you', 'header status');
+const cont = chatMessageEl({ id: 70, body: 'x', created_at: '2026-12-21T10:04:00', thread: { task_id: 7, reply_count: 1, status: 'running' } }, { onThread: () => {} });
+eq(cont.querySelector('.chat-thread-sum').querySelector('.chat-status')?.text, 'Running', 'no header: the status stays in the summary');
 eq(listed.map(e => !!e.querySelector?.('.chat-edit')), [false, true, false, false, false, false, false, false, false], 'only own plain messages are editable');
 
 // Opening a channel draws it and marks it read while the window has the focus; not without it.
