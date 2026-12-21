@@ -349,18 +349,27 @@ function chatMessageEl(m, { first, onThread, onReply, isNew }) {
   el.startEdit = () => startEdit(m, el, body);
   const reactions = m.id ? reactionsEl(m) : null;
   if (reactions) el.append(reactions);
-  const reply = onReply && m.id ? h('button', { class: 'ghost small chat-reply', title: 'Reply in thread',
-    onclick: () => m.thread_task_id ? onThread(m.thread_task_id) : onReply(m) }, 'Reply in thread') : null;
-  const edit = isMine(m) && m.id && !m.thread_task_id
-    ? h('button', { class: 'ghost small chat-edit', title: 'Edit (↑ in an empty message box)', onclick: () => el.startEdit() }, 'Edit') : null;
-  const react = m.id ? h('button', { class: 'ghost small chat-react', title: 'React (✅ marks the task done and retires it)',
+  // On hover, Slack's toolbar of icons: quick reactions, the rest of them, reply in thread, edit.
+  const quick = m.id ? QUICK_REACTIONS.map(e => h('button', { class: 'chat-tool chat-quick', title: reactionTitle(e),
+    onclick: ev => { ev.stopPropagation(); toggleReaction(m, e, reactions); } }, e)) : [];
+  const react = m.id ? h('button', { class: 'chat-tool chat-react', title: 'More reactions',
     onclick: e => { e.stopPropagation(); reactionPicker(el, m, reactions); } }, '☺') : null;
-  if (reply || edit || react) el.append(h('div', { class: 'chat-actions' }, react, reply, edit));
+  const reply = onReply && m.id ? h('button', { class: 'chat-tool chat-reply', title: m.thread_task_id ? 'Open the thread' : 'Reply in thread',
+    onclick: () => m.thread_task_id ? onThread(m.thread_task_id) : onReply(m) }, '💬') : null;
+  const edit = isMine(m) && m.id && !m.thread_task_id
+    ? h('button', { class: 'chat-tool chat-edit', title: 'Edit (↑ in an empty message box)', onclick: () => el.startEdit() }, '✎') : null;
+  if (react || reply || edit) el.append(h('div', { class: 'chat-actions' }, ...quick, react, reply, edit));
   return el;
 }
 
 // The emoji offered to react with; ✅ marks the message's task done and retires it (archives it).
 const REACTIONS = ['✅', '👍', '👀', '❤️', '🎉', '🙏'];
+// The ones the hover toolbar offers at once.
+const QUICK_REACTIONS = ['✅', '👀', '👍'];
+
+function reactionTitle(e) {
+  return e === '✅' ? 'Done: marks the task done and retires it' : 'React ' + e;
+}
 
 // Who put a reaction on, for its tooltip: "You" for the user, else the agent's name.
 function reactorNames(by) {
@@ -392,7 +401,7 @@ function reactionsEl(m) {
 function reactionPicker(msgEl, m, row) {
   document.querySelector('.chat-react-menu')?.remove();
   const menu = h('div', { class: 'chat-react-menu' }, ...REACTIONS.map(e => h('button', {
-    class: 'ghost', title: e === '✅' ? 'Done: marks the task done and retires it' : '',
+    class: 'ghost', title: reactionTitle(e),
     onclick: ev => { ev.stopPropagation(); menu.remove(); toggleReaction(m, e, row); },
   }, e)));
   msgEl.append(menu);

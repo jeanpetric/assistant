@@ -643,19 +643,22 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-msg.open { background: rgba(201, 138, 18, .08); }
 .chat-msg-head { display: flex; align-items: baseline; gap: 8px; }
 .chat-msg-head strong { font-size: 15px; }
-.chat-msg-time { position: absolute; right: 16px; top: 4px; visibility: hidden; }
+.chat-msg-time { position: absolute; left: 8px; width: 46px; text-align: right; top: 4px; font-size: 11px; visibility: hidden; }
 .chat-msg:hover .chat-msg-time { visibility: visible; }
 .chat-msg .chat-text { margin-top: 1px; }
 .chat-msg .chat-text > :first-child { margin-top: 0; }
 .chat-msg .chat-text > :last-child { margin-bottom: 0; }
-.chat-actions { position: absolute; right: 12px; bottom: 2px; display: flex; gap: 4px; visibility: hidden; }
+.chat-actions { position: absolute; right: 16px; top: -14px; z-index: 4; display: flex; gap: 1px; padding: 2px; visibility: hidden;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
 .chat-msg:hover .chat-actions { visibility: visible; }
+.chat-tool { background: transparent; border: 0; border-radius: 5px; padding: 3px 6px; font-size: 15px; line-height: 20px; cursor: pointer; color: var(--muted); }
+.chat-tool:hover { background: var(--surface-2); color: var(--text); }
 .chat-edit-box { width: 100%; }
 .chat-reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .chat-reaction { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0 8px; font-size: 13px; line-height: 20px; }
 .chat-reaction.mine { border-color: var(--accent); }
 .chat-reaction-n { margin-left: 4px; color: var(--muted); font-size: 12px; }
-.chat-react-menu { position: absolute; right: 0; bottom: 26px; display: flex; gap: 2px; padding: 3px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; z-index: 5; }
+.chat-react-menu { position: absolute; right: 16px; top: 18px; display: flex; gap: 2px; padding: 3px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; z-index: 5; }
 .chat-react-menu button { padding: 2px 5px; font-size: 16px; }
 .chat-msg.chat-inbox-row { padding-left: 16px; min-height: 0; }
 .chat-inbox-row.unread .chat-msg-head a { font-weight: 700; }
