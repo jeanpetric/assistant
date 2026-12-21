@@ -52,6 +52,7 @@ function el(tag, attrs) {
     },
     replaceChildren(...k) { if (k.some(c => c == null || Array.isArray(c))) fail('replaceChildren with ' + k); this.children = k; },
     append(...k) { this.children.push(...k); },
+    setAttribute(k, v) { this.attrs[k] = String(v); }, removeAttribute(k) { delete this.attrs[k]; },
     replaceWith() {}, focus() { doc.activeElement = e; }, blur() {}, scrollIntoView() {},
     addEventListener(ev, fn) { on[ev] = fn; },
     fire(ev, x) { return on[ev] && on[ev]({ preventDefault() {}, stopPropagation() {}, ...x }); },
@@ -77,7 +78,7 @@ function h(tag, attrs, ...children) {
 const dialog = el('dialog');
 dialog.showModal = () => {}; dialog.close = () => {};
 const ids = { 'chat-sidebar': el('aside'), 'chat-main': el('main'), 'chat-thread': el('section', { class: 'chat-thread hidden' }), dialog, favicon: el('link') };
-const doc = { activeElement: null, getElementById: id => ids[id] || null, hasFocus: () => focused };
+const doc = { documentElement: el('html'), activeElement: null, getElementById: id => ids[id] || null, hasFocus: () => focused };
 let focused = true;
 global.document = doc;
 global.location = { hash: '', replace(h) { this.hash = h; } };
@@ -94,7 +95,7 @@ const toast = m => toasts.push(m), ago = () => '1m ago', fmtTime = () => '', tru
 const hint = k => h('span', { class: 'kbd-hint' }, k), kindBadge = k => k && k !== 'task' ? h('span', {}, k) : null;
 const statusText = { needs_you: 'Needs you', review: 'For review', running: 'Running', backlog: 'Backlog', done: 'Done' };
 const select = (options, value, attrs) => { const e = h('select', attrs, options.map(([v, l]) => h('option', { value: v }, l))); e.value = String(value); return e; };
-const recall = () => null, remember = () => {}, flag = () => false, showHints = () => {}, onShortcut = () => {}, shortcutsDialog = () => {};
+const stored = {}, recall = k => stored[k] ?? null, remember = (k, v) => { if (k === 'chat.theme') stored[k] = v; }, flag = () => false, showHints = () => {}, onShortcut = () => {}, shortcutsDialog = () => {};
 const appName = () => 'board'; // keeps channels.js from booting
 const submitOnCmdEnter = () => {}, cancelButton = () => h('button', {}, 'Cancel'), openTerminal = () => {}, taskSearch = () => ({ el: h('div'), input: el('input') });
 let picker = null;
@@ -611,5 +612,18 @@ await archivedChannelsDialog();
 eq(picker.items.map(c => c.name), ['alpha'], 'archived channels');
 picker.onPick(picker.items[0]);
 eq(location.hash, '#/c/10', 'opens an archived channel');
+// Theme: follows the system until chosen; the sidebar's button goes System → Light → Dark → System,
+// kept in the browser and set on the page's root.
+const themeBtn = () => find(ids['chat-sidebar'], x => x.classList.contains('chat-theme'));
+drawSidebar();
+eq([themeBtn().text, themeBtn().attrs.title, doc.documentElement.attrs['data-theme']], ['◐', 'Theme: System (click for Light)', undefined], 'theme follows the system');
+await themeBtn().fire('click');
+eq([themeBtn().text, stored['chat.theme'], doc.documentElement.attrs['data-theme']], ['☀', 'light', 'light'], 'light');
+await themeBtn().fire('click');
+eq([themeBtn().text, stored['chat.theme'], doc.documentElement.attrs['data-theme']], ['☾', 'dark', 'dark'], 'dark');
+await themeBtn().fire('click');
+eq([themeBtn().text, stored['chat.theme'], 'data-theme' in doc.documentElement.attrs], ['◐', '', false], 'back to the system');
+stored['chat.theme'] = 'bogus';
+eq(chatTheme(), '', 'an unknown theme is the system');
 })().catch(e => fail(e.stack));
 `

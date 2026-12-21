@@ -333,12 +333,38 @@ function drawSidebar() {
       h('strong', {}, workspaces.length > 1 ? d.workspace : 'Channels'),
       h('a', { href: '/', target: 'assistant-board', class: 'small', title: 'The board, in its own window' }, 'Board ↗'),
       h('button', { class: 'ghost small', title: 'New channel (⌥N)', onclick: () => newChannelDialog() }, '+'),
+      themeButton(),
       h('button', { class: 'ghost small', title: 'Keyboard shortcuts (?)', onclick: shortcutsDialog }, '?')),
     h('button', { class: 'chat-jump', onclick: () => chatSwitcher() }, 'Jump to…', hint('⌘K')),
     h('a', { href: '#/agents', class: 'chat-agents-link' + (cur.view === 'agents' ? ' active' : '') }, 'Agents', hint('⌥⇧P')),
     h('nav', { class: 'chat-nav' }, entries.slice(0, 2).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.slice(2).map(item),
       h('button', { class: 'ghost small chat-archived-link', title: 'Channels archived when their work was done', onclick: () => archivedChannelsDialog() }, 'Archived channels…')),
     ...(perm ? [perm] : []));
+}
+
+// Themes: '' follows the system's light or dark, else the one chosen; kept in this browser.
+const THEMES = [['', 'System', '◐'], ['light', 'Light', '☀'], ['dark', 'Dark', '☾']];
+
+function chatTheme() {
+  const t = recall('chat.theme');
+  return THEMES.some(x => x[0] === t) ? t : '';
+}
+
+function applyTheme(t) {
+  const root = document.documentElement;
+  if (t) root.setAttribute('data-theme', t);
+  else root.removeAttribute('data-theme');
+}
+
+// The sidebar's theme button: each click takes the next theme (System → Light → Dark).
+function themeButton() {
+  const i = THEMES.findIndex(x => x[0] === chatTheme());
+  const [, name, icon] = THEMES[i], next = THEMES[(i + 1) % THEMES.length];
+  return h('button', { class: 'ghost small chat-theme', title: `Theme: ${name} (click for ${next[1]})`, onclick: () => {
+    remember('chat.theme', next[0]);
+    applyTheme(next[0]);
+    drawSidebar();
+  } }, icon);
 }
 
 // The tab's and the installed app's marks: the number that notifies, else a dot for anything new.
@@ -1462,6 +1488,7 @@ async function moveToChannelDialog() {
 // ---------- boot ----------
 
 if (appName() === 'channels') (async function bootChannels() {
+  applyTheme(chatTheme());
   document.addEventListener('keydown', onShortcut);
   showHints(flag('ui.hints'));
   window.addEventListener('hashchange', chatRoute);
