@@ -133,7 +133,12 @@ func (a *App) leadSession(ctx context.Context, channelID int64) (store.Session, 
 // toLead gives the channel's @lead the user's message, starting a @lead if
 // the channel has none (or its last one can't go on).
 func (a *App) toLead(ctx context.Context, channel store.Task, m store.TaskMessage) *Routed {
-	text := fmt.Sprintf(LeadMessage, channel.Title, m.ID, m.Body)
+	return a.leadText(ctx, channel, fmt.Sprintf(LeadMessage, channel.Title, m.ID, m.Body))
+}
+
+// leadText gives the channel's @lead a message, starting a @lead if the
+// channel has none (or its last one can't go on).
+func (a *App) leadText(ctx context.Context, channel store.Task, text string) *Routed {
 	lead, err := a.leadSession(ctx, channel.ID)
 	if err == nil {
 		queued, err := a.SendMessage(ctx, lead.ID, text)

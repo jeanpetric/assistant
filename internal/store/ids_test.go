@@ -218,6 +218,7 @@ func TestIDTablesCoverIntegerKeys(t *testing.T) {
 	local := map[string]bool{"settings": true, "sync_node": true, "sync_state": true, "sync_outbox": true, "local_settings": true,
 		"slack_connections": true, // this computer's
 		"channel_reads":     true, // keyed by its task
+		"task_limits":       true, // keyed by its task
 		// The search index's shadow tables, numbered by FTS5.
 		"search_index_data": true, "search_index_content": true, "search_index_docsize": true}
 	for _, name := range tables {

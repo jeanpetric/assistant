@@ -1,8 +1,8 @@
 # Plan: channels — a Slack-like front door for the assistant
 
 Status: phase 1 (model and API, task #556), phase 2 (the Channels app, task #557), phase 3
-(search, task #558), phase 4 (the router, task #559) and phase 5's agents and teams (task #560)
-are built; see [channels.md](channels.md).
+(search, task #558), phase 4 (the router, task #559) and phase 5 (agents, teams and soft limits,
+task #560) are built; see [channels.md](channels.md).
 The rest is a plan (task #555).
 
 ## Why
@@ -569,6 +569,26 @@ team; 6 brings the company Slack in.
   push" is detected without webhooks: at the end of each turn on a thread with members and a
   PR, the PR's head is asked with `gh pr view`; a head not checked yet (in memory, so once more
   after a restart) runs the command.
+- **Soft limits, how a pair and a round are seen:** members talk in plain messages, so a pair
+  is "a member writes another's handle in a thread" (the finding), a round is "the other's next
+  message there" (the fix). The fix that names the reviewer back doesn't open the reverse pair.
+  Workflow steps keep their own `max_rounds` (fixer rounds in a Coding run); pairs are only
+  for members.
+- **Where the numbers come from:** the thread's own, else its channel's (`task_limits`), else the
+  reviewer agent's `max_rounds`, else its team's, else 3; the cost limit the thread's, else the
+  channel's, else $20. The backstop is 2× the pair's *base* limit, whatever @lead allowed.
+- **Waiting and paused:** while @lead decides (`asked`) or after loop / out of scope (`paused`),
+  agents' messages don't wake the pair's two members in that thread; the user's own messages
+  still do. A held thread is the same for every member. Progress wakes the one waiting on the
+  pair's last message (wake reason `resumed`).
+- **@lead decides through a tool** (`decide_limit`), woken by a message like a thread event; the
+  decision is logged in `lead_decisions` (with the thread's cost then) and said in the thread.
+  Loop asks the user with a question (a hard notification). The backstop's hold is logged as a
+  decision `hold`. Overrides are `override_decision` / buttons in the thread panel; @lead is told
+  and asked to propose an edit of its own instructions through `propose_agent`, which the user
+  confirms like any proposal.
+- **Daily budget** is the members' daily turn caps, not dollars: a full turn's cost is known only
+  after it.
 
 ## Open questions
 

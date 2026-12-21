@@ -556,7 +556,7 @@ async function threadPanel(taskId) {
   const el = h('div', { class: 'chat-thread-in' });
   const list = h('div', { class: 'chat-list' });
   const head = h('div', { class: 'chat-thread-head' });
-  let shown = '', lastRead = null, data = null, sessions = [], members = [];
+  let shown = '', lastRead = null, data = null, sessions = [], members = [], limits = null;
   const draw = () => {
     const t = data.task;
     const where = t.parent_id ? chat.data.channels.find(c => c.id === t.parent_id)?.name || 'channel' : t.kind === 'channel' ? null : 'inbox';
@@ -571,12 +571,14 @@ async function threadPanel(taskId) {
         h('button', { class: 'ghost small', title: '⌥⇧M', onclick: () => moveToChannelDialog() }, 'Move…'),
         h('a', { class: 'small', href: `/#/task/${t.id}`, target: 'assistant-board', title: 'The task in the board app' }, 'Open task ↗'),
         latest ? h('button', { class: 'ghost small', title: `Open session #${latest.id} in the terminal`, onclick: () => openTerminal(latest) }, 'Terminal') : null),
-      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', members.map(m => m.handle).join(', ')) : null);
+      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', members.map(m => m.handle).join(', ')) : null,
+      limitsEl(t.id, limits, () => reload(true)));
   };
   const reload = async force => {
     const [th, ss, ms] = await Promise.all([api('GET', `/api/threads/${taskId}`), force || !data ? api('GET', `/api/sessions?task_id=${taskId}`) : sessions,
       force || !data ? api('GET', `/api/tasks/${taskId}/members`).catch(() => []) : members]);
     members = ms || [];
+    if (force || !limits) limits = members.length ? await api('GET', `/api/tasks/${taskId}/limits`).catch(() => null) : null;
     data = th;
     sessions = ss || [];
     if (lastRead === null) lastRead = th.last_read_id;
@@ -610,6 +612,29 @@ async function threadPanel(taskId) {
   await reload();
   el.append(head, list, box.el, hintEl);
   return { id: taskId, el, reload, toEnd: () => { list.scrollTop = list.scrollHeight; }, notify: () => data.notify, focus: () => box.input.focus() };
+}
+
+// ---------- soft limits ----------
+
+// limitsEl shows a thread's limits in its panel: held, its pairs' rounds
+// and the decisions at limits with Jean's overrides; nothing when it has
+// none of them.
+function limitsEl(taskId, v, reload) {
+  if (!v || (!v.held && !v.pairs.length && !v.decisions.length)) return null;
+  const act = async (fn, msg) => { try { await fn(); toast(msg); reload(); } catch (e) { toast(e.message); } };
+  const override = (d, body, msg) => act(() => api('POST', `/api/lead-decisions/${d.id}/override`, body), msg);
+  return h('div', { class: 'chat-limits' },
+    v.held ? h('div', { class: 'chat-held' }, h('strong', {}, 'Held: '), v.own.held_reason || 'by you', ' ',
+      h('button', { class: 'small', onclick: () => act(() => api('PUT', `/api/tasks/${taskId}/limits`, { held: false }), 'Let go') }, 'Let go')) : null,
+    v.pairs.map(p => h('div', { class: 'muted small chat-pair' },
+      `${p.reviewer} ↔ ${p.fixer}: ${p.rounds}/${p.limit} rounds`, p.paused ? ' · paused' : p.asked ? ' · @lead decides' : '')),
+    v.decisions.slice(0, 5).map(d => h('div', { class: 'small chat-decision' },
+      h('span', {}, `#${d.id} ${d.decision === 'hold' ? 'held' : '@lead: ' + d.decision.replace(/_/g, ' ')}`, d.more_rounds ? ` +${d.more_rounds}` : '',
+        d.reviewer ? ` (${d.reviewer} ↔ ${d.fixer}, ${d.rounds})` : '', d.reason ? ' — ' + d.reason : ''),
+      d.override ? h('span', { class: 'muted' }, ' · you: ' + d.override)
+        : h('span', {}, ' ',
+          h('button', { class: 'ghost small', title: 'Let them go on: as many rounds again', onclick: () => override(d, { decision: 'progress' }, 'They go on') }, d.decision === 'hold' ? 'Let go' : 'More rounds'),
+          d.decision !== 'hold' && d.decision !== 'loop' ? h('button', { class: 'ghost small', title: 'Pause the pair', onclick: () => override(d, { decision: 'loop', reason: 'paused by Jean' }, 'Paused') }, 'Pause') : null))));
 }
 
 // ---------- agents and members ----------

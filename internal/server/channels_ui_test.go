@@ -420,5 +420,23 @@ agentBoxes[0].checked = true;
 calls.length = 0;
 await find(ap.el, x => x.tag === 'button' && x.text === 'Create').fire('click');
 eq(calls.find(c => c[1] === '/api/teams')[2], { handle: '@research', name: '', playbook: '', max_rounds: 0, agents: [3] }, 'new team');
+// Limits in the thread panel: held with Let go, pairs, decisions with overrides.
+eq(limitsEl(10, { held: false, pairs: [], decisions: [] }, () => {}), null, 'no limits, nothing shown');
+let reloaded = 0;
+const buttons = root => { const out = []; walk(root, x => { if (x.tag === 'button') out.push(x); }); return out; };
+const lim = limitsEl(10, { held: true, own: { held_reason: 'went 6 rounds' },
+  pairs: [{ reviewer: '@rev', fixer: '@dev', rounds: 3, limit: 3, paused: false, asked: true }],
+  decisions: [{ id: 5, decision: 'hold', rounds: 6, reviewer: '@rev', fixer: '@dev', reason: 'backstop', override: '' },
+    { id: 4, decision: 'progress', more_rounds: 1, rounds: 3, reviewer: '@rev', fixer: '@dev', reason: 'converges', override: '' },
+    { id: 3, decision: 'loop', rounds: 2, reason: 'x', override: 'progress +2' }] }, () => { reloaded++; });
+eq(lim.querySelectorAll('.chat-pair').map(x => x.text), ['@rev ↔ @dev: 3/3 rounds · @lead decides'], 'pair line');
+eq(lim.querySelectorAll('.chat-decision').map(x => buttons(x).map(b => b.text)), [['Let go'], ['More rounds', 'Pause'], []], 'override buttons');
+calls.length = 0;
+replies['PUT /api/tasks/10/limits'] = {};
+replies['POST /api/lead-decisions/4/override'] = {};
+await buttons(find(lim, x => x.classList.contains('chat-held')))[0].fire('click');
+await buttons(lim.querySelectorAll('.chat-decision')[1])[1].fire('click');
+eq(calls.map(c => [c[0], c[1], c[2]]), [['PUT', '/api/tasks/10/limits', { held: false }], ['POST', '/api/lead-decisions/4/override', { decision: 'loop', reason: 'paused by Jean' }]], 'limit calls');
+eq(reloaded, 2, 'panel reloads');
 })().catch(e => fail(e.stack));
 `

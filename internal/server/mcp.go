@@ -454,6 +454,51 @@ func (s *Server) mcpTools() []mcpTool {
 			},
 		},
 		{
+			Name: "get_limits",
+			Description: "A channel's or thread's soft limits: own (its own numbers: max_rounds, cost_limit, held), max_rounds and cost_limit in force (thread, else channel, else the reviewer's or its team's, else 3 rounds and $20), " +
+				"cost so far, a thread's reviewer-fixer pairs (rounds, limit, backstop, paused, asked: waiting for @lead) and the decisions taken at limits (a channel's include its threads').",
+			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pChannelTask}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				id, err := a.id("task_id")
+				return "GET", fmt.Sprintf("/api/tasks/%d/limits", id), nil, err
+			},
+		},
+		{
+			Name:        "set_limits",
+			Description: "Set a channel's or thread's own numbers (0: inherit) or hold a thread / let it go (held false). Only the fields given change.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pChannelTask, "max_rounds": prop("integer", "Rounds a reviewer-fixer pair may go before @lead decides"),
+				"cost_limit": prop("number", "Dollars a thread may cost before it is held"), "held": prop("boolean", "Hold the thread (agents' messages wake nobody), or let it go")}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				id, err := a.id("task_id")
+				return "PUT", fmt.Sprintf("/api/tasks/%d/limits", id), a.without("task_id"), err
+			},
+		},
+		{
+			Name: "decide_limit",
+			Description: "@lead's decision when a reviewer-fixer pair of a thread reached its soft limit: progress (it converges; more_rounds, default the limit), loop (going in circles: the pair is paused and Jean asked) " +
+				"or out_of_scope (the rest is other work: follow_up is the title of a new thread in the channel, building on this one). Logged; the thread is told.",
+			InputSchema: schema([]string{"thread_id", "reviewer", "fixer", "decision", "reason"}, map[string]any{"thread_id": prop("integer", "The thread's task id"),
+				"reviewer": prop("string", "The reviewer's handle"), "fixer": prop("string", "The fixer's handle"),
+				"decision": map[string]any{"type": "string", "enum": []string{"progress", "loop", "out_of_scope"}}, "more_rounds": prop("integer", "progress: rounds more"),
+				"reason": prop("string", "Why, in a sentence"), "follow_up": prop("string", "out_of_scope: the new thread's title"), "session_id": prop("integer", "Your session's id")}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				id, err := a.id("thread_id")
+				return "POST", fmt.Sprintf("/api/tasks/%d/limit-decisions", id), a.without("thread_id"), err
+			},
+		},
+		{
+			Name: "override_decision",
+			Description: "Jean's override of a decision at a limit (get_limits lists them): progress (more_rounds; on a hold, lets the thread go), loop (pause the pair) or out_of_scope (follow_up). " +
+				"@lead is asked to propose an edit of its instructions.",
+			InputSchema: schema([]string{"decision_id", "decision"}, map[string]any{"decision_id": prop("integer", "The decision's id"),
+				"decision": map[string]any{"type": "string", "enum": []string{"progress", "loop", "out_of_scope"}}, "more_rounds": prop("integer", "progress: rounds more"),
+				"reason": prop("string", "Why"), "follow_up": prop("string", "out_of_scope: the new thread's title")}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				id, err := a.id("decision_id")
+				return "POST", fmt.Sprintf("/api/lead-decisions/%d/override", id), a.without("decision_id"), err
+			},
+		},
+		{
 			Name: "invite_member",
 			Description: "Add an agent or a team to a channel or a thread, as the user's /invite does: a team adds each of its agents on its own (again: only the missing ones). " +
 				"A line in the channel says who joined.",

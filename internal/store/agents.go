@@ -911,6 +911,7 @@ const (
 	WakeMention   = "mention"   // its handle or team's was in a message
 	WakeFollowed  = "followed"  // the user wrote in a thread it works in
 	WakeCapped    = "capped"    // it would have worked, past a daily cap
+	WakeResumed   = "resumed"   // its pair was let go on after its limit
 )
 
 // MemberWake is a member woken, or passed over, on new messages of a

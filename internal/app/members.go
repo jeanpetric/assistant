@@ -137,7 +137,9 @@ func (a *App) memberMessage(m store.TaskMessage) {
 // wakeMembers gives each member of the task (and of its channel) the new
 // messages: a mention or the user's reply where it works wakes it; else its
 // attention decides.
-func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMessage) {
+// With only set, just those agents are given the messages (a pair let go
+// on, its last fix again).
+func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMessage, only ...int64) {
 	channelID, members, err := a.Store.Membership(ctx, taskID)
 	if err != nil || len(members) == 0 {
 		return
@@ -147,13 +149,26 @@ func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMe
 		return
 	}
 	where := a.whereName(ctx, task, channelID)
+	// Limits (limits.go): rounds of a thread's pairs are counted first; the
+	// user's own message wakes members even in a held thread or paused pair.
+	held := false
+	if task.ID != channelID && len(only) == 0 {
+		a.trackRounds(ctx, task, members, msgs)
+		held = a.checkCost(ctx, task, channelID)
+	}
+	fromUser := slices.ContainsFunc(msgs, isUsers)
 	for _, m := range members {
 		ag, err := a.Store.Agent(ctx, m.AgentID)
-		if err != nil || ag.Paused {
+		if err != nil || ag.Paused || (len(only) > 0 && !slices.Contains(only, ag.ID)) {
 			continue
 		}
-		if a.pairPaused(ctx, taskID, ag.ID) {
-			continue
+		if !fromUser && len(only) == 0 && task.ID != channelID {
+			if held {
+				continue
+			}
+			if h, err := a.Store.AgentHeld(ctx, task.ID, ag.ID); err != nil || h {
+				continue
+			}
 		}
 		theirs := slices.DeleteFunc(slices.Clone(msgs), func(x store.TaskMessage) bool { return a.byAgent(ctx, x, ag.ID) })
 		if len(theirs) == 0 {
@@ -162,6 +177,8 @@ func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMe
 		upto := theirs[len(theirs)-1].ID
 		w := store.MemberWake{AgentID: ag.ID, TaskID: taskID, ChannelID: channelID, UptoMessageID: upto}
 		switch {
+		case len(only) > 0:
+			w.Reason, w.Engage, w.Why = store.WakeResumed, true, "your pair was let go on after its limit"
 		case mentions(theirs, ag.Handle, m.TeamHandle):
 			w.Reason, w.Engage, w.Why = store.WakeMention, true, "mentioned"
 		case a.followsThread(ctx, task, ag.ID, theirs):
@@ -523,9 +540,6 @@ func (a *App) memberEvent(ctx context.Context, taskID int64, body string) {
 		log.Printf("task %d: event: %v", taskID, err)
 	}
 }
-
-// pairPaused tells whether the agent is held in the thread (see limits).
-func (a *App) pairPaused(ctx context.Context, taskID, agentID int64) bool { return false }
 
 // IsMemberSession tells whether the session is a channel member's.
 func IsMemberSession(sess store.Session) bool { return store.AgentOfSession(sess) != 0 }

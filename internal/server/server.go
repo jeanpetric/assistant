@@ -109,6 +109,10 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/teams/{id}", s.deleteTeam)
 	m.HandleFunc("GET /api/tasks/{id}/members", s.listMembers)
 	m.HandleFunc("GET /api/tasks/{id}/wakes", s.listWakes)
+	m.HandleFunc("GET /api/tasks/{id}/limits", s.getLimits)
+	m.HandleFunc("PUT /api/tasks/{id}/limits", s.setLimits)
+	m.HandleFunc("POST /api/tasks/{id}/limit-decisions", s.decideLimit)
+	m.HandleFunc("POST /api/lead-decisions/{id}/override", s.overrideDecision)
 	m.HandleFunc("POST /api/tasks/{id}/members", s.changeMembers)
 	m.HandleFunc("DELETE /api/tasks/{id}/members/{handle}", s.changeMembers)
 	m.HandleFunc("POST /api/tasks/{id}/proposals", s.proposeAgent)
@@ -235,7 +239,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, app.ErrNotInReview), errors.Is(err, store.ErrNotInBacklog),
 		errors.Is(err, store.ErrBotRunning), errors.Is(err, app.ErrNotBotRun), errors.Is(err, store.ErrChannelNameTaken), errors.Is(err, store.ErrHandleTaken):
 		status = http.StatusConflict
-	case errors.As(err, new(badRequest)), errors.As(err, new(store.ChannelError)), errors.As(err, new(store.AgentError)), errors.Is(err, app.ErrBadProposal), errors.As(err, new(store.SearchError)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
+	case errors.As(err, new(badRequest)), errors.As(err, new(store.ChannelError)), errors.As(err, new(store.AgentError)), errors.Is(err, app.ErrBadProposal), errors.Is(err, app.ErrBadDecision), errors.As(err, new(store.SearchError)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
 		errors.Is(err, app.ErrNotOnTask), errors.Is(err, app.ErrBadSlack), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
 		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),

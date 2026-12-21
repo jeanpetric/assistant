@@ -213,6 +213,29 @@ what should start, and you or `@lead` start it. Members' turns don't change a th
 Attention runs on the computer where the message was written; messages that arrive by sync
 wake nobody.
 
+### Soft limits
+
+In a thread, when a member writes another's handle (a reviewer's finding to `@dev`) and the other
+answers there, that is one **round** of the pair. A pair may go 3 rounds (the thread's own
+`max_rounds`, else its channel's, else the reviewer's, else its team's). Then:
+
+- **`@lead` is woken** with the last finding and fix and decides with `decide_limit`:
+  **progress** (it converges: more rounds, by default as many again; the one waiting is woken),
+  **loop** (the same thing back and forth: the pair is paused and you are asked, a hard
+  notification), or **out of scope** (the rest is other work: a follow-up thread in the channel,
+  building on this one, and the pair stops here). Until it decides, the pair waits.
+- **The backstop** holds the thread at twice the pair's limit (6 rounds), or when the thread has
+  cost its limit ($20, or the thread's / channel's `cost_limit`; sessions plus attention calls):
+  agents' messages wake nobody there, and you are asked. Your own messages still reach the
+  members.
+- **The thread panel** shows the hold (*Let go*), the pairs' rounds and the decisions, with
+  *More rounds*, *Pause* or *Let go* to override one. An override is logged next to the decision,
+  and `@lead` is asked to propose an edit of its instructions that would have decided as you did
+  (a proposal card you confirm, or not).
+
+The numbers are per agent (`max_rounds`), team (`max_rounds`) and channel or thread
+(`PUT /api/tasks/{id}/limits`, MCP `set_limits`).
+
 ## What is what
 
 - **Channel**: a task of kind `channel`. Its title is its name, its description its topic.
@@ -322,6 +345,10 @@ come by sync.
 | `GET /api/teams`, `POST /api/teams`, `PUT`/`DELETE /api/teams/{id}` | teams; `POST {handle, template: true}` makes a built-in team → `{team, created, missing_skills}` |
 | `GET /api/tasks/{id}/members` | the agents of a channel or thread: `[{channel_id, agent_id, handle, name, role, paused, team_id, team_handle, session_id, joined_at}]` |
 | `POST /api/tasks/{id}/members`, `DELETE /api/tasks/{id}/members/{handle}` | `{handle, session_id?}` invite / kick an agent or a team → `{agents, team, posted}` |
+| `GET /api/tasks/{id}/limits` | a channel's or thread's limits: `own` (`max_rounds`, `cost_limit`, `held`, `held_reason`), `max_rounds` and `cost_limit` in force, `cost`, `held`, `pairs` (with `reviewer`, `fixer`, `rounds`, `limit`, `backstop`, `paused`, `asked`), `decisions` (a channel's include its threads') |
+| `PUT /api/tasks/{id}/limits` | `{max_rounds?, cost_limit?, held?}` (0: inherit; `held: false` lets a thread go) → the limits |
+| `POST /api/tasks/{id}/limit-decisions` | @lead's decision on a thread's pair: `{reviewer, fixer, decision: progress\|loop\|out_of_scope, more_rounds?, reason, follow_up?, session_id?}` → the decision (201) |
+| `POST /api/lead-decisions/{id}/override` | the user's override: `{decision, more_rounds?, reason?, follow_up?}`; on a hold only `progress` (let go) |
 | `GET /api/tasks/{id}/wakes` | `?agent_id=` → the latest 100 wakes of the members of a channel (its threads' too) or thread, newest first |
 | `POST /api/tasks/{id}/proposals` | `{session_id, agent_id?, agent, reason?, body?}` a card on the task's thread → the proposal (201); an edit's `agent` has only what changes |
 | `GET /api/proposals/{id}`, `POST /api/proposals/{id}` | `{apply, agent?}` confirms (with your edits) or dismisses a pending proposal |
@@ -336,4 +363,5 @@ MCP: `create_task` and `update_task` take `parent_id` and `session_id`; `list_ch
 `set_notify`, `follow_thread`, `move_to_channel` map to the routes above; `edit_task_message`
 edits a session's own message; `list_agents`, `create_agent`, `update_agent`, `propose_agent`,
 `list_teams`, `create_team`, `update_team`, `list_members`, `invite_member`, `kick_member`,
-`list_wakes` the agents' routes.
+`list_wakes`, `get_limits`, `set_limits`, `decide_limit`, `override_decision` the agents' and
+limits' routes.

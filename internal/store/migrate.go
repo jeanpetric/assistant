@@ -1057,6 +1057,59 @@ CREATE INDEX member_wakes_agent ON member_wakes(agent_id, created_at);
 CREATE INDEX member_wakes_task ON member_wakes(task_id, agent_id, id);
 CREATE INDEX member_wakes_channel ON member_wakes(channel_id, created_at);
 `,
+	// Soft limits (channels phase 5): a channel's or thread's own numbers
+	// and a thread held by the hard backstop (task_limits); reviewer-fixer
+	// pairs in a thread, with the finding waiting for a fix, the rounds
+	// allowed and whether @lead paused them (member_pairs); each round
+	// (pair_rounds); and @lead's decisions at a limit with the user's
+	// override (lead_decisions). Synced; only adds.
+	`
+CREATE TABLE task_limits (
+	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+	max_rounds INTEGER NOT NULL DEFAULT 0,
+	cost_limit REAL NOT NULL DEFAULT 0,
+	held INTEGER NOT NULL DEFAULT 0,
+	held_reason TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE member_pairs (
+	thread_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	reviewer_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	fixer_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	open_finding_id INTEGER,
+	allowed INTEGER NOT NULL DEFAULT 0,
+	paused INTEGER NOT NULL DEFAULT 0,
+	asked INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (thread_id, reviewer_id, fixer_id)
+);
+CREATE TABLE pair_rounds (
+	id INTEGER PRIMARY KEY,
+	thread_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	reviewer_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	fixer_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	finding_message_id INTEGER NOT NULL,
+	fix_message_id INTEGER NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX pair_rounds_pair ON pair_rounds(thread_id, reviewer_id, fixer_id, id);
+CREATE TABLE lead_decisions (
+	id INTEGER PRIMARY KEY,
+	thread_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	reviewer_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+	fixer_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+	rounds INTEGER NOT NULL DEFAULT 0,
+	decision TEXT NOT NULL,
+	more_rounds INTEGER NOT NULL DEFAULT 0,
+	reason TEXT NOT NULL DEFAULT '',
+	cost_usd REAL NOT NULL DEFAULT 0,
+	session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+	override TEXT NOT NULL DEFAULT '',
+	overridden_at INTEGER,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX lead_decisions_thread ON lead_decisions(thread_id, id);
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

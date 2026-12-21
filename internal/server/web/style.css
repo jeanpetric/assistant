@@ -685,3 +685,7 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-search .search-panel { flex: 1; }
 .chat-msg.flash { background: rgba(255, 196, 0, .25); transition: background .6s; }
 .chat-search .chat-head { margin: 0 -16px 8px; }
+
+.chat-limits { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.chat-held { background: #fdecea; color: #8a1c12; padding: 4px 8px; border-radius: 4px; font-size: 13px; }
+.chat-decision button { margin-left: 4px; }
