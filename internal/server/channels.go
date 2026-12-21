@@ -65,7 +65,13 @@ func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
 	for i, p := range projects {
 		ps[i] = project{p.ID, p.Name, p.Workspace}
 	}
-	writeJSON(w, 200, map[string]any{"channels": out, "inbox": inbox, "projects": ps})
+	// The reminders not done: Channels lists them and notifies of the fired.
+	reminders, err := s.app.Store.MessageReminders(ctx)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"channels": out, "inbox": inbox, "projects": ps, "reminders": reminders})
 }
 
 // editTaskMessage changes a message's body: the user's own (no

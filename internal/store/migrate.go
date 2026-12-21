@@ -1154,6 +1154,22 @@ UPDATE sessions SET needs_input = ''
 	WHERE needs_input IN ('asked a question on the task', 'asked a question')
 	AND task_id IN (SELECT id FROM tasks WHERE kind = 'channel' OR parent_id IS NOT NULL);
 `,
+	// Reminders about a message, as in Slack (task #593): at remind_at the
+	// node that made one notifies the user (fired_at); done_at once he has
+	// dealt with it. A reminder goes with its message. Nothing to carry over.
+	`
+CREATE TABLE message_reminders (
+	id INTEGER PRIMARY KEY,
+	message_id INTEGER NOT NULL REFERENCES task_messages(id) ON DELETE CASCADE,
+	remind_at INTEGER NOT NULL,
+	fired_at INTEGER,
+	done_at INTEGER,
+	node_id INTEGER NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX message_reminders_due ON message_reminders(remind_at) WHERE fired_at IS NULL;
+CREATE INDEX message_reminders_message ON message_reminders(message_id);
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

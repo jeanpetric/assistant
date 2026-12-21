@@ -9,7 +9,7 @@
 // #/search/<query> search; any of them with /t/<task id> has that thread open in the panel on the
 // right, a channel with /m/<message id> shows that message, with /r/<message id> a reply in thread to
 // that message in the panel (nothing is made until the first reply is sent). #/task/<id> (a link in a message) opens
-// the task's thread where it lives. #/agents is the Agents page: #/agents/<id> an agent,
+// the task's thread where it lives. #/reminders lists the reminders about messages. #/agents is the Agents page: #/agents/<id> an agent,
 // #/agents/new a new one, #/agents/team/<id> or #/agents/team/new a team.
 
 const chat = {
@@ -34,7 +34,7 @@ function parseChatHash(hash) {
   if (parts[0] === 'task' && n(parts[1])) return { view: 'task', id: 0, thread: n(parts[1]) };
   let r = null, rest = [];
   if (parts[0] === 'c' && (parts[1] === 'inbox' || n(parts[1]))) { r = { view: 'channel', id: parts[1] === 'inbox' ? 'inbox' : n(parts[1]) }; rest = parts.slice(2); }
-  else if (parts[0] === 'unreads' || parts[0] === 'threads') { r = { view: parts[0], id: 0 }; rest = parts.slice(1); }
+  else if (parts[0] === 'unreads' || parts[0] === 'threads' || parts[0] === 'reminders') { r = { view: parts[0], id: 0 }; rest = parts.slice(1); }
   else if (parts[0] === 'agents') {
     const id = parts[1] === 'team' && (parts[2] === 'new' || n(parts[2])) ? 'team/' + parts[2] : parts[1] === 'new' || n(parts[1]) ? parts[1] : '';
     return { view: 'agents', id, thread: 0 };
@@ -178,6 +178,8 @@ function sidebarEntries(d) {
   return [
     { view: 'unreads', id: 0, name: 'All unreads', unread: d.channels.reduce((n, c) => n + c.unread, 0), hard: 0 },
     { view: 'threads', id: 0, name: 'Threads', unread: d.threads.reduce((n, t) => n + t.unread, 0), hard: d.threads.reduce((n, t) => n + t.hard, 0) },
+    // Reminders, while there are any: the fired ones count, as a mention does.
+    ...((d.reminders || []).length ? [{ view: 'reminders', id: 0, name: 'Reminders', unread: firedReminders(d).length, hard: firedReminders(d).length }] : []),
     { view: 'channel', id: 'inbox', name: 'inbox', unread: d.inbox.unread, hard: d.inbox.hard, channel: true },
     ...d.channels.map(c => ({ view: 'channel', id: c.id, name: c.name, unread: c.unread, hard: c.hard, muted: c.notify === 'muted', slack: c.slack, channel: true })),
   ];
@@ -194,20 +196,23 @@ function stepEntry(entries, cur, by, unreadOnly) {
 }
 
 // The app's badge: hard, the number of new messages that notify (channels', #inbox's tasks' and
-// channel threads' (#inbox's tasks are in both its count and Threads); soft, whether anything is new.
+// channel threads' (#inbox's tasks are in both its count and Threads), and the reminders that fired;
+// soft, whether anything is new.
 function badgeState(d) {
   const sum = (xs, f) => xs.reduce((n, x) => n + f(x), 0);
-  const hard = sum(d.channels, c => c.hard) + d.inbox.hard + sum(d.threads.filter(t => t.parent_id), t => t.hard);
-  const soft = d.channels.some(c => c.unread > 0) || d.inbox.unread > 0 || d.threads.some(t => t.unread > 0);
+  const fired = firedReminders(d).length;
+  const hard = sum(d.channels, c => c.hard) + d.inbox.hard + sum(d.threads.filter(t => t.parent_id), t => t.hard) + fired;
+  const soft = d.channels.some(c => c.unread > 0) || d.inbox.unread > 0 || d.threads.some(t => t.unread > 0) || fired > 0;
   return { hard, soft };
 }
 
-// What notifies now, by key: each channel's own messages, and each thread in Threads (#inbox's
-// tasks among them).
+// What notifies now, by key: each channel's own messages, each thread in Threads (#inbox's
+// tasks among them) and each reminder that fired.
 function hardItems(d) {
   const out = {};
   for (const c of d.channels) if (c.hard) out['c' + c.id] = { n: c.hard, title: '#' + c.name, body: `${c.hard} new`, hash: '#/c/' + c.id };
   for (const t of d.threads) if (t.hard) out['t' + t.task_id] = { n: t.hard, title: t.title, body: '#' + t.channel, hash: threadHash(t.task_id, t.parent_id) };
+  for (const r of firedReminders(d)) out['r' + r.id] = { n: 1, title: 'Reminder: ' + reminderWhere(r), body: snippetOf(r.body), hash: reminderHash(r) };
   return out;
 }
 
@@ -282,6 +287,55 @@ function channelSlug(s) {
   return String(s || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
 }
 
+// ---------- reminders (pure) ----------
+
+// The reminders that fired and wait for the user (not done).
+function firedReminders(d) {
+  return (d.reminders || []).filter(r => r.fired_at && !r.done_at);
+}
+
+// The times a message's ⏰ offers, as Slack's "Remind me about this", from now in local time.
+function reminderPresets(now = new Date()) {
+  const in_ = min => new Date(now.getTime() + min * 6e4);
+  const at9 = days => { const d = new Date(now); d.setDate(d.getDate() + days); d.setHours(9, 0, 0, 0); return d; };
+  return [
+    { label: 'In 30 minutes', at: in_(30) },
+    { label: 'In 1 hour', at: in_(60) },
+    { label: 'In 3 hours', at: in_(180) },
+    { label: 'Tomorrow at 9:00', at: at9(1) },
+    // The coming Monday; on a Monday, the one a week on.
+    { label: 'Next Monday at 9:00', at: at9((8 - now.getDay()) % 7 || 7) },
+  ];
+}
+
+// When a reminder is, in words: 'today at 15:30', 'tomorrow at 9:00', else 'Mon, Dec 28 at 9:00'.
+function reminderWhen(at, now = new Date()) {
+  const d = new Date(at);
+  const time = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (dayKey(d) === dayKey(now)) return 'today at ' + time;
+  if (dayKey(d) === dayKey(tomorrow)) return 'tomorrow at ' + time;
+  const date = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+  return `${date} at ${time}`;
+}
+
+// Where a reminder's message is: a channel's own message in its channel, else its thread.
+function reminderHash(r) {
+  return r.thread_id ? threadHash(r.thread_id, r.channel_id) : `#/c/${r.channel_id}/m/${r.message_id}`;
+}
+
+// The reminder's place in words: '#general', or the thread '#12 Title'.
+function reminderWhere(r) {
+  return r.thread_id ? `#${r.thread_id} ${r.title}` : '#' + r.channel;
+}
+
+// A message's text on one line, cut at n characters.
+function snippetOf(body, n = 140) {
+  const s = String(body || '').replace(/\s+/g, ' ').trim();
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
 // ---------- drawing ----------
 
 const notifyLabels = { default: 'Every new message', all: 'Notify on every message', mentions: 'Only mentions and questions', muted: 'Muted' };
@@ -337,7 +391,7 @@ function drawSidebar() {
       h('button', { class: 'ghost small', title: 'Keyboard shortcuts (?)', onclick: shortcutsDialog }, '?')),
     h('button', { class: 'chat-jump', onclick: () => chatSwitcher() }, 'Jump to…', hint('⌘K')),
     h('a', { href: '#/agents', class: 'chat-agents-link' + (cur.view === 'agents' ? ' active' : '') }, 'Agents', hint('⌥⇧P')),
-    h('nav', { class: 'chat-nav' }, entries.slice(0, 2).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.slice(2).map(item),
+    h('nav', { class: 'chat-nav' }, entries.filter(e => !e.channel).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.filter(e => e.channel).map(item),
       h('button', { class: 'ghost small chat-archived-link', title: 'Channels archived when their work was done', onclick: () => archivedChannelsDialog() }, 'Archived channels…')),
     ...(perm ? [perm] : []));
 }
@@ -422,7 +476,9 @@ function chatMessageEl(m, { first, onThread, onReply, isNew }) {
     onclick: () => m.thread_task_id ? onThread(m.thread_task_id) : onReply(m) }, '💬') : null;
   const edit = isMine(m) && m.id && !m.thread_task_id
     ? h('button', { class: 'chat-tool chat-edit', title: 'Edit (↑ in an empty message box)', onclick: () => el.startEdit() }, '✎') : null;
-  if (react || reply || edit) el.append(h('div', { class: 'chat-actions' }, ...quick, react, reply, edit));
+  const remind = m.id ? h('button', { class: 'chat-tool chat-remind', title: 'Remind me about this',
+    onclick: e => { e.stopPropagation(); reminderMenu(el, at => setReminder(m.id, at)); } }, '⏰') : null;
+  if (react || reply || edit || remind) el.append(h('div', { class: 'chat-actions' }, ...quick, react, reply, remind, edit));
   return el;
 }
 
@@ -470,6 +526,42 @@ function reactionPicker(msgEl, m, row) {
   }, e)));
   msgEl.append(menu);
   setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }));
+}
+
+// The ⏰ menu on a message (or a reminder): the presets and Custom…; picking one calls onAt with the time.
+function reminderMenu(anchor, onAt) {
+  document.querySelector('.chat-react-menu')?.remove();
+  const pick = at => { menu.remove(); onAt(at); };
+  const menu = h('div', { class: 'chat-react-menu chat-remind-menu' },
+    h('div', { class: 'muted small chat-remind-head' }, 'Remind me about this'),
+    ...reminderPresets().map(p => h('button', { class: 'ghost', onclick: ev => { ev.stopPropagation(); pick(p.at); } }, p.label)),
+    h('button', { class: 'ghost', onclick: ev => { ev.stopPropagation(); menu.remove(); customReminderDialog(onAt); } }, 'Custom…'));
+  anchor.append(menu);
+  setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }));
+}
+
+// A date and time of the user's choosing.
+function customReminderDialog(onAt) {
+  const dlg = document.getElementById('dialog');
+  const when = h('input', { type: 'datetime-local', value: toLocalInput(reminderPresets()[3].at) });
+  const ok = () => {
+    if (!when.value) { when.focus(); return; }
+    const at = new Date(when.value);
+    if (at <= new Date()) { toast('Pick a time that is still to come'); return; }
+    dlg.close();
+    onAt(at);
+  };
+  when.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
+  dlg.replaceChildren(h('h2', {}, 'Remind me about this'), h('label', {}, 'When', when),
+    h('div', { class: 'dialog-actions' }, cancelButton(dlg), h('button', { onclick: ok }, 'Remind me', hint('↵'))));
+  dlg.showModal();
+  when.focus();
+}
+
+async function setReminder(messageId, at) {
+  await api('POST', `/api/task-messages/${messageId}/reminders`, { remind_at: at.toISOString() });
+  toast(`I'll remind you ${reminderWhen(at)}`);
+  refreshChat();
 }
 
 // Puts the emoji on the message or takes it off; a ✅ that retired or brought back a task says so.
@@ -814,6 +906,45 @@ async function threadsPage() {
   return {
     el: h('div', { class: 'chat-page' }, h('header', { class: 'chat-head' }, h('div', { class: 'chat-head-title' }, h('h2', {}, 'Threads'),
       h('span', { class: 'muted small chat-topic' }, 'Followed threads with new replies or an open question, and threads that mention you.'))), list),
+    reload, markRead: async () => {},
+  };
+}
+
+// Reminders, as Slack's: those that fired (Done, Snooze), then the pending ones (Change, Cancel); each
+// opens its message.
+function remindersPage() {
+  const list = h('div', { class: 'chat-list' });
+  let shown = '';
+  const act = async (fn, r) => { try { await fn(r); } finally { await refreshChat(); reload(true); } };
+  const done = r => api('POST', `/api/reminders/${r.id}/done`);
+  const cancel = r => api('DELETE', `/api/reminders/${r.id}`);
+  const move = (r, at) => act(() => api('PATCH', `/api/reminders/${r.id}`, { remind_at: at.toISOString() }).then(() => toast(`I'll remind you ${reminderWhen(at)}`)));
+  const row = r => {
+    const fired = !!r.fired_at;
+    const el = h('div', { class: 'chat-thread-row chat-reminder' + (fired ? ' unread' : '') },
+      h('span', { class: 'chat-reminder-when ' + (fired ? 'fired' : 'muted small') }, (fired ? '⏰ ' : '') + reminderWhen(r.remind_at)),
+      h('a', { href: reminderHash(r), class: 'chat-thread-title', title: r.body }, h('span', { class: 'muted small' }, reminderWhere(r) + ' · '), snippetOf(r.body, 100)));
+    el.append(h('span', { class: 'chat-reminder-actions' },
+      fired ? h('button', { class: 'ghost small', title: 'Done: it leaves the list', onclick: () => act(done, r) }, 'Done') : null,
+      h('button', { class: 'ghost small', title: fired ? 'Remind me again later' : 'Another time', onclick: e => { e.stopPropagation(); reminderMenu(el, at => move(r, at)); } }, fired ? 'Snooze' : 'Change'),
+      fired ? null : h('button', { class: 'ghost small', title: 'Cancel the reminder', onclick: () => act(cancel, r) }, 'Cancel')));
+    return el;
+  };
+  const reload = async force => {
+    const xs = chat.data.reminders || [];
+    const j = JSON.stringify(xs);
+    if (j === shown && !force) return;
+    shown = j;
+    const fired = xs.filter(r => r.fired_at), pending = xs.filter(r => !r.fired_at);
+    list.replaceChildren(...(xs.length ? [
+      ...(fired.length ? [h('div', { class: 'chat-day' }, h('span', {}, 'Due')), ...fired.map(row)] : []),
+      ...(pending.length ? [h('div', { class: 'chat-day' }, h('span', {}, 'Upcoming')), ...pending.map(row)] : []),
+    ] : [h('p', { class: 'muted chat-empty' }, 'No reminders. Hover a message and click ⏰ to be reminded of it.')]));
+  };
+  reload();
+  return {
+    el: h('div', { class: 'chat-page' }, h('header', { class: 'chat-head' }, h('div', { class: 'chat-head-title' }, h('h2', {}, 'Reminders'),
+      h('span', { class: 'muted small chat-topic' }, 'Messages you asked to be reminded of: Done takes one off, Snooze brings it back later.'))), list),
     reload, markRead: async () => {},
   };
 }
@@ -1243,7 +1374,7 @@ async function agentsPage(id) {
 async function refreshChat() {
   try {
     const [lists, threads] = await Promise.all([api('GET', '/api/channels'), api('GET', '/api/threads')]);
-    const d = { channels: lists.channels, inbox: lists.inbox, threads, projects: lists.projects || [] };
+    const d = { channels: lists.channels, inbox: lists.inbox, threads, projects: lists.projects || [], reminders: lists.reminders || [] };
     d.workspace = pickWorkspace(d, chat.data.workspace || recall('chat.workspace'));
     chat.data = d;
   } catch (_) { return; /* server restarting */ }
@@ -1278,7 +1409,7 @@ async function chatRoute() {
       chat.pageKey = key;
       chat.page = null;
       chat.closePopover = null; // the old page's popover goes with it
-      const page = await (r.view === 'unreads' ? unreadsPage() : r.view === 'threads' ? threadsPage() : r.view === 'search' ? searchPage(r.q)
+      const page = await (r.view === 'unreads' ? unreadsPage() : r.view === 'threads' ? threadsPage() : r.view === 'reminders' ? remindersPage() : r.view === 'search' ? searchPage(r.q)
         : r.view === 'agents' ? agentsPage(r.id) : channelPage(r.id));
       if (seq !== chat.seq) return;
       chat.page = page;

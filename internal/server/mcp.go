@@ -811,6 +811,28 @@ func (s *Server) mcpTools() []mcpTool {
 			},
 		},
 		{
+			Name: "set_reminder",
+			Description: "Remind the user (Jean) of a message, as Slack's \"Remind me about this\": at remind_at he gets a notification linking to it, and Channels lists it under Reminders until he marks it done. " +
+				"Only when he asks for a reminder; work out the time from what he wrote, in his time zone.",
+			InputSchema: schema([]string{"message_id", "remind_at"}, map[string]any{
+				"message_id": prop("integer", "The task message's id (a channel's or a thread's message)"),
+				"remind_at":  prop("string", "When, RFC 3339 with the offset (e.g. 2026-12-22T09:00:00+01:00)"),
+			}),
+			call: byID("POST", "/api/task-messages/%d/reminders", "message_id", true),
+		},
+		{
+			Name:        "list_reminders",
+			Description: "The user's reminders about messages that are not done: those that fired (fired_at) first, then the pending ones by remind_at, each with its message and where it is.",
+			InputSchema: schema(nil, map[string]any{}),
+			call:        list("/api/reminders"),
+		},
+		{
+			Name:        "cancel_reminder",
+			Description: "Cancel one of the user's reminders about a message (see list_reminders), when he asks.",
+			InputSchema: schema([]string{"reminder_id"}, map[string]any{"reminder_id": prop("integer", "The reminder's id")}),
+			call:        byID("DELETE", "/api/reminders/%d", "reminder_id", false),
+		},
+		{
 			Name: "edit_task_message",
 			Description: "Change the text of a message on a task's activity thread that you posted (your session_id); the user edits theirs from the Channels app. " +
 				"Slack messages and the message starting a thread can't be edited, and an edit does not reach Slack.",

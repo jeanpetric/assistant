@@ -57,6 +57,7 @@ var syncTables = map[string][]string{
 	"member_pairs":         {"thread_id", "reviewer_id", "fixer_id"},
 	"pair_rounds":          {"id"},
 	"lead_decisions":       {"id"},
+	"message_reminders":    {"id"},
 }
 
 // localTables stay on their node. Every table is in exactly one of

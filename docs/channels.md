@@ -138,6 +138,19 @@ puts yours on or takes it off.
 Reactions are kept on the message (`task_messages.reactions`, a JSON array of `{emoji, by}` in the
 order put on; `by` empty is you). Agents don't react through MCP.
 
+### Reminders
+
+Hover a message → ⏰ *Remind me about this*: in 30 minutes, in 1 hour, in 3 hours, tomorrow at 9:00,
+next Monday at 9:00 (on a Monday, the one a week on) or *Custom…* (a date and time), in your local
+time. When it is time, the computer that set it fires it: a notification on the message's task
+(*Reminder: Ana in #general: …*; it stays on the board's panel even when the task is done), and in
+Channels a silent system notification that opens the message, counted in the badge. The sidebar
+shows **Reminders** while there are any (`#/reminders`): the fired ones under *Due* (*Done* takes it
+off, *Snooze* brings it back later), the pending ones under *Upcoming* (*Change*, *Cancel*); each
+opens its message (a channel's own in its channel, else its thread). Reminders are kept in
+`message_reminders` and go with their message. An agent sets one when you ask it to (MCP
+`set_reminder`, `list_reminders`, `cancel_reminder`).
+
 ## The router (`@lead`)
 
 Each channel has a long-lived agent session, `@lead` (a session on the channel's task with the
@@ -495,7 +508,7 @@ come by sync.
 | Route | |
 |---|---|
 | `GET /api/search` | `?q=<query>&limit=<n a group, 50, max 200>&sort=relevance\|recent` → `{query, messages, tasks, channels, summaries, memories}`; a hit is `{type, id, task_id, title, kind, status, archived, channel_id, channel, thread_id, author, session_id, snippet, marks, created_at}`: `channel` its channel's name or `inbox` (`channel_id` null), `thread_id` the thread it opens (null: a channel's own message), `marks` the matched parts of `snippet` as `[start, end)` in UTF-16 units; a query the syntax doesn't take is 400. MCP: `search` |
-| `GET /api/channels` | `{channels: [{id, name, topic, project_id, status, archived, notify, unread, hard, last_activity_at, slack}], inbox: {unread, hard}}`; open channels by name, `?all=1` all; `slack` links a channel connected to company Slack (on this computer), else `""` |
+| `GET /api/channels` | `{channels: [{id, name, topic, project_id, status, archived, notify, unread, hard, last_activity_at, slack}], inbox: {unread, hard}, projects, reminders}`; open channels by name, `?all=1` all; `slack` links a channel connected to company Slack (on this computer), else `""` |
 | `POST /api/channels` | `{name, topic?, project_id?}` (default project 1) → the channel task, 201 |
 | `POST /api/channels/{id}/archive`, `/unarchive` | archive or unarchive the channel with its threads (see [Archiving a channel](#archiving-a-channel)) → the channel task; 400 for a task that isn't a channel, 409 unarchiving a taken name. MCP: `archive_channel`, `unarchive_channel` |
 | `GET /api/channels/{id}/messages` | `?before=<msg id>&limit=<n>` (100, max 500) → `{last_read_id, messages}`, oldest first; a root message has `thread: {task_id, title, kind, status, reply_count, last_reply_at, unread, hard}`. `{id}` = `inbox` lists #inbox's tasks as root messages (`id` 0), by last activity |
@@ -504,6 +517,10 @@ come by sync.
 | `PATCH /api/task-messages/{id}` | `{body, session_id?}`: edits a message by its author only (the user's without `session_id`, else that session's), 403 otherwise; not Slack messages nor a thread's root (400); an edit does not reach Slack |
 | `POST /api/task-messages/{id}/thread` | `{body, session_id?}`: a reply in thread to a channel's message; a message without a thread gets one (the message its anchored root, `body` its first message), else `body` goes to its thread → `{task_id, message}` (201; `message` as `POST /api/tasks/{id}/messages` returns it). 400: empty body, a message in a thread or in #inbox, a closed channel; 404: no such message. MCP: `reply_in_thread` |
 | `POST /api/task-messages/{id}/reactions` | `{emoji}`: puts your emoji on the message or takes it off → `{message, retired?, restored?}`; your ✅ on a thread's message (or a channel message's thread) marks its task done and archives it (`retired`: its id), taking it off unarchives it (`restored`). 400: no emoji; 404: no such message. A message's `reactions` is `[{emoji, by: [names]}]`, `""` being you |
+| `POST /api/task-messages/{id}/reminders` | `{remind_at}` (RFC 3339): remind you of the message then → the reminder, 201: `{id, message_id, remind_at, fired_at, done_at, created_at, task_id, title, body, author, session_id, session_title, channel_id, channel, thread_id}` (`channel` `inbox` with `channel_id` null; `thread_id` null: a channel's own message). 400: no time; 404: no such message. MCP: `set_reminder` |
+| `GET /api/reminders` | the reminders not done, the fired first, then by `remind_at`; `GET /api/channels` carries them too (`reminders`). MCP: `list_reminders` |
+| `PATCH /api/reminders/{id}` | `{remind_at}`: another time, or a snooze of a fired one (it fires again) → the reminder |
+| `POST /api/reminders/{id}/done`, `DELETE /api/reminders/{id}` | done (it leaves the list), or cancelled; 204, 404 for none. MCP: `cancel_reminder` (delete) |
 | `POST /api/tasks/{id}/read` | `{last_read_id?}` (default: the latest) → read state |
 | `POST /api/channels/inbox/read`, `POST /api/channels/read-all` | 204 |
 | `PUT /api/tasks/{id}/notify` | `{notify}` → read state |

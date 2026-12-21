@@ -53,7 +53,7 @@ function el(tag, attrs) {
     replaceChildren(...k) { if (k.some(c => c == null || Array.isArray(c))) fail('replaceChildren with ' + k); this.children = k; },
     append(...k) { this.children.push(...k); },
     setAttribute(k, v) { this.attrs[k] = String(v); }, removeAttribute(k) { delete this.attrs[k]; },
-    replaceWith() {}, focus() { doc.activeElement = e; }, blur() {}, scrollIntoView() {},
+    replaceWith() {}, remove() { this.removed = true; }, focus() { doc.activeElement = e; }, blur() {}, scrollIntoView() {},
     addEventListener(ev, fn) { on[ev] = fn; },
     fire(ev, x) { return on[ev] && on[ev]({ preventDefault() {}, stopPropagation() {}, ...x }); },
     querySelector(sel) { return all(e, sel)[0] || null; },
@@ -570,7 +570,7 @@ const rel = chatMessageEl(rm, { first: true });
 const chips = () => rel.querySelectorAll('.chat-reaction').map(c => [c.text, c.attrs.title, c.className.includes('mine')]);
 eq(chips(), [['👀2', '@lead, @coder', false], ['👍', 'You', true]], 'reaction chips');
 if (!rel.querySelector('.chat-react')) fail('no React button');
-eq(rel.querySelector('.chat-actions').children.map(b => b.text), ['✅', '👀', '👍', '☺', '✎'], 'hover toolbar: quick reactions, more, edit');
+eq(rel.querySelector('.chat-actions').children.map(b => b.text), ['✅', '👀', '👍', '☺', '⏰', '✎'], 'hover toolbar: quick reactions, more, remind, edit');
 calls.length = 0;
 replies['POST /api/task-messages/60/reactions'] = { message: { ...rm, reactions: [...rm.reactions, { emoji: '👀', by: ['@lead', '@coder', ''] }] } };
 await rel.querySelectorAll('.chat-quick')[1].fire('click');
@@ -627,5 +627,74 @@ await themeBtn().fire('click');
 eq([themeBtn().text, stored['chat.theme'], 'data-theme' in doc.documentElement.attrs], ['◐', '', false], 'back to the system');
 stored['chat.theme'] = 'bogus';
 eq(chatTheme(), '', 'an unknown theme is the system');
+
+// Reminders about messages (task #593). The presets, from a Wednesday and from a Monday afternoon.
+const wed = new Date(2026, 11, 23, 14, 10);
+eq(reminderPresets(wed).map(p => [p.label, p.at.getTime()]), [
+  ['In 30 minutes', new Date(2026, 11, 23, 14, 40).getTime()], ['In 1 hour', new Date(2026, 11, 23, 15, 10).getTime()],
+  ['In 3 hours', new Date(2026, 11, 23, 17, 10).getTime()], ['Tomorrow at 9:00', new Date(2026, 11, 24, 9).getTime()],
+  ['Next Monday at 9:00', new Date(2026, 11, 28, 9).getTime()]], 'presets on a Wednesday');
+eq(reminderPresets(new Date(2026, 11, 21, 16)).at(-1).at.getTime(), new Date(2026, 11, 28, 9).getTime(), 'next Monday from a Monday is a week on');
+eq(reminderPresets(new Date(2026, 11, 27, 16)).at(-1).at.getTime(), new Date(2026, 11, 28, 9).getTime(), 'next Monday from a Sunday is tomorrow');
+eq(reminderPresets(new Date(2026, 11, 31, 20)).at(3).at.getTime(), new Date(2027, 0, 1, 9).getTime(), 'tomorrow across the year');
+eq([reminderWhen(new Date(2026, 11, 23, 15, 5), wed), reminderWhen(new Date(2026, 11, 24, 9), wed), reminderWhen(new Date(2026, 11, 28, 9), wed),
+  reminderWhen(new Date(2027, 0, 4, 9), wed)], ['today at 15:05', 'tomorrow at 9:00', 'Mon, Dec 28 at 9:00', 'Mon, Jan 4, 2027 at 9:00'], 'when, in words');
+const rOwn = { id: 1, message_id: 70, channel_id: 12, channel: 'ops', thread_id: null, title: 'ops', body: 'look\nat this', remind_at: '2026-12-21T09:00:00', fired_at: '2026-12-21T09:00:00' };
+const rThread = { id: 2, message_id: 81, channel_id: 12, channel: 'ops', thread_id: 90, title: 'Fix it', body: 'in a thread', remind_at: '2026-12-29T09:00:00', fired_at: null };
+const rInbox = { id: 3, message_id: 82, channel_id: null, channel: 'inbox', thread_id: 40, title: 'Loose', body: 'in inbox', remind_at: '2026-12-30T09:00:00', fired_at: null };
+eq([reminderHash(rOwn), reminderHash(rThread), reminderHash(rInbox)], ['#/c/12/m/70', '#/c/12/t/90', '#/c/inbox/t/40'], 'a reminder links to its message');
+eq([reminderWhere(rOwn), reminderWhere(rThread)], ['#ops', '#90 Fix it'], 'where, in words');
+// The sidebar shows Reminders while there are any, the fired counted; the badge and a notification
+// for one that fires.
+const rdata = { channels: [{ id: 12, name: 'ops', unread: 0, hard: 0 }], inbox: { unread: 0, hard: 0 }, threads: [], reminders: [rThread] };
+eq(sidebarEntries(rdata).map(e => [e.name, e.hard]), [['All unreads', 0], ['Threads', 0], ['Reminders', 0], ['inbox', 0], ['ops', 0]], 'Reminders in the sidebar');
+eq(sidebarEntries({ ...rdata, reminders: [] }).map(e => e.name), ['All unreads', 'Threads', 'inbox', 'ops'], 'none: no entry');
+eq(badgeState(rdata), { hard: 0, soft: false }, 'a pending reminder does not notify');
+chat.data = rdata; chat.cur = { view: 'channel', id: 12, thread: 0 }; chat.seenHard = null;
+announceHard();
+const fired = { ...rdata, reminders: [rOwn, rThread] };
+eq(badgeState(fired), { hard: 1, soft: true }, 'a fired one counts');
+eq(sidebarEntries(fired)[2].hard, 1, 'and in the sidebar');
+drawSidebar();
+eq(ids['chat-sidebar'].querySelectorAll('.chat-item').map(i => i.attrs.href).slice(0, 4), ['#/unreads', '#/threads', '#/reminders', '#/c/inbox'], 'drawn above the channels');
+chat.data = fired; notes.length = 0;
+announceHard();
+eq(notes.map(n => [n.title, n.body, n.tag]), [['Reminder: #ops', 'look at this', 'channels-r1']], 'notified once it fires');
+eq(parseChatHash('#/reminders'), { view: 'reminders', id: 0, thread: 0 }, 'reminders address');
+// ⏰ on every message; a preset sets the reminder.
+const listeners = [];
+doc.querySelector = () => null;
+doc.addEventListener = (ev, fn) => listeners.push(fn);
+const rmsg = chatMessageEl({ id: 70, author: 'Ana', body: 'look', created_at: '2026-12-21T10:00:00', reactions: [] }, { first: true });
+const remindBtn = rmsg.querySelector('.chat-remind');
+eq(remindBtn?.text, '⏰', 'remind button');
+await remindBtn.fire('click');
+const rmenu = rmsg.querySelector('.chat-remind-menu');
+eq(rmenu.children.filter(x => x.tag === 'button').map(x => x.text), ['In 30 minutes', 'In 1 hour', 'In 3 hours', 'Tomorrow at 9:00', 'Next Monday at 9:00', 'Custom…'], 'menu');
+calls.length = 0; toasts.length = 0;
+replies['POST /api/task-messages/70/reminders'] = { id: 5 };
+await rmenu.children.find(x => x.text === 'Tomorrow at 9:00').fire('click');
+await new Promise(r => setTimeout(r, 0));
+const tomorrow9 = new Date(); tomorrow9.setDate(tomorrow9.getDate() + 1); tomorrow9.setHours(9, 0, 0, 0);
+eq(calls.filter(c => c[0] === 'POST').map(c => [c[1], c[2]]), [['/api/task-messages/70/reminders', { remind_at: tomorrow9.toISOString() }]], 'sets the reminder');
+eq(toasts, ["I'll remind you tomorrow at 9:00"], 'says when');
+// The Reminders page: the fired under Due (Done, Snooze), the pending under Upcoming (Change, Cancel).
+chat.data = { ...fired, reminders: [rOwn, rThread, rInbox] };
+const remp = remindersPage();
+eq(remp.el.querySelectorAll('.chat-day').map(x => x.text), ['Due', 'Upcoming'], 'sections');
+const rrows = remp.el.querySelectorAll('.chat-reminder');
+eq(rrows.map(r => find(r, x => x.tag === 'a').attrs.href), ['#/c/12/m/70', '#/c/12/t/90', '#/c/inbox/t/40'], 'rows link to the messages');
+eq(rrows.map(r => buttons(r).map(b => b.text)), [['Done', 'Snooze'], ['Change', 'Cancel'], ['Change', 'Cancel']], 'row actions');
+calls.length = 0;
+replies['POST /api/reminders/1/done'] = null; replies['DELETE /api/reminders/2'] = null; replies['PATCH /api/reminders/1'] = {};
+replies['GET /api/channels'] = { channels: [], inbox: { unread: 0, hard: 0 }, projects: [], reminders: [] };
+replies['GET /api/threads'] = [];
+await buttons(rrows[0])[0].fire('click');
+await buttons(rrows[1])[1].fire('click');
+await buttons(rrows[0])[1].fire('click');
+await rrows[0].querySelector('.chat-remind-menu').children.find(x => x.text === 'In 1 hour').fire('click');
+await new Promise(r => setTimeout(r, 0));
+eq(calls.filter(c => c[0] !== 'GET').map(c => [c[0], c[1]]), [['POST', '/api/reminders/1/done'], ['DELETE', '/api/reminders/2'], ['PATCH', '/api/reminders/1']], 'done, cancel, snooze');
+eq(remp.el.querySelector('.chat-empty')?.text, 'No reminders. Hover a message and click ⏰ to be reminded of it.', 'empty once all are done');
 })().catch(e => fail(e.stack));
 `

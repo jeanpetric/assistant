@@ -682,6 +682,15 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-reaction-n { margin-left: 4px; color: var(--muted); font-size: 12px; }
 .chat-react-menu { position: absolute; right: 16px; top: 18px; display: flex; gap: 2px; padding: 3px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; z-index: 5; }
 .chat-react-menu button { padding: 2px 5px; font-size: 16px; }
+.chat-remind-menu { flex-direction: column; align-items: stretch; min-width: 190px; padding: 6px; }
+.chat-remind-menu button { font-size: 14px; text-align: left; padding: 4px 8px; }
+.chat-remind-head { padding: 2px 8px 4px; }
+.chat-reminder { position: relative; }
+.chat-reminder .chat-thread-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-reminder-when { flex: none; min-width: 150px; }
+.chat-reminder-when.fired { color: var(--warn); font-weight: 600; }
+.chat-reminder-actions { display: flex; gap: 4px; flex: none; }
+.chat-reminder .chat-remind-menu { top: 36px; }
 .chat-msg.chat-inbox-row { padding-left: 16px; min-height: 0; }
 .chat-inbox-row.unread .chat-msg-head a { font-weight: 700; }
 .chat-thread-sum { display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; background: transparent; color: var(--accent); border: 1px solid transparent; padding: 2px 6px; font-size: 13px; }

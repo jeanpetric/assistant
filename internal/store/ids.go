@@ -21,6 +21,7 @@ var idTables = map[string]bool{
 	"bots": true, "bot_runs": true, "bot_findings": true,
 	"agents": true, "agent_revisions": true, "teams": true, "agent_proposals": true,
 	"member_wakes": true, "pair_rounds": true, "lead_decisions": true,
+	"message_reminders": true,
 }
 
 // NodeID is the node this database is in sync: 1 unless it joined another.
