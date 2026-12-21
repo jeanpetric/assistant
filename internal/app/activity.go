@@ -389,6 +389,11 @@ func (a *App) workflowSession(ctx context.Context, id int64) bool {
 	return err == nil && sess.Trigger == WorkflowTrigger
 }
 
+// MentionedYou joins who named the user (@jean) and the message in the
+// notification of a mention: "@coder mentioned you: …". The Channels app
+// knows a mention's notification by it.
+const MentionedYou = " mentioned you: "
+
 // pingJean notifies the user of a session's message in Channels that names
 // him (@jean), as Slack does a mention: also in a thread that is done.
 func (a *App) pingJean(ctx context.Context, sessionID int64, body string) {
@@ -400,7 +405,7 @@ func (a *App) pingJean(ctx context.Context, sessionID int64, body string) {
 	if sess.TaskID != 0 {
 		taskID = &sess.TaskID
 	}
-	a.Store.NotifyMention(ctx, taskID, &sess.ID, fmt.Sprintf("%s mentioned you: %s", sess.Title, body))
+	a.Store.NotifyMention(ctx, taskID, &sess.ID, sess.Title+MentionedYou+body)
 }
 
 // tagJean makes sure the body tags the user, so a message that would have
