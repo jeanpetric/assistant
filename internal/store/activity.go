@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -35,18 +36,22 @@ type TaskMessage struct {
 	// Proposal is the agent proposal the message carries as a card, if any
 	// (filled in by the API's channel and thread views).
 	Proposal *AgentProposal `json:"proposal,omitempty"`
+	// Reactions are the emoji the user put on the message, in the order
+	// added. ✅ (Done) retires the message's task (see app.React).
+	Reactions []string `json:"reactions"`
 }
 
 const taskMessageCols = `m.id, m.task_id, m.session_id, m.author, COALESCE(s.title, ''),
 	CASE WHEN s.node_id != (SELECT node_id FROM sync_node WHERE id = 1)
-		THEN CASE WHEN s.node_name != '' THEN s.node_name ELSE 'node ' || s.node_id END ELSE '' END, m.body, m.question, m.answered_at, m.created_at, m.thread_task_id, m.anchored
+		THEN CASE WHEN s.node_name != '' THEN s.node_name ELSE 'node ' || s.node_id END ELSE '' END, m.body, m.question, m.answered_at, m.created_at, m.thread_task_id, m.anchored, m.reactions
 	FROM task_messages m LEFT JOIN sessions s ON s.id = m.session_id`
 
 func scanTaskMessage(row interface{ Scan(...any) error }) (TaskMessage, error) {
 	var x TaskMessage
 	var sess, answered, thread sql.NullInt64
 	var created int64
-	if err := row.Scan(&x.ID, &x.TaskID, &sess, &x.Author, &x.SessionTitle, &x.SessionNode, &x.Body, &x.Question, &answered, &created, &thread, &x.Anchored); err != nil {
+	var reactions string
+	if err := row.Scan(&x.ID, &x.TaskID, &sess, &x.Author, &x.SessionTitle, &x.SessionNode, &x.Body, &x.Question, &answered, &created, &thread, &x.Anchored, &reactions); err != nil {
 		if err == sql.ErrNoRows {
 			err = ErrNotFound
 		}
@@ -54,6 +59,10 @@ func scanTaskMessage(row interface{ Scan(...any) error }) (TaskMessage, error) {
 	}
 	x.SessionID, x.AnsweredAt, x.CreatedAt = fromNullID(sess), fromNullMillis(answered), fromMillis(created)
 	x.ThreadTaskID = fromNullID(thread)
+	x.Reactions = []string{}
+	if err := json.Unmarshal([]byte(reactions), &x.Reactions); err != nil || x.Reactions == nil {
+		x.Reactions = []string{}
+	}
 	return x, nil
 }
 
@@ -192,4 +201,37 @@ func (s *Store) EditTaskMessage(ctx context.Context, id int64, sessionID *int64,
 		return m, err
 	}
 	return s.TaskMessage(ctx, id)
+}
+
+// Done is the reaction that marks a message's task done and retires it.
+const Done = "✅"
+
+// ToggleReaction puts the emoji on the message, or takes it off when it is
+// there already; added says which.
+func (s *Store) ToggleReaction(ctx context.Context, id int64, emoji string) (m TaskMessage, added bool, err error) {
+	emoji = strings.TrimSpace(emoji)
+	if emoji == "" || len(emoji) > 32 || strings.ContainsAny(emoji, " \t\n") {
+		return m, false, ChannelError{"emoji is required: one emoji"}
+	}
+	if m, err = s.TaskMessage(ctx, id); err != nil {
+		return m, false, err
+	}
+	next := make([]string, 0, len(m.Reactions)+1)
+	added = true
+	for _, r := range m.Reactions {
+		if r == emoji {
+			added = false
+			continue
+		}
+		next = append(next, r)
+	}
+	if added {
+		next = append(next, emoji)
+	}
+	b, _ := json.Marshal(next)
+	if _, err = s.db.ExecContext(ctx, `UPDATE task_messages SET reactions = ? WHERE id = ?`, string(b), id); err != nil {
+		return m, false, err
+	}
+	m, err = s.TaskMessage(ctx, id)
+	return m, added, err
 }

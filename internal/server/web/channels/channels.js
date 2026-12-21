@@ -307,12 +307,55 @@ function chatMessageEl(m, { first, onThread, onReply, isNew }) {
     m.proposal ? proposalCard(m.proposal) : null);
   el.msgId = m.id;
   el.startEdit = () => startEdit(m, el, body);
+  const reactions = m.id ? reactionsEl(m) : null;
+  if (reactions) el.append(reactions);
   const reply = onReply && m.id ? h('button', { class: 'ghost small chat-reply', title: 'Reply in thread',
     onclick: () => m.thread_task_id ? onThread(m.thread_task_id) : onReply(m) }, 'Reply in thread') : null;
   const edit = isMine(m) && m.id && !m.thread_task_id
     ? h('button', { class: 'ghost small chat-edit', title: 'Edit (↑ in an empty message box)', onclick: () => el.startEdit() }, 'Edit') : null;
-  if (reply || edit) el.append(h('div', { class: 'chat-actions' }, reply, edit));
+  const react = m.id ? h('button', { class: 'ghost small chat-react', title: 'React (✅ marks the task done and retires it)',
+    onclick: e => { e.stopPropagation(); reactionPicker(el, m, reactions); } }, '☺') : null;
+  if (reply || edit || react) el.append(h('div', { class: 'chat-actions' }, react, reply, edit));
   return el;
+}
+
+// The emoji offered to react with; ✅ marks the message's task done and retires it (archives it).
+const REACTIONS = ['✅', '👍', '👀', '❤️', '🎉', '🙏'];
+
+// The message's reactions as chips: clicking one takes it off.
+function reactionsEl(m) {
+  const row = h('div', { class: 'chat-reactions' });
+  row.draw = () => {
+    row.replaceChildren(...(m.reactions || []).map(e => h('button', {
+      class: 'chat-reaction' + (e === '✅' ? ' done' : ''), title: e === '✅' ? 'Done: take it off to bring the task back' : 'Take it off',
+      onclick: () => toggleReaction(m, e, row),
+    }, e)));
+    row.classList.toggle('hidden', !(m.reactions || []).length);
+  };
+  row.draw();
+  return row;
+}
+
+// A small menu of emoji on the message; picking one toggles it there.
+function reactionPicker(msgEl, m, row) {
+  document.querySelector('.chat-react-menu')?.remove();
+  const menu = h('div', { class: 'chat-react-menu' }, ...REACTIONS.map(e => h('button', {
+    class: 'ghost', title: e === '✅' ? 'Done: marks the task done and retires it' : '',
+    onclick: ev => { ev.stopPropagation(); menu.remove(); toggleReaction(m, e, row); },
+  }, e)));
+  msgEl.append(menu);
+  setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }));
+}
+
+// Puts the emoji on the message or takes it off; a ✅ that retired or brought back a task says so.
+async function toggleReaction(m, emoji, row) {
+  let res;
+  try { res = await api('POST', `/api/task-messages/${m.id}/reactions`, { emoji }); } catch (_) { return; }
+  m.reactions = res.message.reactions;
+  row.draw();
+  if (res.retired) toast(`#${res.retired} is done and archived`);
+  else if (res.restored) toast(`#${res.restored} is back on the board`);
+  if (res.retired || res.restored) refreshChat();
 }
 
 // A message starting a thread shows it: replies, the last one's time and its task's status.

@@ -489,5 +489,22 @@ replies['GET /api/sessions?task_id=90'] = [];
 replies['GET /api/tasks/90/members'] = [];
 const tp = await threadPanel(90);
 eq(tp.el.querySelectorAll('.chat-reply').length, 0, 'no nesting');
+
+// Reactions: chips under the message; ✅ retires the task and says so, taking it off brings it back.
+const rm = { id: 60, task_id: 90, author: '', body: 'done here', created_at: '2026-12-21T10:04:00', reactions: ['👍'] };
+const rel = chatMessageEl(rm, { first: true });
+const chips = () => rel.querySelectorAll('.chat-reaction').map(c => c.text);
+eq(chips(), ['👍'], 'reaction chips');
+if (!rel.querySelector('.chat-react')) fail('no React button');
+eq(chatMessageEl({ body: 'local', created_at: '2026-12-21T10:04:00' }, {}).querySelectorAll('.chat-react').length, 0, 'no React without an id');
+replies['POST /api/task-messages/60/reactions'] = { message: { ...rm, reactions: ['👍', '✅'] }, retired: 90 };
+calls.length = 0; toasts.length = 0;
+await toggleReaction(rm, '✅', rel.querySelector('.chat-reactions'));
+eq(calls.filter(c => c[0] === 'POST').map(c => [c[1], c[2]]), [['/api/task-messages/60/reactions', { emoji: '✅' }]], 'react posts');
+eq([chips(), toasts], [['👍', '✅'], ['#90 is done and archived']], 'retired');
+replies['POST /api/task-messages/60/reactions'] = { message: { ...rm, reactions: ['👍'] }, restored: 90 };
+toasts.length = 0;
+await rel.querySelectorAll('.chat-reaction')[1].fire('click');
+eq([chips(), toasts], [['👍'], ['#90 is back on the board']], 'restored');
 })().catch(e => fail(e.stack));
 `

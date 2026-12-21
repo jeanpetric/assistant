@@ -75,6 +75,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/tasks/{id}/messages", s.postTaskMessage)
 	m.HandleFunc("PATCH /api/task-messages/{id}", s.editTaskMessage)
 	m.HandleFunc("POST /api/task-messages/{id}/thread", s.replyInThread)
+	m.HandleFunc("POST /api/task-messages/{id}/reactions", s.react)
 	m.HandleFunc("GET /api/tasks/{id}/slack", s.listSlack)
 	m.HandleFunc("POST /api/tasks/{id}/slack", s.connectSlack)
 	m.HandleFunc("GET /api/tasks/{id}/workflow", s.getTaskWorkflow)

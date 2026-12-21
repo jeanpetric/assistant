@@ -639,6 +639,11 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-actions { position: absolute; right: 12px; bottom: 2px; display: flex; gap: 4px; visibility: hidden; }
 .chat-msg:hover .chat-actions { visibility: visible; }
 .chat-edit-box { width: 100%; }
+.chat-reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.chat-reaction { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0 8px; font-size: 13px; line-height: 20px; }
+.chat-reaction.done { border-color: var(--accent); }
+.chat-react-menu { position: absolute; right: 0; bottom: 26px; display: flex; gap: 2px; padding: 3px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; z-index: 5; }
+.chat-react-menu button { padding: 2px 5px; font-size: 16px; }
 .chat-inbox-row.unread .chat-msg-head a { font-weight: 700; }
 .chat-thread-sum { display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; background: transparent; color: var(--accent); border: 1px solid transparent; padding: 2px 6px; font-size: 13px; }
 .chat-thread-sum:hover { border-color: var(--border); background: var(--surface); }

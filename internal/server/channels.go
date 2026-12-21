@@ -77,6 +77,30 @@ func (s *Server) editTaskMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, m)
 }
 
+// react toggles the user's emoji on a message ({emoji}); ✅ retires the
+// message's task (see app.React) → {message, retired?, restored?}. Reactions
+// are the user's alone: no MCP tool puts one.
+func (s *Server) react(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		Emoji string `json:"emoji"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	x, err := s.app.React(r.Context(), id, in.Emoji)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, x)
+}
+
 // replyInThread replies in thread to a channel's message: the thread it
 // starts, made by this first reply if it has none (see app.ReplyInThread)
 // → {task_id, message}.

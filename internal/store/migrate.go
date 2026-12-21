@@ -1122,6 +1122,9 @@ CREATE INDEX lead_decisions_thread ON lead_decisions(thread_id, id);
 UPDATE task_messages SET answered_at = created_at
 	WHERE author = 'Workflow' AND session_id IS NULL AND question AND answered_at IS NULL;
 `,
+	// The emoji the user puts on a message, a JSON array; ✅ retires the
+	// message's task. Every message so far has none.
+	`ALTER TABLE task_messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '[]';`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply
