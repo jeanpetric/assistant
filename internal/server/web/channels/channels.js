@@ -954,14 +954,21 @@ function memberList(taskId) {
     members = new Set(ms.map(m => m.handle));
     if (j !== shown || force) { shown = j; draw(ms); }
   };
+  const hide = () => {
+    el.classList.add('hidden');
+    if (chat.closePopover === hide) chat.closePopover = null;
+  };
+  // Esc closes it: in its own box, and anywhere else through chatEscape.
+  el.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hide(); } });
   const toggle = async () => {
-    el.classList.toggle('hidden');
-    if (el.classList.contains('hidden')) return;
+    if (!el.classList.contains('hidden')) { hide(); return; }
+    el.classList.remove('hidden');
+    chat.closePopover = hide;
     input.focus();
     picker.update();
   };
   draw([]);
-  return { el, count, toggle, reload };
+  return { el, count, toggle, hide, reload };
 }
 
 // An agent proposal on a message: what would be made or changed, and Create / Edit / Dismiss.
@@ -1166,6 +1173,7 @@ async function chatRoute() {
     if (key !== chat.pageKey) {
       chat.pageKey = key;
       chat.page = null;
+      chat.closePopover = null; // the old page's popover goes with it
       const page = await (r.view === 'unreads' ? unreadsPage() : r.view === 'threads' ? threadsPage() : r.view === 'search' ? searchPage(r.q)
         : r.view === 'agents' ? agentsPage(r.id) : channelPage(r.id));
       if (seq !== chat.seq) return;
@@ -1277,6 +1285,8 @@ function toggleThreadPanel() {
 }
 
 async function chatEscape() {
+  // An open popover (the members) closes first, and nothing else happens.
+  if (chat.closePopover) { chat.closePopover(); return; }
   if (chat.panel) location.hash = chatHashOf(chat.cur, 0);
   if (chat.page) await chat.page.markRead();
   document.activeElement?.blur?.();

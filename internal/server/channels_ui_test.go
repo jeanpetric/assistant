@@ -377,6 +377,17 @@ inviteInput.value = '@qa';
 calls.length = 0;
 await find(pop, x => x.tag === 'button' && x.text === 'Invite').fire('click');
 eq(calls[0], ['POST', '/api/tasks/10/members', { handle: '@qa' }], 'Invite');
+// Esc closes the popover: in its invite box, and anywhere else, without marking read.
+await pop.fire('keydown', { key: 'Escape' });
+eq(pop.classList.contains('hidden'), true, 'Esc in the popover closes it');
+await membersBtn.fire('click');
+chat.page = p;
+calls.length = 0;
+await chatEscape();
+eq([pop.classList.contains('hidden'), calls.length], [true, 0], 'Esc elsewhere closes the popover first');
+await membersBtn.fire('click');
+await membersBtn.fire('click');
+eq([pop.classList.contains('hidden'), chat.closePopover], [true, null], 'the button closes it too');
 
 // @-mentions in the message box.
 eq(mentionAt('hi @co', 6), { start: 3, query: 'co' }, 'mention at caret');
