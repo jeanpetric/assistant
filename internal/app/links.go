@@ -101,5 +101,7 @@ func (a *App) recordPR(ctx context.Context, taskID int64, prs openedPRs) {
 	t.Fields = map[string]string{"pull_request": add["pull_request"]}
 	if err := a.Store.UpdateTask(ctx, t); err != nil {
 		log.Printf("task %d: record PR: %v", taskID, err)
+		return
 	}
+	a.memberEvent(ctx, taskID, "PR opened: "+add["pull_request"])
 }

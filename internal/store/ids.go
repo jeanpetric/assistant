@@ -20,6 +20,7 @@ var idTables = map[string]bool{
 	"workflows": true, "workflow_runs": true, "workflow_steps": true,
 	"bots": true, "bot_runs": true, "bot_findings": true,
 	"agents": true, "agent_revisions": true, "teams": true, "agent_proposals": true,
+	"member_wakes": true,
 }
 
 // NodeID is the node this database is in sync: 1 unless it joined another.

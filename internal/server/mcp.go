@@ -440,6 +440,20 @@ func (s *Server) mcpTools() []mcpTool {
 			call:        byID("GET", "/api/tasks/%d/members", "task_id", false),
 		},
 		{
+			Name: "list_wakes",
+			Description: "Why members of a channel or thread stepped in or stayed quiet, newest first (100): reason (attention: its attention call decided; mention; followed: Jean wrote in a thread it works in; capped: past a daily cap), " +
+				"engage, why, the attention call's cost_usd, the session that worked, upto_message_id. A channel's include its threads'.",
+			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pChannelTask, "agent_id": prop("integer", "Only this agent's")}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				id, err := a.id("task_id")
+				if err != nil {
+					return "", "", nil, err
+				}
+				q, err := a.query("agent_id")
+				return "GET", fmt.Sprintf("/api/tasks/%d/wakes%s", id, q), nil, err
+			},
+		},
+		{
 			Name: "invite_member",
 			Description: "Add an agent or a team to a channel or a thread, as the user's /invite does: a team adds each of its agents on its own (again: only the missing ones). " +
 				"A line in the channel says who joined.",

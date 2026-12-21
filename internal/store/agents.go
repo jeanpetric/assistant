@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -110,7 +111,8 @@ const agentCols = `a.id, a.handle, a.name, a.role, a.instructions, a.model, a.sk
 	a.daily_turns, a.created_at, a.updated_at, COALESCE((SELECT MAX(r.id) FROM agent_revisions r WHERE r.agent_id = a.id), 0),
 	(SELECT COUNT(*) FROM channel_members m WHERE m.agent_id = a.id),
 	(SELECT COUNT(*) FROM sessions x WHERE x.trigger = 'agent:' || a.id),
-	COALESCE((SELECT SUM(x.cost_usd) FROM sessions x WHERE x.trigger = 'agent:' || a.id), 0)`
+	COALESCE((SELECT SUM(x.cost_usd) FROM sessions x WHERE x.trigger = 'agent:' || a.id), 0) +
+		COALESCE((SELECT SUM(w.cost_usd) FROM member_wakes w WHERE w.agent_id = a.id), 0)`
 
 func scanAgent(sc interface{ Scan(...any) error }) (Agent, error) {
 	var x Agent
@@ -899,4 +901,134 @@ func (s *Store) DecideProposal(ctx context.Context, id int64, apply bool, edited
 		return p, err
 	}
 	return s.Proposal(ctx, id)
+}
+
+// ---- wakes ----
+
+// Why a member was woken (or passed over) on new messages.
+const (
+	WakeAttention = "attention" // its attention call decided
+	WakeMention   = "mention"   // its handle or team's was in a message
+	WakeFollowed  = "followed"  // the user wrote in a thread it works in
+	WakeCapped    = "capped"    // it would have worked, past a daily cap
+)
+
+// MemberWake is a member woken, or passed over, on new messages of a
+// channel or thread (TaskID; ChannelID its channel) up to a message.
+type MemberWake struct {
+	ID            int64     `json:"id"`
+	AgentID       int64     `json:"agent_id"`
+	TaskID        int64     `json:"task_id"`
+	ChannelID     int64     `json:"channel_id"`
+	UptoMessageID int64     `json:"upto_message_id"`
+	Reason        string    `json:"reason"`
+	Engage        bool      `json:"engage"`
+	Why           string    `json:"why"`
+	CostUSD       float64   `json:"cost_usd"`
+	SessionID     *int64    `json:"session_id"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// AddWake logs a wake.
+func (s *Store) AddWake(ctx context.Context, w MemberWake) (MemberWake, error) {
+	id, err := s.insert(ctx, "member_wakes", `INSERT INTO member_wakes (id, agent_id, task_id, channel_id, upto_message_id, reason, engage, why,
+		cost_usd, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		w.AgentID, w.TaskID, w.ChannelID, w.UptoMessageID, w.Reason, boolInt(w.Engage), w.Why, w.CostUSD, w.SessionID, s.ts())
+	w.ID = id
+	return w, err
+}
+
+// Wakes lists a member's latest wakes in a channel or thread (agentID 0:
+// every member's), newest first.
+func (s *Store) Wakes(ctx context.Context, taskID, agentID int64, limit int) ([]MemberWake, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, agent_id, task_id, channel_id, upto_message_id, reason, engage, why, cost_usd, session_id, created_at
+		FROM member_wakes WHERE (task_id = ?1 OR channel_id = ?1) AND (?2 = 0 OR agent_id = ?2) ORDER BY id DESC LIMIT ?3`, taskID, agentID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MemberWake{}
+	for rows.Next() {
+		var w MemberWake
+		var sess sql.NullInt64
+		var created int64
+		if err := rows.Scan(&w.ID, &w.AgentID, &w.TaskID, &w.ChannelID, &w.UptoMessageID, &w.Reason, &w.Engage, &w.Why, &w.CostUSD, &sess, &created); err != nil {
+			return nil, err
+		}
+		w.SessionID, w.CreatedAt = fromNullID(sess), fromMillis(created)
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// WorkSince counts the full turns members were given since a time: one
+// agent's (channelID 0) or a channel's (agentID 0).
+func (s *Store) WorkSince(ctx context.Context, agentID, channelID int64, since time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM member_wakes WHERE engage = 1 AND created_at >= ?
+		AND (?2 = 0 OR agent_id = ?2) AND (?3 = 0 OR channel_id = ?3)`, since.UnixMilli(), agentID, channelID).Scan(&n)
+	return n, err
+}
+
+// SeenUpto is the latest message a member was given to work on in a
+// channel or thread; 0 if none.
+func (s *Store) SeenUpto(ctx context.Context, agentID, taskID int64) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(upto_message_id), 0) FROM member_wakes WHERE agent_id = ? AND task_id = ? AND engage = 1`,
+		agentID, taskID).Scan(&n)
+	return n, err
+}
+
+// MemberSession is a member's current session on a task: the latest of its
+// sessions there not handed off; ErrNotFound if none.
+func (s *Store) MemberSession(ctx context.Context, agentID, taskID int64) (Session, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT x.id FROM sessions x WHERE x.task_id = ? AND x.trigger = ?
+		AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.parent_id = x.id) ORDER BY x.id DESC LIMIT 1`,
+		taskID, fmt.Sprintf("%s%d", AgentTrigger, agentID)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, err
+	}
+	return s.Session(ctx, id)
+}
+
+// AgentOfSession is the agent whose member session this is; 0 if none.
+func AgentOfSession(sess Session) int64 {
+	id, err := strconv.ParseInt(strings.TrimPrefix(sess.Trigger, AgentTrigger), 10, 64)
+	if !strings.HasPrefix(sess.Trigger, AgentTrigger) || err != nil {
+		return 0
+	}
+	return id
+}
+
+// Membership is who is woken by messages of a task: the members of the
+// task, and of its channel if it is a thread. Each agent once (the
+// thread's membership first), with the channel the task is in.
+func (s *Store) Membership(ctx context.Context, taskID int64) (channelID int64, members []ChannelMember, err error) {
+	t, err := s.Task(ctx, taskID)
+	if err != nil {
+		return 0, nil, err
+	}
+	switch {
+	case t.Kind == KindChannel:
+		channelID = t.ID
+	case t.ParentID != nil:
+		channelID = *t.ParentID
+	default:
+		return 0, nil, nil
+	}
+	members, err = s.ChannelMembers(ctx, taskID)
+	if err != nil || channelID == taskID {
+		return channelID, members, err
+	}
+	more, err := s.ChannelMembers(ctx, channelID)
+	for _, m := range more {
+		if !slices.ContainsFunc(members, func(x ChannelMember) bool { return x.AgentID == m.AgentID }) {
+			members = append(members, m)
+		}
+	}
+	return channelID, members, err
 }

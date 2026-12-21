@@ -179,6 +179,12 @@ func TestAgentsMCP(t *testing.T) {
 	if text := call("list_members", map[string]any{"task_id": ch.ID}); !strings.Contains(text, `"team_handle":"@research"`) {
 		t.Fatalf("list_members: %s", text)
 	}
+	if _, err := c.app.Store.AddWake(t.Context(), store.MemberWake{AgentID: a.ID, TaskID: ch.ID, ChannelID: ch.ID, UptoMessageID: 1, Reason: store.WakeAttention, Why: "not mine", CostUSD: 0.01}); err != nil {
+		t.Fatal(err)
+	}
+	if text := call("list_wakes", map[string]any{"task_id": ch.ID, "agent_id": a.ID}); !strings.Contains(text, `"why":"not mine"`) {
+		t.Fatalf("list_wakes: %s", text)
+	}
 	call("kick_member", map[string]any{"task_id": ch.ID, "handle": "@researcher"})
 	if text := call("list_members", map[string]any{"task_id": ch.ID}); text != "[]" {
 		t.Fatalf("after kick: %s", text)

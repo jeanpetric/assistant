@@ -108,6 +108,7 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/teams/{id}", s.saveTeam)
 	m.HandleFunc("DELETE /api/teams/{id}", s.deleteTeam)
 	m.HandleFunc("GET /api/tasks/{id}/members", s.listMembers)
+	m.HandleFunc("GET /api/tasks/{id}/wakes", s.listWakes)
 	m.HandleFunc("POST /api/tasks/{id}/members", s.changeMembers)
 	m.HandleFunc("DELETE /api/tasks/{id}/members/{handle}", s.changeMembers)
 	m.HandleFunc("POST /api/tasks/{id}/proposals", s.proposeAgent)

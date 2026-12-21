@@ -134,6 +134,15 @@ type App struct {
 	// hold before it is handed off; 0 is DefaultLeadContextLimit (see router.go).
 	LeadContextLimit int
 	leadHandoffs     map[int64]bool // @lead sessions handed off (or tried); under mu
+
+	// Members' attention (members.go): the model it calls, how long messages
+	// gather into a batch, and the daily caps of full turns (0: the defaults).
+	AttentionModel    string
+	AttentionDelay    time.Duration
+	MemberDailyTurns  int
+	ChannelDailyTurns int
+	attn              map[int64]*attention // batches waiting, by task; under mu
+	afterLead         map[int64][]func()   // members' work waiting for a @lead's turn; under mu
 }
 
 const (
@@ -179,11 +188,14 @@ func (a *App) SyncStatus(ctx context.Context) (SyncStatus, error) {
 }
 
 func New(s *store.Store, r agent.Runner, workdir, mode string) *App {
-	return &App{Store: s, Runner: r, DefaultWorkdir: workdir, DefaultMode: mode, Now: time.Now,
+	a := &App{Store: s, Runner: r, DefaultWorkdir: workdir, DefaultMode: mode, Now: time.Now,
 		running: map[int64]context.CancelCauseFunc{}, turns: map[int64]int64{}, limits: map[int64]agent.RateLimits{}, summarizing: map[int64]context.CancelFunc{},
 		memorizing: map[int64]context.CancelFunc{}, memorizeAgain: map[int64]bool{}, memoryLocks: map[int64]*sync.Mutex{},
 		filling: map[int64]context.CancelFunc{}, slackKick: make(chan struct{}, 1), slackStatus: map[int64]SlackStatus{}, slackOldRead: map[int64]time.Time{},
-		botMinute: time.Minute, botTimedOut: map[int64]bool{}}
+		botMinute: time.Minute, botTimedOut: map[int64]bool{}, attn: map[int64]*attention{}}
+	// Every message added on this node reaches the members' attention.
+	s.SetMessageHook(a.memberMessage)
+	return a
 }
 
 // Wait blocks until all agent turns started so far have finished.
@@ -652,7 +664,7 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 	a.wg.Add(1)
 	a.mu.Unlock()
 
-	if sess.TaskID != 0 {
+	if sess.TaskID != 0 && !IsMemberSession(sess) {
 		a.turnStarts(ctx, sess.TaskID)
 	}
 	// The user's message in a conversation step's session: the step goes on.
@@ -685,6 +697,9 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		// text, and a shell could call the app's API on localhost.
 		if IsBotSession(sess) {
 			a.botTools(bg, sess, &req)
+		}
+		if IsMemberSession(sess) {
+			a.memberTools(bg, sess, &req)
 		}
 		failed := false
 		var wait waitSigns
@@ -782,12 +797,15 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		if sess.Trigger == WorkflowTrigger {
 			a.workflowTurnEnded(bg, sess.ID)
 		}
-		if sess.TaskID != 0 && status != store.StatusInterrupted {
+		if sess.TaskID != 0 && status != store.StatusInterrupted && !IsMemberSession(sess) {
 			a.turnEnded(bg, sess.TaskID)
 		}
 		a.report(bg, sess.ID, turn)
 		if status == store.StatusIdle && done == nil && sess.Trigger == LeadTrigger {
 			a.leadTurnEnded(bg, sess.ID)
+		}
+		if sess.Trigger == LeadTrigger {
+			a.leadDone(sess.ID)
 		}
 	}()
 	return nil

@@ -1,0 +1,531 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jeanpetric/assistant/internal/agent"
+	"github.com/jeanpetric/assistant/internal/store"
+)
+
+// Members follow the channel (channels phase 5): on new messages of a
+// channel or one of its threads, each member's attention (one small model
+// call, no tools) decides whether it is theirs; only then, or when it is
+// @-mentioned, or when the user writes in a thread it works in, its own
+// session (work) gets the new messages and acts.
+
+// Attention's defaults: the model, how long messages gather into one batch,
+// and the full turns a day a member and a channel may take.
+const (
+	DefaultAttentionModel    = "haiku"
+	DefaultAttentionDelay    = 3 * time.Second
+	DefaultMemberDailyTurns  = 30
+	DefaultChannelDailyTurns = 100
+	attentionMessages        = 12  // messages of context an attention call reads
+	attentionRunes           = 600 // of each
+	workContext              = 15  // earlier messages a member's new session is given
+	workNew                  = 30  // new messages a turn is given at most
+)
+
+// SystemAuthor writes the app's lines in channels: who joined or left, and
+// events (a PR opened, a workflow step done, verify).
+const SystemAuthor = MemberAuthor
+
+// AttentionPrompt asks a member's attention whether new messages are its to
+// act on: %[1]s the handle, %[2]s its role, %[3]s its instructions,
+// %[4]s its team's playbook (or ""), %[5]s where, %[6]s the messages.
+const AttentionPrompt = `You decide whether an agent should step in on new messages in a chat. Do not use any tools.
+
+The agent is %[1]s. Role: %[2]s
+
+Its instructions (when it steps in and when not):
+%[3]s
+%[4]s
+Messages in %[5]s, oldest first; those after "--- new ---" are new:
+
+%[6]s
+
+Should %[1]s act on the new messages now? Only if they are its job by its role and instructions, or ask it something. ` +
+	`It stays quiet when the messages are for someone else, when another agent already handles it, or when nothing changed for it. ` +
+	`Messages by %[1]s itself never need it again.
+
+Reply with JSON only: {"engage": true or false, "why": "one short sentence"}`
+
+// MemberStart opens a member's first session in a channel or thread.
+const MemberStart = "You are %s, a member of %s. You were woken: %s."
+
+// MemberWork gives a member's session what is new: where, why, the messages.
+const MemberWork = "[%s] You were woken: %s. New since your last turn, oldest first:\n\n%s"
+
+// MemberNote follows the ActivityNote in a member session's system prompt.
+const MemberNote = `You are %[1]s (%[2]s), an agent member of %[3]s in the user's Channels app, a private Slack-like place where the user, Jean, works with a team of agents. ` +
+	`Your role: %[4]s
+
+## Your instructions (the user edits them; propose changes with propose_agent, agent_id %[5]d)
+
+%[6]s
+%[7]s
+## How members work
+
+You are woken only when a message is yours: your attention decided it, someone wrote your handle, or Jean wrote in a thread you work in. ` +
+	`What you post with post_task_message on task %[8]d (session_id %[9]d) is a message there; the rule above to post at the end of every turn is not yours: post only what is yours to say, short, and nothing when nothing is. ` +
+	`@lead, the channel's router, answers first; add only what is yours, and don't repeat others. ` +
+	`Write @handle to address an agent (findings to whoever fixes them): it wakes them, so only when you need them. ` +
+	`%[10]s%[11]s`
+
+// memberWorkRule is MemberNote's line on starting work.
+const (
+	memberMayStart = `You may start work yourself: create_task with parent_id the channel for a new thread, start_workflow or start_session on it. `
+	memberProposes = `You may not start work yourself (no new tasks, threads, workflows or sessions): when work should start, say so in the thread, and Jean or @lead starts it. `
+)
+
+// startWorkTools are the app's tools a member that may not start work can't use.
+var startWorkTools = []string{"mcp__assistant__create_task", "mcp__assistant__start_workflow", "mcp__assistant__start_session",
+	"mcp__assistant__create_channel", "mcp__assistant__move_to_channel"}
+
+// attention is the batch of new messages of a task waiting for its members.
+type attention struct {
+	msgs []store.TaskMessage
+}
+
+// memberMessage hears of a message added to a task's thread: on a channel
+// or thread with members it joins the batch their attention reads.
+func (a *App) memberMessage(m store.TaskMessage) {
+	if a.SyncRole == RoleHub {
+		return
+	}
+	if _, members, err := a.Store.Membership(context.Background(), m.TaskID); err != nil || len(members) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopping {
+		return
+	}
+	if b, ok := a.attn[m.TaskID]; ok {
+		b.msgs = append(b.msgs, m)
+		return
+	}
+	a.attn[m.TaskID] = &attention{msgs: []store.TaskMessage{m}}
+	delay := a.AttentionDelay
+	if delay <= 0 {
+		delay = DefaultAttentionDelay
+	}
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		time.Sleep(delay)
+		a.mu.Lock()
+		b := a.attn[m.TaskID]
+		delete(a.attn, m.TaskID)
+		stopping := a.stopping
+		a.mu.Unlock()
+		if stopping || b == nil {
+			return
+		}
+		a.wakeMembers(context.Background(), m.TaskID, b.msgs)
+	}()
+}
+
+// wakeMembers gives each member of the task (and of its channel) the new
+// messages: a mention or the user's reply where it works wakes it; else its
+// attention decides.
+func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMessage) {
+	channelID, members, err := a.Store.Membership(ctx, taskID)
+	if err != nil || len(members) == 0 {
+		return
+	}
+	task, err := a.Store.Task(ctx, taskID)
+	if err != nil {
+		return
+	}
+	where := a.whereName(ctx, task, channelID)
+	for _, m := range members {
+		ag, err := a.Store.Agent(ctx, m.AgentID)
+		if err != nil || ag.Paused {
+			continue
+		}
+		if a.pairPaused(ctx, taskID, ag.ID) {
+			continue
+		}
+		theirs := slices.DeleteFunc(slices.Clone(msgs), func(x store.TaskMessage) bool { return a.byAgent(ctx, x, ag.ID) })
+		if len(theirs) == 0 {
+			continue
+		}
+		upto := theirs[len(theirs)-1].ID
+		w := store.MemberWake{AgentID: ag.ID, TaskID: taskID, ChannelID: channelID, UptoMessageID: upto}
+		switch {
+		case mentions(theirs, ag.Handle, m.TeamHandle):
+			w.Reason, w.Engage, w.Why = store.WakeMention, true, "mentioned"
+		case a.followsThread(ctx, task, ag.ID, theirs):
+			w.Reason, w.Engage, w.Why = store.WakeFollowed, true, "Jean wrote in a thread you work in"
+		default:
+			w.Reason = store.WakeAttention
+			w.Engage, w.Why, w.CostUSD, err = a.attend(ctx, ag, m, task, where, theirs)
+			if err != nil {
+				log.Printf("%s attention on task %d: %v", ag.Handle, taskID, err)
+				w.Why = "attention failed: " + err.Error()
+			}
+		}
+		if w.Engage {
+			if reason := a.overCap(ctx, ag, channelID); reason != "" {
+				w.Reason, w.Engage, w.Why = store.WakeCapped, false, reason+" (would have worked: "+w.Why+")"
+			}
+		}
+		if !w.Engage {
+			if _, err := a.Store.AddWake(ctx, w); err != nil {
+				log.Printf("wake: %v", err)
+			}
+			continue
+		}
+		a.work(ctx, ag, task, where, w, theirs[0].ID)
+	}
+}
+
+// whereName names a channel ("#name") or a thread ("thread #N "title" of #name").
+func (a *App) whereName(ctx context.Context, task store.Task, channelID int64) string {
+	if task.ID == channelID {
+		return "#" + task.Title
+	}
+	name := "channel"
+	if ch, err := a.Store.Task(ctx, channelID); err == nil {
+		name = ch.Title
+	}
+	return fmt.Sprintf("thread #%d %q of #%s", task.ID, task.Title, name)
+}
+
+// byAgent tells whether the message was written by one of the agent's own
+// sessions.
+func (a *App) byAgent(ctx context.Context, m store.TaskMessage, agentID int64) bool {
+	if m.SessionID == nil {
+		return false
+	}
+	sess, err := a.Store.Session(ctx, *m.SessionID)
+	return err == nil && store.AgentOfSession(sess) == agentID
+}
+
+// mentions tells whether any message names the handle, or the team's; the
+// app's own lines don't count.
+func mentions(msgs []store.TaskMessage, handles ...string) bool {
+	for _, h := range handles {
+		if h == "" {
+			continue
+		}
+		re := regexp.MustCompile(`(?i)(^|[^\w@-])` + regexp.QuoteMeta(h) + `($|[^\w-])`)
+		for _, m := range msgs {
+			// The app's lines (who joined, events) name agents without calling them.
+			if m.Author != SystemAuthor && re.MatchString(m.Body) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// followsThread: the user wrote in a thread the agent has worked in.
+func (a *App) followsThread(ctx context.Context, task store.Task, agentID int64, msgs []store.TaskMessage) bool {
+	if task.Kind == store.KindChannel || !slices.ContainsFunc(msgs, isUsers) {
+		return false
+	}
+	_, err := a.Store.MemberSession(ctx, agentID, task.ID)
+	return err == nil
+}
+
+func isUsers(m store.TaskMessage) bool { return m.SessionID == nil && m.Author == "" }
+
+// attend asks the member's attention about the new messages.
+func (a *App) attend(ctx context.Context, ag store.Agent, m store.ChannelMember, task store.Task, where string, fresh []store.TaskMessage) (bool, string, float64, error) {
+	all, err := a.Store.TaskMessages(ctx, task.ID)
+	if err != nil {
+		return false, "", 0, err
+	}
+	first := fresh[0].ID
+	var earlier []store.TaskMessage
+	for _, x := range all {
+		if x.ID < first {
+			earlier = append(earlier, x)
+		}
+	}
+	if len(earlier) > attentionMessages-len(fresh) {
+		earlier = earlier[max(0, len(earlier)-(attentionMessages-len(fresh))):]
+	}
+	var b strings.Builder
+	for _, x := range earlier {
+		a.writeMessage(ctx, &b, x, attentionRunes)
+	}
+	b.WriteString("--- new ---\n")
+	for _, x := range fresh {
+		a.writeMessage(ctx, &b, x, attentionRunes)
+	}
+	playbook := ""
+	if m.TeamID != nil {
+		if t, err := a.Store.Team(ctx, *m.TeamID); err == nil && strings.TrimSpace(t.Playbook) != "" {
+			playbook = fmt.Sprintf("\nIts team %s works by this playbook:\n%s\n", t.Handle, t.Playbook)
+		}
+	}
+	instructions := ag.Instructions
+	if strings.TrimSpace(instructions) == "" {
+		instructions = "(none: step in when the messages concern its role)"
+	}
+	model := a.AttentionModel
+	if model == "" {
+		model = DefaultAttentionModel
+	}
+	reply, cost, err := a.ask(ctx, agent.Request{Prompt: fmt.Sprintf(AttentionPrompt, ag.Handle, ag.Role, instructions, playbook, where, b.String()),
+		Workdir: a.DefaultWorkdir, Mode: "plan", Model: model, DisallowedTools: []string{"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "mcp__assistant"}})
+	if err != nil {
+		return false, "", cost, err
+	}
+	engage, why, err := parseAttention(reply)
+	return engage, why, cost, err
+}
+
+// parseAttention reads {"engage": …, "why": …} from an attention reply,
+// which may wrap it in prose or a code fence.
+func parseAttention(reply string) (bool, string, error) {
+	i, j := strings.Index(reply, "{"), strings.LastIndex(reply, "}")
+	if i < 0 || j < i {
+		return false, "", fmt.Errorf("no JSON in the reply %q", firstRunes(reply, 200))
+	}
+	var x struct {
+		Engage *bool  `json:"engage"`
+		Why    string `json:"why"`
+	}
+	if err := json.Unmarshal([]byte(reply[i:j+1]), &x); err != nil || x.Engage == nil {
+		return false, "", fmt.Errorf("bad JSON in the reply %q", firstRunes(reply, 200))
+	}
+	return *x.Engage, strings.TrimSpace(x.Why), nil
+}
+
+// writeMessage renders a message for an agent, one line, cut at max runes.
+func (a *App) writeMessage(ctx context.Context, b *strings.Builder, m store.TaskMessage, max int) {
+	author := messageAuthor(m)
+	if m.SessionID != nil {
+		if sess, err := a.Store.Session(ctx, *m.SessionID); err == nil {
+			if id := store.AgentOfSession(sess); id != 0 {
+				if ag, err := a.Store.Agent(ctx, id); err == nil {
+					author = ag.Handle
+				}
+			}
+		}
+	}
+	fmt.Fprintf(b, "- %s (task_message %d): %s\n", author, m.ID, strings.ReplaceAll(firstRunes(m.Body, max), "\n", " "))
+}
+
+// overCap says why a member may not take another full turn today: its own
+// cap, or its channel's; "" if it may.
+func (a *App) overCap(ctx context.Context, ag store.Agent, channelID int64) string {
+	now := a.Now()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	limit := ag.DailyTurns
+	if limit <= 0 {
+		limit = a.MemberDailyTurns
+	}
+	if limit <= 0 {
+		limit = DefaultMemberDailyTurns
+	}
+	if n, err := a.Store.WorkSince(ctx, ag.ID, 0, day); err == nil && n >= limit {
+		return fmt.Sprintf("%s took its %d turns today", ag.Handle, limit)
+	}
+	climit := a.ChannelDailyTurns
+	if climit <= 0 {
+		climit = DefaultChannelDailyTurns
+	}
+	if n, err := a.Store.WorkSince(ctx, 0, channelID, day); err == nil && n >= climit {
+		return fmt.Sprintf("the channel's members took its %d turns today", climit)
+	}
+	return ""
+}
+
+// work gives the member's session on the task the messages new to it,
+// starting one if it has none that can go on. While the channel's @lead
+// works on the user's message, the member waits for it: @lead answers first.
+func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where string, w store.MemberWake, fromID int64) {
+	if task.Kind == store.KindChannel {
+		if lead, err := a.leadSession(ctx, task.ID); err == nil && a.isRunning(lead.ID) {
+			a.mu.Lock()
+			if a.afterLead == nil {
+				a.afterLead = map[int64][]func(){}
+			}
+			a.afterLead[lead.ID] = append(a.afterLead[lead.ID], func() { a.work(context.Background(), ag, task, where, w, fromID) })
+			a.mu.Unlock()
+			return
+		}
+	}
+	seen, err := a.Store.SeenUpto(ctx, ag.ID, task.ID)
+	if err != nil {
+		log.Printf("%s: %v", ag.Handle, err)
+		return
+	}
+	all, err := a.Store.TaskMessages(ctx, task.ID)
+	if err != nil {
+		log.Printf("%s: %v", ag.Handle, err)
+		return
+	}
+	// New to it: what came since its last turn here (the batch, for a first
+	// one), at most the latest workNew; earlier ones are a new session's context.
+	from := seen
+	if from == 0 {
+		from = fromID - 1
+	}
+	var fresh, earlier []store.TaskMessage
+	for _, x := range all {
+		switch {
+		case x.ID > w.UptoMessageID:
+		case x.ID > from && !a.byAgent(ctx, x, ag.ID):
+			fresh = append(fresh, x)
+		case x.ID <= from:
+			earlier = append(earlier, x)
+		}
+	}
+	if len(fresh) > workNew {
+		fresh = fresh[len(fresh)-workNew:]
+	}
+	var b strings.Builder
+	for _, x := range fresh {
+		a.writeMessage(ctx, &b, x, 4000)
+	}
+	text := fmt.Sprintf(MemberWork, where, w.Why, strings.TrimSpace(b.String()))
+	sess, err := a.Store.MemberSession(ctx, ag.ID, task.ID)
+	if err == nil {
+		if _, err := a.SendMessage(ctx, sess.ID, text); err == nil {
+			w.SessionID = &sess.ID
+			a.logWork(ctx, w)
+			return
+		} else if !errors.Is(err, ErrNoResume) {
+			log.Printf("%s: session %d: %v", ag.Handle, sess.ID, err)
+			return
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		log.Printf("%s: %v", ag.Handle, err)
+		return
+	}
+	if len(earlier) > workContext {
+		earlier = earlier[len(earlier)-workContext:]
+	}
+	var ctxb strings.Builder
+	for _, x := range earlier {
+		a.writeMessage(ctx, &ctxb, x, 1000)
+	}
+	prompt := fmt.Sprintf(MemberStart, ag.Handle, where, w.Why)
+	if task.Kind != store.KindChannel {
+		prompt += "\n\n" + a.TaskBrief(ctx, task)
+	}
+	if ctxb.Len() > 0 {
+		prompt += "\n\nEarlier messages, oldest first:\n\n" + strings.TrimSpace(ctxb.String())
+	}
+	prompt += "\n\n---\n\n" + text
+	started, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Title: ag.Handle, Trigger: fmt.Sprintf("%s%d", store.AgentTrigger, ag.ID),
+		Model: ag.Model, Prompt: prompt})
+	if err != nil {
+		log.Printf("%s: start: %v", ag.Handle, err)
+		return
+	}
+	_ = a.Store.SetMemberSession(ctx, task.ID, ag.ID, &started.ID)
+	w.SessionID = &started.ID
+	a.logWork(ctx, w)
+}
+
+func (a *App) logWork(ctx context.Context, w store.MemberWake) {
+	w.Engage = true
+	if _, err := a.Store.AddWake(ctx, w); err != nil {
+		log.Printf("wake: %v", err)
+	}
+}
+
+// leadDone runs what waited for a @lead's turn to end: members that engage on
+// the user's message speak after @lead.
+func (a *App) leadDone(sessionID int64) {
+	a.mu.Lock()
+	fns := a.afterLead[sessionID]
+	delete(a.afterLead, sessionID)
+	a.mu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+// memberNote is MemberNote for a member's session; "" if the agent is gone.
+func (a *App) memberNote(ctx context.Context, sess store.Session, task store.Task) string {
+	ag, err := a.Store.Agent(ctx, store.AgentOfSession(sess))
+	if err != nil {
+		return ""
+	}
+	channelID := task.ID
+	if task.ParentID != nil {
+		channelID = *task.ParentID
+	}
+	where := a.whereName(ctx, task, channelID)
+	playbook := ""
+	if m, err := a.Store.ChannelMember(ctx, task.ID, ag.ID); err == nil && m.TeamID != nil {
+		playbook = a.playbookOf(ctx, *m.TeamID)
+	} else if m, err := a.Store.ChannelMember(ctx, channelID, ag.ID); err == nil && m.TeamID != nil {
+		playbook = a.playbookOf(ctx, *m.TeamID)
+	}
+	rule := memberProposes
+	if ag.CanStartWork {
+		rule = memberMayStart
+	}
+	skills := ""
+	if len(ag.Skills) > 0 {
+		var names []string
+		for _, id := range ag.Skills {
+			if sk, err := a.Store.Skill(ctx, id); err == nil {
+				names = append(names, fmt.Sprintf("%s (skill %d)", sk.Name, sk.ID))
+			}
+		}
+		if len(names) > 0 {
+			skills = "Your work is done by your skills: " + strings.Join(names, ", ") + ". When you act, follow the fitting skill (list_skills gives its instructions). "
+		}
+	}
+	instructions := ag.Instructions
+	if strings.TrimSpace(instructions) == "" {
+		instructions = "(none yet)"
+	}
+	return fmt.Sprintf(MemberNote, ag.Handle, ag.Name, where, ag.Role, ag.ID, instructions, playbook, task.ID, sess.ID, rule, skills)
+}
+
+func (a *App) playbookOf(ctx context.Context, teamID int64) string {
+	t, err := a.Store.Team(ctx, teamID)
+	if err != nil || strings.TrimSpace(t.Playbook) == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n## Your team %s's playbook\n\n%s\n", t.Handle, t.Playbook)
+}
+
+// memberTools keeps a member that may not start work from the tools that do.
+func (a *App) memberTools(ctx context.Context, sess store.Session, req *agent.Request) {
+	ag, err := a.Store.Agent(ctx, store.AgentOfSession(sess))
+	if err != nil || ag.CanStartWork {
+		return
+	}
+	req.DisallowedTools = append(req.DisallowedTools, startWorkTools...)
+}
+
+// memberEvent posts an event in a thread (a PR opened, a workflow step done)
+// as a message its members' attention reads; nothing on a task without
+// members.
+func (a *App) memberEvent(ctx context.Context, taskID int64, body string) {
+	if a.SyncRole == RoleHub {
+		return
+	}
+	if _, members, err := a.Store.Membership(ctx, taskID); err != nil || len(members) == 0 {
+		return
+	}
+	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: taskID, Author: SystemAuthor, Body: body}); err != nil {
+		log.Printf("task %d: event: %v", taskID, err)
+	}
+}
+
+// pairPaused tells whether the agent is held in the thread (see limits).
+func (a *App) pairPaused(ctx context.Context, taskID, agentID int64) bool { return false }
+
+// IsMemberSession tells whether the session is a channel member's.
+func IsMemberSession(sess store.Session) bool { return store.AgentOfSession(sess) != 0 }

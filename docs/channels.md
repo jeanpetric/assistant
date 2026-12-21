@@ -168,6 +168,42 @@ who follow the conversation and step in when it is their job.
   the session hears your decision. A confirmed proposal is a revision with source `proposal`.
   `create_agent` / `update_agent` change agents at once (for sessions you ask directly).
 
+### How members follow a channel
+
+Every message added on this computer to a channel or a thread with members (yours, sessions',
+Slack's, the app's lines) joins a batch; 3 s after the first one the batch goes to each member
+of the thread and of its channel (once each), except paused agents:
+
+- **A mention** of its handle, or of the team it came with (`@coding`), wakes it. The app's own
+  lines (who joined, events) don't count as mentions.
+- **Your message in a thread it has worked in** wakes it.
+- **Otherwise its attention decides:** one call of a small model (`haiku`, no tools, `claude -p`)
+  with its role, its instructions, its team's playbook and the last 12 messages, the new ones
+  marked, answering `{"engage": bool, "why": "…"}`.
+- Its own messages never reach it.
+
+Woken, the member **works**: its session on that channel or thread (trigger `agent:<id>`, titled
+with its handle) gets `[where] You were woken: why. New since your last turn: …`; a first one
+starts with the thread's brief and the earlier messages. Its system prompt says who it is (role,
+instructions, playbook, skills) and how members behave: post only what is theirs, short, `@lead`
+first, address findings with `@handle`. An agent that may not start work can't use
+`create_task`, `start_workflow`, `start_session`, `create_channel`, `move_to_channel`: it says
+what should start, and you or `@lead` start it. Members' turns don't change a thread's status.
+
+- **`@lead` answers first:** when a member engages on your message in a channel while `@lead`
+  works on it, the member's turn waits until `@lead`'s ends.
+- **Daily caps:** 30 full turns a day for a member (its `daily_turns`), 100 for a channel's
+  members together; past them it is passed over (`capped`).
+- **Every wake is logged** (`member_wakes`: reason `attention`, `mention`, `followed` or
+  `capped`, engage, why, the attention call's cost, the session): `GET /api/tasks/{id}/wakes`,
+  MCP `list_wakes`. An agent's cost on the Agents page includes its attention calls.
+- **Events** are lines in a thread with members, by *Channels*: `PR opened: <url>` when a session
+  on the thread opens one, and `Workflow step "<name>": pass|fail. <summary>` when a step of its
+  workflow ends.
+
+Attention runs on the computer where the message was written; messages that arrive by sync
+wake nobody.
+
 ## What is what
 
 - **Channel**: a task of kind `channel`. Its title is its name, its description its topic.
@@ -277,6 +313,7 @@ come by sync.
 | `GET /api/teams`, `POST /api/teams`, `PUT`/`DELETE /api/teams/{id}` | teams; `POST {handle, template: true}` makes a built-in team → `{team, created, missing_skills}` |
 | `GET /api/tasks/{id}/members` | the agents of a channel or thread: `[{channel_id, agent_id, handle, name, role, paused, team_id, team_handle, session_id, joined_at}]` |
 | `POST /api/tasks/{id}/members`, `DELETE /api/tasks/{id}/members/{handle}` | `{handle, session_id?}` invite / kick an agent or a team → `{agents, team, posted}` |
+| `GET /api/tasks/{id}/wakes` | `?agent_id=` → the latest 100 wakes of the members of a channel (its threads' too) or thread, newest first |
 | `POST /api/tasks/{id}/proposals` | `{session_id, agent_id?, agent, reason?, body?}` a card on the task's thread → the proposal (201); an edit's `agent` has only what changes |
 | `GET /api/proposals/{id}`, `POST /api/proposals/{id}` | `{apply, agent?}` confirms (with your edits) or dismisses a pending proposal |
 
@@ -289,5 +326,5 @@ MCP: `create_task` and `update_task` take `parent_id` and `session_id`; `list_ch
 `create_channel`, `get_channel_messages`, `get_thread`, `list_threads`, `mark_read`,
 `set_notify`, `follow_thread`, `move_to_channel` map to the routes above; `edit_task_message`
 edits a session's own message; `list_agents`, `create_agent`, `update_agent`, `propose_agent`,
-`list_teams`, `create_team`, `update_team`, `list_members`, `invite_member`, `kick_member` the
-agents' routes.
+`list_teams`, `create_team`, `update_team`, `list_members`, `invite_member`, `kick_member`,
+`list_wakes` the agents' routes.

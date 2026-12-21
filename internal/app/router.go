@@ -214,7 +214,7 @@ func (a *App) threadSession(ctx context.Context, task store.Task) (*store.Sessio
 		return nil, err
 	}
 	for _, s := range sessions {
-		if s.ChildID != nil || s.Trigger == ReviewTrigger || IsBotSession(s) {
+		if s.ChildID != nil || s.Trigger == ReviewTrigger || IsBotSession(s) || IsMemberSession(s) {
 			continue
 		}
 		return &s, nil
@@ -248,6 +248,8 @@ func (a *App) threadEvent(ctx context.Context, taskID int64, what string) {
 // connection's session gets its own (see slackNote).
 func (a *App) routerNote(ctx context.Context, sess store.Session, task store.Task) string {
 	switch {
+	case IsMemberSession(sess):
+		return a.memberNote(ctx, sess, task)
 	case sess.Trigger == LeadTrigger && task.Kind == store.KindChannel:
 		return fmt.Sprintf(LeadNote, task.Title, task.ID, sess.ID, task.ProjectID) + a.leadAgentNote(ctx, task, sess.ID)
 	case task.ParentID != nil:

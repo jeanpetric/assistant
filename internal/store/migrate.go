@@ -1034,6 +1034,29 @@ When a pair (a reviewer and the fixer) reaches its soft limit in a thread, you g
 
 A security finding is never out of scope. A channel''s topic may add rules for that channel only.', 1, CAST(unixepoch('subsec') * 1000 AS INTEGER), CAST(unixepoch('subsec') * 1000 AS INTEGER));
 `,
+	// Members' wakes (channels phase 5): every time a member was woken or
+	// passed over on new messages of a channel or thread: why (attention,
+	// a mention, a reply where it works), its attention call's answer and
+	// cost, the session that worked. Daily caps and agents' costs count
+	// them. Synced; only adds.
+	`
+CREATE TABLE member_wakes (
+	id INTEGER PRIMARY KEY,
+	agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	channel_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	upto_message_id INTEGER NOT NULL,
+	reason TEXT NOT NULL,
+	engage INTEGER NOT NULL DEFAULT 0,
+	why TEXT NOT NULL DEFAULT '',
+	cost_usd REAL NOT NULL DEFAULT 0,
+	session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX member_wakes_agent ON member_wakes(agent_id, created_at);
+CREATE INDEX member_wakes_task ON member_wakes(task_id, agent_id, id);
+CREATE INDEX member_wakes_channel ON member_wakes(channel_id, created_at);
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

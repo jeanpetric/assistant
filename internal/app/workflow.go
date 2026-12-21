@@ -1222,6 +1222,13 @@ func (a *App) stepTurnEnded(ctx context.Context, run store.WorkflowRun, st store
 	st.Verdict = ""
 	st.FinishedAt = a.nowPtr()
 	a.saveStep(ctx, st)
+	if st.Status == store.StepPass || st.Status == store.StepFail {
+		ev := fmt.Sprintf("Workflow step %q: %s", def.Name, st.Status)
+		if st.Summary != "" {
+			ev += ". " + st.Summary
+		}
+		a.memberEvent(ctx, run.TaskID, ev)
+	}
 	a.evaluate(ctx, run.ID)
 }
 

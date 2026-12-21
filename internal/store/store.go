@@ -18,6 +18,19 @@ type Store struct {
 	now       func() time.Time
 	leasedIDs bool // see SetLeasedIDs
 	hub       bool // see SetHub
+	// onMessage is told of each message added to a task's thread here (see
+	// SetMessageHook); not of those sync brings.
+	onMessage func(TaskMessage)
+}
+
+// SetMessageHook makes fn hear of every message added to a task's thread on
+// this node, after it is saved; fn must not block.
+func (s *Store) SetMessageHook(fn func(TaskMessage)) { s.onMessage = fn }
+
+func (s *Store) messageAdded(m TaskMessage) {
+	if s.onMessage != nil {
+		s.onMessage(m)
+	}
 }
 
 // Open opens (or creates) the database at path and applies migrations.

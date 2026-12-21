@@ -551,6 +551,19 @@ team; 6 brings the company Slack in.
 - **Who joined or left** is a channel message by the author `Channels`, not the user's, so it
   wakes no session; members' attention reads it (it is how "@lead tells the others who left").
 
+- **Attention and work:** the store tells the app of every message added on this node (a hook
+  after the write); only a task with members starts a batch (3 s). "A thread it follows gets a
+  reply" is narrowed to *your* message in a thread the member has a session on: other agents'
+  replies go through attention, so a reviewer and `@dev` don't wake each other on every message.
+  A channel member woken by a thread's message works in a session on the thread (so its posts land
+  there), one session per agent and task (trigger `agent:<id>`); `channel_members.session_id`
+  is its session on the membership's own task. Members' turns leave task statuses alone.
+- **`member_wakes`** logs every decision (and its cost); daily caps count its engaged rows
+  (30 a member, 100 a channel, by local day). `can_start_work` off is enforced by denying the
+  start-work tools to the member's sessions, not only by its note.
+- **Events** are system lines only in threads with members (a PR recorded, a workflow step's
+  pass/fail), so threads without members stay as they were.
+
 ## Open questions
 
 - The default soft limit (3 rounds a pair) and the hard backstop (2× and $20 a thread).

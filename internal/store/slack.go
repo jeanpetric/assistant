@@ -224,6 +224,9 @@ func (s *Store) AddSlackMessage(ctx context.Context, m SlackMessage, x *TaskMess
 		return nil, err
 	}
 	added, err := s.TaskMessage(ctx, id)
+	if err == nil {
+		s.messageAdded(added)
+	}
 	return &added, err
 }
 

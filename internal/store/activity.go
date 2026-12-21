@@ -75,7 +75,11 @@ func (s *Store) AddTaskMessage(ctx context.Context, x TaskMessage) (TaskMessage,
 	if err != nil {
 		return x, err
 	}
-	return s.TaskMessage(ctx, id)
+	added, err := s.TaskMessage(ctx, id)
+	if err == nil {
+		s.messageAdded(added)
+	}
+	return added, err
 }
 
 func (s *Store) TaskMessage(ctx context.Context, id int64) (TaskMessage, error) {

@@ -355,3 +355,25 @@ func (s *Server) withProposals(r *http.Request, msgs ...*store.TaskMessage) erro
 	}
 	return nil
 }
+
+// listWakes lists the latest wakes of a channel's or thread's members
+// (?agent_id= one agent's): why each was woken or passed over, and what its
+// attention call cost.
+func (s *Server) listWakes(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	agentID, err := queryID(r, "agent_id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	xs, err := s.app.Store.Wakes(r.Context(), id, agentID, 100)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, xs)
+}
