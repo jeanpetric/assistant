@@ -62,6 +62,10 @@ type PostOpts struct {
 // to the session that takes it (see route): the channel's @lead, the
 // thread's session.
 //
+// A session's message on a channel that goes to no Slack connection answers
+// the user's latest message there: it goes into that message's thread (see
+// answerInThread), unless o.TopLevel.
+//
 // On a task connected to Slack the message goes there too, unless it came
 // from Slack (Author set); see PostOpts for where. Failing to post it leaves
 // it on the thread and shows in the connection's Slack status.
@@ -70,12 +74,22 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 	if m.Body == "" {
 		return PostedMessage{}, fmt.Errorf("%w: body is required", ErrBadMessage)
 	}
-	if _, err := a.Store.Task(ctx, m.TaskID); err != nil {
+	task, err := a.Store.Task(ctx, m.TaskID)
+	if err != nil {
 		return PostedMessage{}, err
 	}
 	to, err := a.slackTarget(ctx, m, o)
 	if err != nil {
 		return PostedMessage{}, err
+	}
+	if m.SessionID != nil && task.Kind == store.KindChannel && to == nil && !o.TopLevel {
+		root, err := a.Store.LatestUserMessage(ctx, task.ID)
+		if err == nil {
+			return a.answerInThread(ctx, root, m)
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return PostedMessage{}, err
+		}
 	}
 	x, err := a.postTaskMessage(ctx, m, o.AnswerTo)
 	if err == nil && to != nil {
@@ -87,6 +101,37 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 		x.routed(a.route(ctx, x.TaskMessage))
 	}
 	return x, err
+}
+
+// answerInThread posts a session's message on a channel in the thread of
+// root, the user's message it answers, so the channel keeps one message per
+// idea and the talk about it goes on in its thread: a message without a
+// thread gets one (see Store.StartReplyThread), with this as its first
+// message.
+func (a *App) answerInThread(ctx context.Context, root store.TaskMessage, m store.TaskMessage) (PostedMessage, error) {
+	if root.ThreadTaskID != nil {
+		m.TaskID = *root.ThreadTaskID
+		return a.PostTaskMessage(ctx, m, PostOpts{})
+	}
+	sess, err := a.Store.Session(ctx, *m.SessionID)
+	if errors.Is(err, store.ErrNotFound) {
+		return PostedMessage{}, fmt.Errorf("%w: unknown session_id", ErrBadMessage)
+	} else if err != nil {
+		return PostedMessage{}, err
+	}
+	r, err := a.Store.StartReplyThread(ctx, root.ID, store.TaskMessage{SessionID: m.SessionID, Body: m.Body, Question: m.Question})
+	if err != nil {
+		return PostedMessage{}, err
+	}
+	if r.Reply == nil {
+		m.TaskID = r.TaskID
+		return a.PostTaskMessage(ctx, m, PostOpts{})
+	}
+	out := PostedMessage{TaskMessage: *r.Reply}
+	if m.Question {
+		return out, a.askedBy(ctx, sess, m.Body)
+	}
+	return out, nil
 }
 
 // routed records where the router passed the user's message on; one that
@@ -156,11 +201,7 @@ func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo
 		if err != nil || !m.Question {
 			return PostedMessage{TaskMessage: x}, err
 		}
-		if err := a.Store.SetSessionNeedsInput(ctx, sess.ID, "asked a question on the task"); err != nil {
-			return PostedMessage{TaskMessage: x}, err
-		}
-		a.notifySession(ctx, sess, fmt.Sprintf("Question from %q: %s", sess.Title, m.Body))
-		return PostedMessage{TaskMessage: x}, nil
+		return PostedMessage{TaskMessage: x}, a.askedBy(ctx, sess, m.Body)
 	}
 
 	m.Question = false // only agents ask
@@ -195,6 +236,16 @@ func (a *App) postTaskMessage(ctx context.Context, m store.TaskMessage, answerTo
 	}
 	out.TaskMessage, err = a.Store.AddTaskMessage(ctx, m)
 	return out, err
+}
+
+// askedBy flags the session as waiting for the user's answer to its
+// question and notifies them.
+func (a *App) askedBy(ctx context.Context, sess store.Session, body string) error {
+	if err := a.Store.SetSessionNeedsInput(ctx, sess.ID, "asked a question on the task"); err != nil {
+		return err
+	}
+	a.notifySession(ctx, sess, fmt.Sprintf("Question from %q: %s", sess.Title, body))
+	return nil
 }
 
 // answer marks the question q answered with body and gives the session

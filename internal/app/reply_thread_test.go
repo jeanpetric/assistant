@@ -42,7 +42,7 @@ func TestReplyThreadGoesToLead(t *testing.T) {
 	if note := fmt.Sprintf(LeadNote, "ops", ch.ID, lead, ch.ProjectID); !strings.Contains(note, `"[#ops] Jean in thread #N (reply to task_message M)"`) {
 		t.Fatalf("the lead's note doesn't tell of reply threads: %s", note)
 	}
-	root, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "Deploy is done.\nAll green."}, PostOpts{})
+	root, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "Deploy is done.\nAll green."}, PostOpts{TopLevel: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestReplyThreadAnswersRootQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Wait()
-	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Roll back or fix forward?", Question: true}, PostOpts{})
+	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &asker.ID, Body: "Roll back or fix forward?", Question: true}, PostOpts{TopLevel: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,5 +277,63 @@ func TestReplyThreadNotToSlack(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.msgs["C1"]) != sent {
 		t.Fatalf("Slack got %+v", f.msgs["C1"][sent:])
+	}
+}
+
+// A session's message on a channel answers the user's latest message there:
+// it goes into that message's thread (made by the first answer, used by the
+// next ones, a question included), so the channel keeps one message per
+// idea. top_level keeps it at the top; a channel the user never wrote in
+// gets it at the top too.
+func TestSessionAnswersInThread(t *testing.T) {
+	a, _ := newApp(t)
+	ctx := context.Background()
+	ch := newChannel(t, a, "ops")
+	idea := say(t, a, ch.ID, "an idea: one message per idea")
+	lead := idea.Routed.SessionID
+	coder, err := a.StartSession(ctx, StartOpts{TaskID: ch.ID, Prompt: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+
+	x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "Got it."}, PostOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _ := a.Store.TaskMessage(ctx, idea.ID)
+	if root.ThreadTaskID == nil || !root.Anchored || x.TaskID != *root.ThreadTaskID || x.Routed != nil {
+		t.Fatalf("answer = %+v, root %+v", x, root)
+	}
+	th := *root.ThreadTaskID
+	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &coder.ID, Body: "Which channel first?", Question: true}, PostOpts{})
+	if err != nil || q.TaskID != th || !q.Question {
+		t.Fatalf("question = %+v, %v", q, err)
+	}
+	if s, _ := a.Store.Session(ctx, coder.ID); s.NeedsInput == "" {
+		t.Fatal("the asker doesn't wait for the answer")
+	}
+	if ans := say(t, a, th, "this one"); ans.AnsweredID == nil || *ans.AnsweredID != q.ID {
+		t.Fatalf("answer in thread = %+v", ans)
+	}
+	if top, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "News for all."}, PostOpts{TopLevel: true}); err != nil || top.TaskID != ch.ID {
+		t.Fatalf("top level = %+v, %v", top, err)
+	}
+	msgs, _ := a.Store.TaskMessages(ctx, ch.ID)
+	if len(msgs) != 2 || msgs[0].ID != idea.ID || msgs[1].Body != "News for all." {
+		t.Fatalf("channel = %+v", msgs)
+	}
+
+	// A second message of the user: answers go into its own thread.
+	next := say(t, a, ch.ID, "second idea")
+	y, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "On it."}, PostOpts{})
+	if got, _ := a.Store.TaskMessage(ctx, next.ID); err != nil || got.ThreadTaskID == nil || *got.ThreadTaskID == th || y.TaskID != *got.ThreadTaskID {
+		t.Fatalf("second answer = %+v, root %+v, %v", y, got, err)
+	}
+
+	quiet := newChannel(t, a, "quiet")
+	z, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: quiet.ID, SessionID: &lead, Body: "hello"}, PostOpts{})
+	if err != nil || z.TaskID != quiet.ID {
+		t.Fatalf("no user message = %+v, %v", z, err)
 	}
 }

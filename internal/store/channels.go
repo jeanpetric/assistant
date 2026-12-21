@@ -976,3 +976,18 @@ func (s *Store) FollowedThreads(ctx context.Context) ([]FollowedThread, error) {
 	})
 	return out, nil
 }
+
+// LatestUserMessage is the user's latest message at the top of the channel
+// (not Slack's, which have an author): the one an agent's answer there
+// replies to. ErrNotFound if the user wrote none.
+func (s *Store) LatestUserMessage(ctx context.Context, channelID int64) (TaskMessage, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM task_messages WHERE task_id = ? AND session_id IS NULL AND author = '' ORDER BY id DESC LIMIT 1`, channelID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TaskMessage{}, ErrNotFound
+	}
+	if err != nil {
+		return TaskMessage{}, err
+	}
+	return s.TaskMessage(ctx, id)
+}

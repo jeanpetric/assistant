@@ -775,6 +775,7 @@ func (s *Server) mcpTools() []mcpTool {
 				"what you did, decided or handed over to another session. The details stay in your session, which the message links to. " +
 				"Pass your own session_id (your system prompt names it). With question: true it asks the user for a decision: they get a notification, " +
 				"your session shows it needs them, and their answer arrives as your next message, so end your turn after asking. " +
+				"On a channel your message answers the user's latest message there and goes into that message's thread (made if it has none; the result's task_id is the thread), unless top_level. " +
 				"On a task connected to Slack the message is posted there too: a Slack connection's session's to its connection (a thread's in its thread; a channel's by default in the thread of the latest Slack message you were given, " +
 				"else at the top of the channel), anyone else's only if the task has a single connection; reply_to (a Slack message's task_message id) or top_level choose otherwise. The result's slack says where it went, or its error.",
 			InputSchema: schema([]string{"task_id", "session_id", "body"}, map[string]any{
@@ -782,7 +783,7 @@ func (s *Server) mcpTools() []mcpTool {
 				"body":      prop("string", "The message, Markdown, 1-3 sentences (longer for an answer posted to Slack)"),
 				"question":  prop("boolean", "Ask the user for a decision and wait for the answer"),
 				"reply_to":  prop("integer", "Slack: post in the thread of this task message (the task_message id of a Slack message you were given)"),
-				"top_level": prop("boolean", "Slack: post at the top of the channel, not in a thread; only when asked to (not for a thread's connection)"),
+				"top_level": prop("boolean", "Post at the top of the channel (and of its Slack channel), not in a thread; only when asked to (not for a thread's connection)"),
 			}),
 			call: func(a mcpArgs) (string, string, any, error) {
 				if _, err := a.id("session_id"); err != nil {

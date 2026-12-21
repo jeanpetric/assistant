@@ -110,6 +110,12 @@ M) — task_message K: …` with the replied message, and passes it to the agent
 in the thread, starts work on the thread, or, when no agent can answer, asks you there with a
 question (so you are notified). Nothing of a reply thread goes to company Slack.
 
+Agents answer in threads too, so the channel keeps one message per idea: a session's
+`post_task_message` on a channel (one with no Slack connection it goes to) answers your latest
+message there and goes into that message's thread, made by the first answer as above; a question
+asked there is answered in the thread. Only `top_level: true`, for news that is an idea of its
+own, keeps it at the top.
+
 ## The router (`@lead`)
 
 Each channel has a long-lived agent session, `@lead` (a session on the channel's task with the
