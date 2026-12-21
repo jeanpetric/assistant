@@ -103,8 +103,9 @@ message becomes its root, *anchored*, and the reply its first message, in one tr
 is a thread like any: summary under the message, Threads, Follow, Move…, work. Messages in a
 thread and #inbox rows have no *Reply in thread* (threads don't nest).
 
-Who gets your reply: a root a session wrote that names `@jean` sends it to that session (every
-reply, as `The user answered your question …`); a thread with a session of its own gets it as any thread does; otherwise the
+Who gets your reply: the session that last named `@jean` in the thread since your previous reply
+gets it (as `The user answered your question …`), and a root a session wrote naming `@jean` gets
+every reply; else a thread with a session of its own gets it as any thread does; otherwise the
 channel's `@lead` (started if it has none) gets `[#name] Jean in thread #N (reply to task_message
 M) — task_message K: …` with the replied message, and passes it to the agent it concerns, answers
 in the thread, starts work on the thread, or, when no agent can answer, asks you there by
@@ -117,7 +118,8 @@ answer. An agent that needs you writes `@jean` in its message, which notifies yo
 on a channel or its thread is told so (`ChannelsNote`), and a `question: true` posted there is
 stored as a plain message with `@jean` put in front. The app's own "Held" line names `@jean` too.
 Your reply goes where any of yours goes: in the channel to `@lead`, in a thread to its session or
-members, and in a reply thread to the session whose `@jean` message you replied to. You are
+members; but in a thread, the session that named `@jean` there since your previous message gets
+it, and a reply thread made on a session's `@jean` message stays that session's. You are
 listed as `@jean` among the members of every channel and thread. Questions stay as they were on
 tasks outside Channels. Upgrading closed the open questions of channels and their threads and let
 their sessions stop waiting; the messages stay.

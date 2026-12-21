@@ -307,14 +307,20 @@ func TestSessionAnswersInThread(t *testing.T) {
 	}
 	th := *root.ThreadTaskID
 	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &coder.ID, Body: "Which channel first?", Question: true}, PostOpts{})
-	if err != nil || q.TaskID != th || !q.Question {
+	// In Channels a question asks @jean and waits for nothing; the user's
+	// reply in the thread goes to the session that asked (task #566).
+	if err != nil || q.TaskID != th || q.Question || q.Body != "@jean Which channel first?" {
 		t.Fatalf("question = %+v, %v", q, err)
 	}
-	if s, _ := a.Store.Session(ctx, coder.ID); s.NeedsInput == "" {
-		t.Fatal("the asker doesn't wait for the answer")
+	if s, _ := a.Store.Session(ctx, coder.ID); s.NeedsInput != "" {
+		t.Fatalf("the asker waits: %q", s.NeedsInput)
 	}
-	if ans := say(t, a, th, "this one"); ans.AnsweredID == nil || *ans.AnsweredID != q.ID {
+	if ans := say(t, a, th, "this one"); ans.AnsweredID != nil || ans.Routed == nil || ans.Routed.SessionID != coder.ID {
 		t.Fatalf("answer in thread = %+v", ans)
+	}
+	// The next reply, with no new @jean since, goes as any.
+	if ans := say(t, a, th, "and thanks"); ans.Routed != nil && ans.Routed.SessionID == coder.ID {
+		t.Fatalf("the next reply went to the asker: %+v", ans.Routed)
 	}
 	if top, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "News for all."}, PostOpts{TopLevel: true}); err != nil || top.TaskID != ch.ID {
 		t.Fatalf("top level = %+v, %v", top, err)
