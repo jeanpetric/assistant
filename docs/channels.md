@@ -37,8 +37,9 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   its `@lead` (see [The router](#the-router-lead)).
 - **Thread panel** (right): the root message and replies, the task's status and kind, *Follow*,
   *Mute*, *Move…*, *Open task ↗* and *Terminal* (its latest session's tmux). A reply goes on the
-  task's thread; with an open question it answers it, and the session that asked continues;
-  otherwise it goes to the thread's session.
+  task's thread; with an open question (only a workflow's step or fixer asks one in a channel,
+  see [@jean](#jean-no-questions-in-channels)) it answers it, and the session that asked
+  continues; otherwise it goes to the thread's session.
 - **#inbox:** each task in no channel, as a thread, by last activity. It has no composer;
   `⌥⇧M` on an open one moves it to a channel, a new channel, or back.
 - **All unreads:** the new messages of every channel, each with *Mark read*.
@@ -107,13 +108,13 @@ Who gets your reply: a root with an open question is answered by it (the session
 continues); a thread with a session of its own gets it as any thread does; otherwise the
 channel's `@lead` (started if it has none) gets `[#name] Jean in thread #N (reply to task_message
 M) — task_message K: …` with the replied message, and passes it to the agent it concerns, answers
-in the thread, starts work on the thread, or, when no agent can answer, asks you there with a
-question (so you are notified). Nothing of a reply thread goes to company Slack.
+in the thread, starts work on the thread, or, when no agent can answer, tags you there with
+`@jean` (so you are notified; nothing waits on you). Nothing of a reply thread goes to company Slack.
 
 Agents answer in threads too, so the channel keeps one message per idea: a session's
 `post_task_message` on a channel (one with no Slack connection it goes to) answers your latest
-message there and goes into that message's thread, made by the first answer as above; a question
-asked there is answered in the thread. Only `top_level: true`, for news that is an idea of its
+message there and goes into that message's thread, made by the first answer as above; a
+workflow's question asked there is answered in the thread. Only `top_level: true`, for news that is an idea of its
 own, keeps it at the top.
 
 ### Reactions
@@ -179,13 +180,41 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
 - **Reply threads** (see [Reply in thread](#reply-in-thread)): while one has no session of its
   own, your replies in it come to `@lead` with the message replied to; it answers, passes them
   on (`send_message` to the session concerned, or a member's `@handle`), starts work on the thread
-  (`start_workflow` / `start_session` with `report_to` itself), or asks you with `question: true`
-  when no agent can answer.
+  (`start_workflow` / `start_session` with `report_to` itself), or tags you with `@jean` when no
+  agent can answer.
 - **Company Slack:** a channel task connected to a Slack channel has one `@lead`: the
   connection's session (connecting takes the existing `@lead`, or starts one). It gets the Slack
   messages as before and your messages from the Channels app; its note adds the Slack ways
   (reply in the request's Slack thread, post the outcome there). A handoff moves the connection to
   the new session.
+
+## @jean: no questions in channels
+
+In channels and their threads nothing waits on you (task #586): no message becomes an open
+question, no conversation turns *needs you*. Whoever needs you writes `@jean` in the message: it
+notifies you (see [Read state and notifications](#read-state-and-notifications)), and your reply in the thread reaches the
+members and sessions as any message does.
+
+- **You are a member** as the user: `@jean` is first in a channel's or thread's members
+  (`GET /api/tasks/{id}/members`, `list_members`: `{"handle": "@jean", "name": "Jean", "user":
+  true}`), without *Remove*, and first in the composer's @-dropdown. It is no stored member: nothing
+  wakes, pairs or limits you, and `/invite @jean` or `/kick @jean` is refused (*@jean is the user,
+  not an agent*). Writing `@jean` wakes no agent.
+- **A session in a channel** (`@lead`, a member's, a thread's own; see `App.inChannel`) that posts
+  with `question: true` gets a plain message instead: the flag is dropped, and `@jean ` is put in
+  front of the body when it doesn't tag you already. Its notes tell it to write `@jean`.
+- **Its turn's end** no longer flags *needs you* for a reply ending in `?` or AskUserQuestion; a
+  tool refused for want of your permission, a plan to approve and a terminal waiting for your
+  permission still do, because they block it until you act.
+- **A held thread** says `@jean Held (decision #N): … Let go on the thread, or set_limits held
+  false …`, and `@lead`'s loop decision `@jean @lead paused … How should they go on?` (yours carries
+  no `@jean`): plain messages, not questions. *Let go* still releases a held thread.
+- **A workflow's step or fixer** (session trigger `workflow`), even on a thread, still asks with
+  `question: true` and turns the workflow *needs you*: a run waits on you by design. So do sessions
+  on tasks that are not in a channel.
+
+Questions already open in channels and threads when this came were closed by a migration (rows
+kept, their sessions' *asked a question* waits cleared), but a workflow session's.
 
 ## Company Slack channels
 
@@ -409,7 +438,8 @@ A muted channel also stops followed replies of its threads from notifying (quest
 threads (*Threads*). #inbox's counts are the sum of its tasks' as threads.
 
 `@jean` is the word `@jean` in any case (`@Jean,` yes; `jean@x.com`, `@jeanne` no). A question
-notifies while it is unread.
+notifies while it is unread; in channels only a workflow's step or fixer asks one (see
+[@jean](#jean-no-questions-in-channels)).
 
 Message ids come from each computer's own id blocks, so with sync a message made on one
 computer can have a lower id than one already read on another, and then counts as read.
@@ -472,7 +502,7 @@ come by sync.
 | `GET /api/agents/{id}/revisions`, `POST /api/agents/{id}/revisions/{rev}/restore` | revisions, newest first; restoring is a new revision |
 | `GET /api/agent-templates` | `{agents, teams}`: the built-in templates |
 | `GET /api/teams`, `POST /api/teams`, `PUT`/`DELETE /api/teams/{id}` | teams; `POST {handle, template: true}` makes a built-in team → `{team, created, missing_skills}` |
-| `GET /api/tasks/{id}/members` | the agents of a channel or thread: `[{channel_id, agent_id, handle, name, role, paused, team_id, team_handle, session_id, joined_at}]` |
+| `GET /api/tasks/{id}/members` | the members of a channel or thread: first the user, `{agent_id: 0, handle: "@jean", name: "Jean", user: true}`, then the agents: `[{channel_id, agent_id, handle, name, role, paused, team_id, team_handle, session_id, joined_at}]` |
 | `POST /api/tasks/{id}/members`, `DELETE /api/tasks/{id}/members/{handle}` | `{handle, session_id?}` invite / kick an agent or a team → `{agents, team, posted}` |
 | `GET /api/tasks/{id}/limits` | a channel's or thread's limits: `own` (`max_rounds`, `cost_limit`, `held`, `held_reason`), `max_rounds` and `cost_limit` in force, `cost`, `held`, `pairs` (with `reviewer`, `fixer`, `rounds`, `limit`, `backstop`, `paused`, `asked`), `decisions` (a channel's include its threads') |
 | `PUT /api/tasks/{id}/limits` | `{max_rounds?, cost_limit?, held?}` (0: inherit; `held: false` lets a thread go) → the limits |

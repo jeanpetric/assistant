@@ -67,6 +67,9 @@ func channelNameErr(err error) error {
 const openChannel = `kind = 'channel' AND status != 'done' AND archived_at IS NULL`
 
 // jeanMessage is the condition of a task message (m) the user wrote.
+// MentionsJean reports whether the body tags the user (@jean).
+func MentionsJean(body string) bool { return mentionJean.MatchString(body) }
+
 const jeanMessage = `(m.session_id IS NULL AND m.author = '')`
 
 var (

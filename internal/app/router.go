@@ -62,7 +62,7 @@ const ReplyMessage = "[#%[1]s] Jean in thread #%[2]d (reply to task_message %[3]
 	"answer it yourself in the thread (post_task_message with task_id %[2]d, session_id %[8]d); " +
 	"pass it to the agent it concerns: send_message to its session (the one that wrote the message, or one working on what it is about), or name a member with its @handle in the thread; " +
 	"or start work on the thread (start_workflow on task %[2]d, or start_session on it with report_to %[8]d). " +
-	"If no agent can answer it, ask Jean: post_task_message with task_id %[2]d, session_id %[8]d and question: true, so he is notified; his answer comes back to you."
+	"If no agent can answer it, ask Jean: write @jean in your post on the thread (post_task_message with task_id %[2]d, session_id %[8]d), so he is notified; nothing waits for his answer, and his reply there comes back to you."
 
 // LeadStart opens the first prompt of a channel's first @lead session.
 const LeadStart = "You are the new @lead of the channel #%s. Its first message for you follows."
@@ -82,7 +82,8 @@ const leadWork = `Answer short things yourself: a question, a status, a quick fa
 	`The thread's members and sessions post in the thread and the user's replies there go to them, not to you. ` +
 	`You get "Session #N … finished:", "failed:" or "asks:" from sessions you started with report_to, and "[#%[1]s] Thread #N …" when a thread's workflow is done or needs the user. ` +
 	`Don't repeat them in the channel: post there only what the channel should know (the work is done, or blocked on something only the channel can settle). ` +
-	`A thread's question is the user's to answer in the thread, unless the answer is plainly in the channel: then send_message it to the session that asked. ` +
+	`In channels and threads nobody asks the user questions that wait on him: whoever needs Jean writes @jean in the message, and he replies in the thread when he can. To reach him yourself, write @jean. ` +
+	`When a thread's session tags @jean about something plainly answered in the channel, send_message the answer to that session. ` +
 	`A follow-up in the channel on work that has a thread goes to that thread: send_message to its session (get_task lists them), or start_session on it with report_to %[3]d once that one is done. ` +
 	`Keep track of your threads: get_task on one gives its state, search (in:#%[1]s) finds earlier talk in the channel. ` +
 	`The user can reply in thread to any message of the channel; while such a thread has no session of its own, the user's replies in it come to you as "[#%[1]s] Jean in thread #N (reply to task_message M)", saying what to do with them. `

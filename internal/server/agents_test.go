@@ -93,11 +93,18 @@ func TestAgentsAPI(t *testing.T) {
 	if len(change.Agents) != 1 || change.Agents[0] != "@review-platform" {
 		t.Fatalf("kick = %+v", change)
 	}
-	var members []store.ChannelMember
+	// The user first, as a user (task #586), then the agents.
+	var members []struct {
+		store.ChannelMember
+		User bool `json:"user"`
+	}
 	c.do("GET", fmt.Sprintf("/api/tasks/%d/members", ch.ID), nil, 200, &members)
-	if len(members) != 6 || members[0].TeamHandle != "@coding" {
+	if len(members) != 7 || members[0].Handle != "@jean" || !members[0].User || members[0].Name != "Jean" || members[0].AgentID != 0 ||
+		members[1].User || members[1].TeamHandle != "@coding" {
 		t.Fatalf("members = %+v", members)
 	}
+	c.do("POST", fmt.Sprintf("/api/tasks/%d/members", ch.ID), map[string]any{"handle": "@jean"}, 400, nil)
+	c.do("DELETE", fmt.Sprintf("/api/tasks/%d/members/%s", ch.ID, "@jean"), nil, 400, nil)
 	c.do("POST", fmt.Sprintf("/api/tasks/%d/members", ch.ID), map[string]any{"handle": "@nobody"}, 400, nil)
 	c.do("DELETE", fmt.Sprintf("/api/tasks/%d/members/%s", ch.ID, "lead"), nil, 400, nil)
 	// The lines say who joined and left.
@@ -186,7 +193,7 @@ func TestAgentsMCP(t *testing.T) {
 		t.Fatalf("list_wakes: %s", text)
 	}
 	call("kick_member", map[string]any{"task_id": ch.ID, "handle": "@researcher"})
-	if text := call("list_members", map[string]any{"task_id": ch.ID}); text != "[]" {
+	if text := call("list_members", map[string]any{"task_id": ch.ID}); text != `[{"agent_id":0,"handle":"@jean","name":"Jean","user":true}]` {
 		t.Fatalf("after kick: %s", text)
 	}
 	sess, _ := c.app.Store.CreateSession(t.Context(), store.Session{TaskID: ch.ID, Status: store.StatusIdle, Mode: "plan"})

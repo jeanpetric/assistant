@@ -229,3 +229,77 @@ func TestOpenQuestionNeedsASession(t *testing.T) {
 		t.Fatalf("open question: %v", err)
 	}
 }
+
+// Questions open in channels and their threads are closed by the migration
+// of task #586, their sessions' waits cleared, every row kept; a workflow
+// session's question there and a plain task's stay open.
+func TestChannelQuestionsMigrationKeepsData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := migrationWith(t, "AND task_id IN (SELECT id FROM tasks WHERE kind = 'channel' OR parent_id IS NOT NULL)")
+	for _, m := range migrations[:n] {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		fmt.Sprintf(`PRAGMA user_version = %d`, n),
+		`INSERT INTO tasks (id, title, lane_id, position, project_id, kind, created_at, updated_at) VALUES (5, 'ops', 1, 0, 1, 'channel', 0, 0)`,
+		`INSERT INTO tasks (id, title, lane_id, position, project_id, parent_id, created_at, updated_at) VALUES (6, 'Fix it', 1, 0, 1, 5, 0, 0)`,
+		`INSERT INTO tasks (id, title, lane_id, position, project_id, created_at, updated_at) VALUES (7, 'Loose', 1, 0, 1, 0, 0)`,
+		`INSERT INTO sessions (id, task_id, title, status, mode, trigger, needs_input, created_at, updated_at) VALUES
+			(1, 5, 'lead', 'idle', 'plan', 'lead', 'asked a question on the task', 0, 0),
+			(2, 6, 'thread', 'idle', 'plan', 'manual', 'asked a question', 0, 0),
+			(3, 6, 'step', 'idle', 'plan', 'workflow', 'asked a question on the task', 0, 0),
+			(4, 7, 'loose', 'idle', 'plan', 'manual', 'asked a question on the task', 0, 0),
+			(5, 6, 'denied', 'idle', 'plan', 'manual', 'needs permission for Bash', 0, 0)`,
+		`INSERT INTO task_messages (id, task_id, session_id, author, body, question, answered_at, created_at) VALUES
+			(10, 5, 1, '', 'Which team first?', 1, NULL, 100),
+			(11, 6, 2, '', 'Roll back?', 1, NULL, 200),
+			(12, 6, NULL, 'Channels', 'Held (decision #1): too costly.', 1, NULL, 300),
+			(13, 6, 3, '', 'Which API?', 1, NULL, 400),
+			(14, 7, 4, '', 'A or B?', 1, NULL, 500),
+			(15, 6, NULL, '', 'my reply', 0, NULL, 600)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	byID := map[int64]TaskMessage{}
+	for _, task := range []int64{5, 6, 7} {
+		xs, err := s.TaskMessages(ctx, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range xs {
+			byID[x.ID] = x
+		}
+	}
+	if len(byID) != 6 {
+		t.Fatalf("messages = %+v", byID)
+	}
+	for _, id := range []int64{10, 11, 12} {
+		if m := byID[id]; m.AnsweredAt == nil || !m.Question {
+			t.Fatalf("channel question %d = %+v", id, m)
+		}
+	}
+	if byID[12].Body != "Held (decision #1): too costly." || byID[13].AnsweredAt != nil || byID[14].AnsweredAt != nil || byID[15].AnsweredAt != nil {
+		t.Fatalf("messages = %+v", byID)
+	}
+	for id, want := range map[int64]string{1: "", 2: "", 3: "asked a question on the task", 4: "asked a question on the task", 5: "needs permission for Bash"} {
+		if sess, err := s.Session(ctx, id); err != nil || sess.NeedsInput != want {
+			t.Fatalf("session %d needs %q, want %q (%v)", id, sess.NeedsInput, want, err)
+		}
+	}
+}

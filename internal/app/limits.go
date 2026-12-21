@@ -189,7 +189,7 @@ func (a *App) checkCost(ctx context.Context, thread store.Task, channelID int64)
 }
 
 // hold is the backstop: the thread is held, the decision logged and the
-// user asked.
+// user tagged (@jean): in a channel nothing waits on him.
 func (a *App) hold(ctx context.Context, thread store.Task, p *store.MemberPair, why string) {
 	if err := a.Store.Hold(ctx, thread.ID, true, why); err != nil {
 		log.Printf("thread %d: hold: %v", thread.ID, err)
@@ -204,8 +204,8 @@ func (a *App) hold(ctx context.Context, thread store.Task, p *store.MemberPair, 
 	if err != nil {
 		log.Printf("thread %d: %v", thread.ID, err)
 	}
-	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: thread.ID, Author: SystemAuthor, Question: true,
-		Body: fmt.Sprintf("Held (decision #%d): %s. Agents' messages wake nobody here until you let it go (Let go on the thread, or set_limits held false); your own messages still reach them.", d.ID, why)}); err != nil {
+	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: thread.ID, Author: SystemAuthor,
+		Body: fmt.Sprintf("@jean Held (decision #%d): %s. Agents' messages wake nobody here until you let it go (Let go on the thread, or set_limits held false); your own messages still reach them.", d.ID, why)}); err != nil {
 		log.Printf("thread %d: %v", thread.ID, err)
 	}
 }
@@ -287,6 +287,9 @@ func (a *App) applyDecision(ctx context.Context, thread store.Task, p store.Memb
 	case store.DecisionLoop:
 		p.Paused, p.Asked = true, false
 		line = fmt.Sprintf("%s paused %s and %s after %d rounds, going in circles: %s How should they go on?", who, rev, fix, p.Rounds, d.Reason)
+		if byLead {
+			line = "@jean " + line // in a channel nothing waits on him: he is tagged
+		}
 	case store.DecisionOutOfScope:
 		title := strings.TrimSpace(d.FollowUp)
 		if title == "" {
@@ -311,8 +314,7 @@ func (a *App) applyDecision(ctx context.Context, thread store.Task, p store.Memb
 	if followUp != nil {
 		ld.Reason = strings.TrimSpace(fmt.Sprintf("%s (follow-up #%d)", d.Reason, followUp.ID))
 	}
-	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: thread.ID, Author: SystemAuthor, Body: strings.TrimSpace(line),
-		Question: byLead && d.Decision == store.DecisionLoop}); err != nil {
+	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: thread.ID, Author: SystemAuthor, Body: strings.TrimSpace(line)}); err != nil {
 		log.Printf("thread %d: %v", thread.ID, err)
 	}
 	if d.Decision == store.DecisionProgress {

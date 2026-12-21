@@ -147,8 +147,9 @@ func TestSoftLimitsAndBackstop(t *testing.T) {
 	}
 	a.Wait()
 	msgs, _ := a.Store.TaskMessages(ctx, f.th.ID)
-	if q := msgs[len(msgs)-1]; !q.Question || !strings.Contains(q.Body, "paused @reviewer and @dev after 4 rounds, going in circles") {
-		t.Fatalf("loop question = %+v", q)
+	// No question in a channel: @lead's line tags the user, nothing waits on him.
+	if q := msgs[len(msgs)-1]; q.Question || q.Body != "@jean @lead paused @reviewer and @dev after 4 rounds, going in circles: the same null check back and forth. How should they go on?" {
+		t.Fatalf("loop line = %+v", q)
 	}
 	if p := f.pair(t); !p.Paused {
 		t.Fatalf("loop left the pair going: %+v", p)
@@ -185,8 +186,9 @@ func TestSoftLimitsAndBackstop(t *testing.T) {
 		t.Fatalf("decisions = %+v", ds)
 	}
 	msgs, _ = a.Store.TaskMessages(ctx, f.th.ID)
-	if q := msgs[len(msgs)-1]; !q.Question || !strings.HasPrefix(q.Body, fmt.Sprintf("Held (decision #%d)", ds[0].ID)) {
-		t.Fatalf("hold question = %+v", q)
+	want := fmt.Sprintf("@jean Held (decision #%d): %s. Agents' messages wake nobody here until you let it go (Let go on the thread, or set_limits held false); your own messages still reach them.", ds[0].ID, lim.HeldReason)
+	if q := msgs[len(msgs)-1]; q.Question || q.Body != want {
+		t.Fatalf("hold line = %+v", q)
 	}
 	stuck := f.post(t, f.revS, "@dev finding 7")
 	if f.woke(t, f.dev.ID, stuck.ID) != nil {
@@ -209,6 +211,14 @@ func TestSoftLimitsAndBackstop(t *testing.T) {
 	}
 	if p := f.pair(t); p.Allowed != 9 || p.Paused || p.Asked {
 		t.Fatalf("after letting go: %+v", p)
+	}
+	// Jean's own loop decision tags no one: he wrote it.
+	if _, err := a.Override(ctx, d.ID, LimitDecision{Decision: store.DecisionLoop, Reason: "enough."}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ = a.Store.TaskMessages(ctx, f.th.ID)
+	if q := msgs[len(msgs)-1]; q.Question || !strings.HasPrefix(q.Body, "Jean paused @reviewer and @dev") || strings.Contains(q.Body, "@jean") {
+		t.Fatalf("Jean's loop line = %+v", q)
 	}
 }
 

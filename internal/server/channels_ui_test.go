@@ -337,7 +337,7 @@ eq(calls.map(c => [c[0], c[1], c[2]]), [['POST', '/api/tasks/10/members', { hand
   ['DELETE', '/api/tasks/10/members/%40qa', undefined]], 'member calls');
 eq(toasts, ['@dev, @review-correctness joined', '@dev is here already', '@qa left'], 'member toasts');
 // The composer runs it instead of posting it.
-replies['GET /api/tasks/10/members'] = [{ agent_id: 3, handle: '@dev', role: 'builds', team_handle: '@coding', paused: false },
+replies['GET /api/tasks/10/members'] = [{ agent_id: 0, handle: '@jean', name: 'Jean', user: true }, { agent_id: 3, handle: '@dev', role: 'builds', team_handle: '@coding', paused: false },
   { agent_id: 4, handle: '@qa', role: 'tests', team_handle: '', paused: true }];
 p = await channelPage(10);
 const box = find(p.el, x => x.tag === 'textarea');
@@ -346,7 +346,7 @@ box.value = '/invite @coding';
 await box.fire('keydown', { key: 'Enter' });
 eq(calls.filter(c => c[0] === 'POST' && !c[1].endsWith('/read')).map(c => c[1]), ['/api/tasks/10/members'], 'composer runs the command, posts no message');
 
-// The member list: you, @lead, the agents with their team; Remove kicks one.
+// The member list: you (@jean, no Remove), @lead, the agents with their team; Remove kicks one.
 const membersBtn = find(p.el, x => x.classList.contains('chat-members-btn'));
 eq(membersBtn.text, '👤 4', 'members count');
 const pop = find(p.el, x => x.classList.contains('chat-members'));
@@ -355,7 +355,8 @@ replies['GET /api/teams'] = [{ id: 7, handle: '@coding' }];
 await membersBtn.fire('click');
 eq(pop.classList.contains('hidden'), false, 'popover open');
 const rows = pop.querySelectorAll('.chat-member');
-eq(rows.map(r => r.text.replace('Remove', '').trim()), ['You', "@leadthe channel's router, in every channel", '@devwith @coding', '@qapaused'], 'member rows');
+eq(rows.map(r => r.text.replace('Remove', '').trim()), ["@jeanyou (Jean): agents tag you with @jean", "@leadthe channel's router, in every channel", '@devwith @coding', '@qapaused'], 'member rows');
+eq(rows[0].querySelectorAll('button').length, 0, '@jean has no Remove');
 // The invite box's picker: agents and teams not yet in the channel (nor @lead), filtered as you type.
 const inviteBox = find(pop, x => x.tag === 'input');
 const invitePick = find(pop, x => x.classList.contains('chat-mention'));
@@ -401,7 +402,8 @@ eq(agentMatches(roster, '').length, 4, 'empty query lists all');
 const ta = box, menu = find(p.el, x => x.classList.contains('chat-mention') && x.classList.contains('up'));
 ta.value = 'ask @'; ta.selectionStart = 5;
 await ta.fire('input');
-eq([menu.classList.contains('hidden'), picked(menu)], [false, ['@lead', '@dev', '@coding']], 'composer dropdown');
+eq([menu.classList.contains('hidden'), picked(menu)], [false, ['@jean', '@lead', '@dev', '@coding']], 'composer dropdown');
+await ta.fire('keydown', { key: 'ArrowDown' });
 await ta.fire('keydown', { key: 'ArrowDown' });
 eq(menu.querySelectorAll('.selected').map(x => x.children[0].text), ['@dev'], 'arrow moves');
 calls.length = 0;

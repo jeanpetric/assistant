@@ -779,7 +779,7 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		}
 		// A message the user queued meanwhile is their answer already.
 		// A question on the task's thread flagged the session already.
-		if reason := wait.reason(); status == store.StatusIdle && reason != "" && !a.hasQueued(bg, sess.ID) && !a.waitsForAnswer(bg, sess.ID) {
+		if reason := wait.reason(a.inChannel(bg, sess)); status == store.StatusIdle && reason != "" && !a.hasQueued(bg, sess.ID) && !a.waitsForAnswer(bg, sess.ID) {
 			a.needsInput(bg, sess, reason)
 		}
 		// Free the session first: what follows may start its next turn.
@@ -1000,7 +1000,9 @@ func (w *waitSigns) see(ev agent.Event) {
 }
 
 // reason says why the agent waits for the user, empty if it does not seem to.
-func (w *waitSigns) reason() string {
+// In a channel (see inChannel) asking waits on no one, the agent tags @jean
+// instead; a permission or a plan still blocks it until the user acts.
+func (w *waitSigns) reason(inChannel bool) string {
 	switch {
 	case len(w.denied) > 0:
 		seen := map[string]bool{}
@@ -1014,7 +1016,7 @@ func (w *waitSigns) reason() string {
 		return "needs permission for " + strings.Join(tools, ", ")
 	case w.plan:
 		return "waits for its plan to be approved"
-	case w.asked || endsWithQuestion(w.reply):
+	case !inChannel && (w.asked || endsWithQuestion(w.reply)):
 		return "asked a question"
 	}
 	return ""
@@ -1208,7 +1210,11 @@ func (a *App) sessionPrompt(ctx context.Context, sess store.Session) (string, er
 	if sess.TaskID == 0 {
 		return prompt, err
 	}
-	prompt = strings.TrimSpace(prompt + "\n\n" + fmt.Sprintf(ActivityNote, sess.TaskID, sess.ID))
+	note := ActivityNote
+	if a.inChannel(ctx, sess) {
+		note = ChannelActivityNote
+	}
+	prompt = strings.TrimSpace(prompt + "\n\n" + fmt.Sprintf(note, sess.TaskID, sess.ID))
 	note, noteErr := a.slackNote(ctx, sess)
 	if note == "" && noteErr == nil {
 		if task, err := a.Store.Task(ctx, sess.TaskID); err == nil {

@@ -449,7 +449,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name:        "list_members",
-			Description: "The agents that are members of a channel or a thread, with the team each came with; @lead is in every channel and not listed.",
+			Description: "The members of a channel or a thread: first the user, Jean ({handle: \"@jean\", user: true}; write @jean to reach him, he can't be invited or removed), then the agents, with the team each came with; @lead is in every channel and not listed.",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pChannelTask}),
 			call:        byID("GET", "/api/tasks/%d/members", "task_id", false),
 		},
@@ -789,6 +789,7 @@ func (s *Server) mcpTools() []mcpTool {
 				"what you did, decided or handed over to another session. The details stay in your session, which the message links to. " +
 				"Pass your own session_id (your system prompt names it). With question: true it asks the user for a decision: they get a notification, " +
 				"your session shows it needs them, and their answer arrives as your next message, so end your turn after asking. " +
+				"In channels and their threads there are no questions (except from a workflow's step or fixer): question is ignored and the message tags @jean instead (added if missing), so the user is notified but nothing waits on him. " +
 				"On a channel your message answers the user's latest message there and goes into that message's thread (made if it has none; the result's task_id is the thread), unless top_level. " +
 				"On a task connected to Slack the message is posted there too: a Slack connection's session's to its connection (a thread's in its thread; a channel's by default in the thread of the latest Slack message you were given, " +
 				"else at the top of the channel), anyone else's only if the task has a single connection; reply_to (a Slack message's task_message id) or top_level choose otherwise. The result's slack says where it went, or its error.",

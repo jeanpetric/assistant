@@ -22,7 +22,20 @@ import (
 const (
 	LeadAgentID = 1
 	LeadHandle  = "@lead"
+	// JeanHandle is the user's handle: a member of every channel and thread
+	// as the user, listed (see the members API) but never stored, woken or
+	// removed.
+	JeanHandle = "@jean"
 )
+
+// errJeanMember refuses to invite or remove the user as an agent.
+var errJeanMember = AgentError{JeanHandle + " is the user, not an agent"}
+
+// isJean reports whether the handle names the user.
+func isJean(handle string) bool {
+	h := strings.ToLower(strings.TrimSpace(handle))
+	return strings.TrimPrefix(h, "@") == "jean"
+}
 
 // AgentTrigger marks a member's sessions: "agent:<id>".
 const AgentTrigger = "agent:"
@@ -36,7 +49,7 @@ const DefaultMaxRounds = 3
 
 // Handles nobody can take: @lead is the router's, the rest mean people or
 // everyone.
-var reservedHandles = []string{"@jean", "@channel", "@here", "@everyone"}
+var reservedHandles = []string{JeanHandle, "@channel", "@here", "@everyone"}
 
 var handleRE = regexp.MustCompile(`^@[a-z0-9]+(-[a-z0-9]+)*$`)
 
@@ -639,6 +652,9 @@ func (s *Store) Invite(ctx context.Context, channelID int64, handle string) (Inv
 	if _, err := s.memberTarget(ctx, channelID); err != nil {
 		return Invited{}, err
 	}
+	if isJean(handle) {
+		return Invited{}, errJeanMember
+	}
 	if h, _ := NormalizeHandle(handle); h == LeadHandle {
 		return Invited{}, AgentError{"@lead is in every channel already"}
 	}
@@ -687,6 +703,9 @@ func (s *Store) Invite(ctx context.Context, channelID int64, handle string) (Inv
 func (s *Store) Kick(ctx context.Context, channelID int64, handle string) ([]ChannelMember, error) {
 	if _, err := s.memberTarget(ctx, channelID); err != nil {
 		return nil, err
+	}
+	if isJean(handle) {
+		return nil, errJeanMember
 	}
 	h, err := NormalizeHandle(handle)
 	if err != nil {

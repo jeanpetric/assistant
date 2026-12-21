@@ -1132,6 +1132,19 @@ UPDATE task_messages SET answered_at = created_at
 ALTER TABLE projects ADD COLUMN workspace TEXT NOT NULL DEFAULT 'Work';
 UPDATE projects SET workspace = 'Private' WHERE name IN ('Private', 'Fina');
 `,
+	// No questions in channels and their threads: the user is tagged
+	// (@jean) and nothing waits on him (task #586). Questions open there
+	// are closed and their sessions' waits cleared, but a workflow step's or
+	// fixer's, which waits on him by design. The messages stay.
+	`
+UPDATE task_messages SET answered_at = created_at
+	WHERE question AND answered_at IS NULL
+	AND task_id IN (SELECT id FROM tasks WHERE kind = 'channel' OR parent_id IS NOT NULL)
+	AND (session_id IS NULL OR session_id NOT IN (SELECT id FROM sessions WHERE trigger = 'workflow'));
+UPDATE sessions SET needs_input = ''
+	WHERE needs_input IN ('asked a question on the task', 'asked a question') AND trigger != 'workflow'
+	AND task_id IN (SELECT id FROM tasks WHERE kind = 'channel' OR parent_id IS NOT NULL);
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

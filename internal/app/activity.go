@@ -15,10 +15,19 @@ var ErrBadMessage = errors.New("bad task message")
 
 // ActivityNote follows the session prompt on every turn of a session on a
 // task: how its agent keeps the task's activity thread.
-const ActivityNote = `This task has an activity thread: a short chat between its agent sessions and the user, which get_task returns as activity; read it before you start. ` +
-	`At the end of every turn, and whenever you hand work over to another session, post one short message on it with post_task_message (task_id %d, session_id %d): ` +
-	`what you did or passed on, in 1-3 sentences like on Slack; the details stay in this session. ` +
+const ActivityNote = activityHead +
 	`When you need the user's decision, post it as a question (question: true) and end your turn instead of guessing: their answer comes as your next message.`
+
+// ChannelActivityNote is the ActivityNote of a session in a channel (see
+// inChannel): there no question waits on the user, who is tagged instead.
+const ChannelActivityNote = activityHead + JeanNote
+
+// JeanNote is how a session in a channel reaches the user.
+const JeanNote = `To reach Jean (the user), write @jean in your message; nothing waits for his answer, and his reply in the thread comes to you as any message does.`
+
+const activityHead = `This task has an activity thread: a short chat between its agent sessions and the user, which get_task returns as activity; read it before you start. ` +
+	`At the end of every turn, and whenever you hand work over to another session, post one short message on it with post_task_message (task_id %d, session_id %d): ` +
+	`what you did or passed on, in 1-3 sentences like on Slack; the details stay in this session. `
 
 // AnswerPrompt continues the session that asked a question on the thread
 // with the user's answer.
@@ -77,6 +86,11 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 	task, err := a.Store.Task(ctx, m.TaskID)
 	if err != nil {
 		return PostedMessage{}, err
+	}
+	if m.Question && m.SessionID != nil && isChannelTask(task) {
+		if sess, err := a.Store.Session(ctx, *m.SessionID); err == nil && sess.Trigger != WorkflowTrigger {
+			m.Question, m.Body = false, tagJean(m.Body)
+		}
 	}
 	if isUsers(m) {
 		if err := a.checkNotArchived(ctx, m.TaskID); err != nil {
@@ -316,4 +330,31 @@ func (a *App) answer(ctx context.Context, q store.TaskMessage, body string) (que
 func (a *App) waitsForAnswer(ctx context.Context, sessionID int64) bool {
 	open, err := a.Store.HasOpenQuestion(ctx, sessionID)
 	return err == nil && open
+}
+
+// isChannelTask reports whether the task is a channel or one of its threads.
+func isChannelTask(t store.Task) bool {
+	return t.Kind == store.KindChannel || t.ParentID != nil
+}
+
+// inChannel reports whether the session talks in a channel: it is on a
+// channel or a thread and is not a workflow's step or fixer, which waits on
+// the user by design. In a channel no question waits on the user: a
+// session's question: true is a plain message that tags @jean (see
+// tagJean), and a turn that ends asking leaves no needs_input.
+func (a *App) inChannel(ctx context.Context, sess store.Session) bool {
+	if sess.TaskID == 0 || sess.Trigger == WorkflowTrigger {
+		return false
+	}
+	t, err := a.Store.Task(ctx, sess.TaskID)
+	return err == nil && isChannelTask(t)
+}
+
+// tagJean makes sure the body tags the user, so a message that would have
+// been a question still notifies him.
+func tagJean(body string) string {
+	if store.MentionsJean(body) {
+		return body
+	}
+	return "@jean " + body
 }

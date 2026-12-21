@@ -524,10 +524,13 @@ function routedToast(res) {
 
 // Agents and teams, for @-mentions and invites: loaded once per page load.
 let mentionablesP = null;
+// The user, a member of every channel as a user: tagging @jean notifies him, nothing waits on him.
+const JEAN = { handle: '@jean', name: 'Jean', kind: 'user', role: 'you' };
+
 function mentionables() {
   if (!mentionablesP) {
     mentionablesP = Promise.all([api('GET', '/api/agents'), api('GET', '/api/teams')])
-      .then(([agents, teams]) => [...(agents || []).map(a => ({ ...a, kind: 'agent' })), ...(teams || []).map(t => ({ ...t, kind: 'team', role: t.name || 'team' }))])
+      .then(([agents, teams]) => [JEAN, ...(agents || []).map(a => ({ ...a, kind: 'agent' })), ...(teams || []).map(t => ({ ...t, kind: 'team', role: t.name || 'team' }))])
       .catch(err => { mentionablesP = null; throw err; });
   }
   return mentionablesP;
@@ -811,13 +814,13 @@ async function threadPanel(taskId) {
         h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
       h('div', { class: 'chat-thread-name' }, `#${t.id} ${t.title}`),
       h('div', { class: 'chat-thread-meta' }, statusBadge(t.status), kindBadge(t.kind)),
-      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', members.map(m => m.handle).join(', ')) : null,
+      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', [JEAN, ...members].map(m => m.handle).join(', ')) : null,
       limitsEl(t.id, limits, () => reload(true))].filter(Boolean));
   };
   const reload = async force => {
     const [th, ss, ms] = await Promise.all([api('GET', `/api/threads/${taskId}`), force || !data ? api('GET', `/api/sessions?task_id=${taskId}`) : sessions,
       force || !data ? api('GET', `/api/tasks/${taskId}/members`).catch(() => []) : members]);
-    members = ms || [];
+    members = (ms || []).filter(m => !m.user); // the agents: the user is in every thread
     if (force || !limits) limits = members.length ? await api('GET', `/api/tasks/${taskId}/limits`).catch(() => null) : null;
     data = th;
     sessions = ss || [];
@@ -989,7 +992,7 @@ function memberList(taskId) {
       const m = /@?([\w-]*)$/.exec(v);
       return { start: v.length - m[0].length, query: m[1] };
     },
-    only: x => !(x.kind === 'agent' && x.id === 1) && !members.has(x.handle),
+    only: x => x.kind !== 'user' && !(x.kind === 'agent' && x.id === 1) && !members.has(x.handle),
     insert: (x, at) => spliceInput(input, at.start, x.handle + ' '),
   });
   const invite = async () => {
@@ -1005,9 +1008,11 @@ function memberList(taskId) {
   input.addEventListener('input', picker.update);
   input.addEventListener('focus', picker.update);
   const draw = ms => {
+    const you = ms.find(m => m.user) || JEAN;
+    ms = ms.filter(m => !m.user);
     count.textContent = '👤 ' + (ms.length + 2);
     el.replaceChildren(h('strong', {}, 'Members'),
-      h('div', { class: 'chat-member' }, h('span', {}, 'You')),
+      h('div', { class: 'chat-member' }, h('strong', {}, you.handle), h('span', { class: 'muted small' }, 'you (' + you.name + '): agents tag you with ' + you.handle)),
       h('div', { class: 'chat-member' }, h('a', { href: '#/agents/1' }, '@lead'), h('span', { class: 'muted small' }, 'the channel\'s router, in every channel')),
       ...ms.map(m => h('div', { class: 'chat-member' + (m.paused ? ' muted' : '') },
         h('a', { href: '#/agents/' + m.agent_id, title: m.role || null }, m.handle),

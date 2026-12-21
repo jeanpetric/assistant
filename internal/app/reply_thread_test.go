@@ -61,7 +61,7 @@ func TestReplyThreadGoesToLead(t *testing.T) {
 	if got := lastPrompt(t, r, a, lead); got != want {
 		t.Fatalf("lead got %q, want %q", got, want)
 	}
-	for _, s := range []string{"post_task_message with task_id", "send_message", "start_workflow", "question: true"} {
+	for _, s := range []string{"post_task_message with task_id", "send_message", "start_workflow", "write @jean"} {
 		if !strings.Contains(want, s) {
 			t.Fatalf("ReplyMessage lacks %q", s)
 		}
@@ -119,13 +119,14 @@ func TestReplyThreadStartsLead(t *testing.T) {
 }
 
 // A reply to a message asking the user something answers it: the session
-// that asked continues with the answer; @lead hears nothing.
+// that asked (a workflow's: only those ask in a channel) continues with the
+// answer; @lead hears nothing.
 func TestReplyThreadAnswersRootQuestion(t *testing.T) {
 	a, r := newApp(t)
 	ctx := context.Background()
 	ch := newChannel(t, a, "ops")
 	lead := say(t, a, ch.ID, "hello").Routed.SessionID
-	asker, err := a.StartSession(ctx, StartOpts{TaskID: ch.ID, Prompt: "work"})
+	asker, err := a.StartSession(ctx, StartOpts{TaskID: ch.ID, Prompt: "work", Trigger: WorkflowTrigger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,14 +307,15 @@ func TestSessionAnswersInThread(t *testing.T) {
 		t.Fatalf("answer = %+v, root %+v", x, root)
 	}
 	th := *root.ThreadTaskID
+	// A question in a channel is a plain message tagging the user (task #586).
 	q, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &coder.ID, Body: "Which channel first?", Question: true}, PostOpts{})
-	if err != nil || q.TaskID != th || !q.Question {
+	if err != nil || q.TaskID != th || q.Question || q.Body != "@jean Which channel first?" {
 		t.Fatalf("question = %+v, %v", q, err)
 	}
-	if s, _ := a.Store.Session(ctx, coder.ID); s.NeedsInput == "" {
-		t.Fatal("the asker doesn't wait for the answer")
+	if s, _ := a.Store.Session(ctx, coder.ID); s.NeedsInput != "" {
+		t.Fatalf("the asker waits for the answer: %q", s.NeedsInput)
 	}
-	if ans := say(t, a, th, "this one"); ans.AnsweredID == nil || *ans.AnsweredID != q.ID {
+	if ans := say(t, a, th, "this one"); ans.AnsweredID != nil {
 		t.Fatalf("answer in thread = %+v", ans)
 	}
 	if top, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "News for all."}, PostOpts{TopLevel: true}); err != nil || top.TaskID != ch.ID {

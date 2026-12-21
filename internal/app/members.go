@@ -78,6 +78,7 @@ You are woken only when a message is yours: your attention decided it, someone w
 	`What you post with post_task_message on task %[8]d (session_id %[9]d) is a message there; the rule above to post at the end of every turn is not yours: post only what is yours to say, short, and nothing when nothing is. ` +
 	`@lead, the channel's router, answers first; add only what is yours, and don't repeat others. ` +
 	`Write @handle to address an agent (findings to whoever fixes them): it wakes them, so only when you need them. ` +
+	`To reach Jean, write @jean; nothing waits for his answer. ` +
 	`%[10]s%[11]s`
 
 // memberWorkRule is MemberNote's line on starting work.

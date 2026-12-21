@@ -198,8 +198,9 @@ func (s *Server) deleteTeam(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// listMembers lists a channel's or thread's members; @lead, in every
-// channel, is not among them.
+// listMembers lists a channel's or thread's members: the user (@jean)
+// first, then the agents; @lead, in every channel, is not among them. The
+// user is no stored member: nothing wakes, pairs or removes him.
 func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -215,7 +216,7 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, xs)
+	writeJSON(w, 200, append([]any{jeanMember{Handle: store.JeanHandle, Name: "Jean", User: true}}, toAny(xs)...))
 }
 
 // invite (POST) or kick (DELETE, handle in the path) an agent or a team.
@@ -376,4 +377,20 @@ func (s *Server) listWakes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, xs)
+}
+
+// jeanMember is the user as a channel's member, in the members list.
+type jeanMember struct {
+	AgentID int64  `json:"agent_id"`
+	Handle  string `json:"handle"`
+	Name    string `json:"name"`
+	User    bool   `json:"user"`
+}
+
+func toAny[T any](xs []T) []any {
+	out := make([]any, len(xs))
+	for i, x := range xs {
+		out[i] = x
+	}
+	return out
 }
