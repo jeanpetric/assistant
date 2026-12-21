@@ -92,7 +92,13 @@ func TestChannelsAPI(t *testing.T) {
 	c.do("GET", "/api/threads/999", nil, 404, nil)
 	var threads []store.FollowedThread
 	c.do("GET", "/api/threads", nil, 200, &threads)
-	if len(threads) != 1 || threads[0].TaskID != th.ID || threads[0].Counts != (store.Counts{Unread: 1, Hard: 1}) || threads[0].Channel != "budget-forecast" {
+	// The thread, and #inbox's "host", not followed but with a question that notifies.
+	byID := map[int64]store.FollowedThread{}
+	for _, x := range threads {
+		byID[x.TaskID] = x
+	}
+	if x := byID[th.ID]; len(threads) != 2 || x.Counts != (store.Counts{Unread: 1, Hard: 1}) || x.Channel != "budget-forecast" ||
+		!byID[other.ID].OpenQuestion || byID[other.ID].Channel != "inbox" {
 		t.Fatalf("threads = %+v", threads)
 	}
 

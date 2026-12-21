@@ -89,7 +89,7 @@ func TestDoneButtonInTopBar(t *testing.T) {
 		"backlog ? h('button', { class: 'small', title: 'Start its workflow', onclick: async () => { await readyTask(id);",
 		"t.stored_status === 'review' ? h('button', { class: 'small', title: 'The work is done: close the task', onclick: async () => { await approveTask(id);",
 		"}, 'Back to backlog') : null].filter(Boolean));",
-		"{ keys: '⌥D', code: 'KeyD', label: 'Mark the open task done', run: moveShownToDone },",
+		"{ keys: '⌥D', code: 'KeyD', apps: 'board', label: 'Mark the open task done', run: moveShownToDone },",
 		"const btn = document.querySelector('.done-toggle');",
 	} {
 		if !bytes.Contains(js, []byte(want)) {

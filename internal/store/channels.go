@@ -788,27 +788,32 @@ type FollowedThread struct {
 }
 
 // FollowedThreads lists the followed threads (#inbox's tasks included)
-// with new replies or an open question, the latest activity first: the
-// Threads view.
+// with new replies or an open question, and any other thread (not
+// archived) whose new replies notify (a question, @jean), the latest
+// activity first: the Threads view. So every notifying reply is in one
+// place, and the app's badge is its channels', #inbox's and these
+// channel threads' hard counts.
 func (s *Store) FollowedThreads(ctx context.Context) ([]FollowedThread, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.kind, `+effectiveStatus+`, t.parent_id, COALESCE(c.title, 'inbox'),
 		COALESCE((SELECT notify FROM channel_reads cr WHERE cr.task_id = c.id), 'default'),
 		EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id AND m.question AND m.answered_at IS NULL),
-		(SELECT MAX(m.created_at) FROM task_messages m WHERE m.task_id = t.id)
-		FROM tasks t JOIN channel_reads r ON r.task_id = t.id LEFT JOIN tasks c ON c.id = t.parent_id
-		WHERE r.followed AND t.kind != 'channel'`)
+		(SELECT MAX(m.created_at) FROM task_messages m WHERE m.task_id = t.id), COALESCE(r.followed, 0)
+		FROM tasks t LEFT JOIN channel_reads r ON r.task_id = t.id LEFT JOIN tasks c ON c.id = t.parent_id
+		WHERE t.kind != 'channel' AND (r.followed OR t.archived_at IS NULL AND EXISTS (SELECT 1 FROM task_messages m
+			WHERE m.task_id = t.id AND m.id > COALESCE(r.last_read_id, 0) AND (m.session_id IS NOT NULL OR m.author != '')))`)
 	if err != nil {
 		return nil, err
 	}
 	type row struct {
-		x      FollowedThread
-		notify string
+		x        FollowedThread
+		notify   string
+		followed bool
 	}
 	var all []row
 	for rows.Next() {
 		var r row
 		var parent, last sql.NullInt64
-		if err := rows.Scan(&r.x.TaskID, &r.x.Title, &r.x.Kind, &r.x.Status, &parent, &r.x.Channel, &r.notify, &r.x.OpenQuestion, &last); err != nil {
+		if err := rows.Scan(&r.x.TaskID, &r.x.Title, &r.x.Kind, &r.x.Status, &parent, &r.x.Channel, &r.notify, &r.x.OpenQuestion, &last, &r.followed); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -826,7 +831,7 @@ func (s *Store) FollowedThreads(ctx context.Context) ([]FollowedThread, error) {
 	out := []FollowedThread{}
 	for _, r := range all {
 		r.x.Counts = u.threadCounts(r.x.TaskID, r.notify)
-		if r.x.Unread > 0 || r.x.OpenQuestion {
+		if r.followed && (r.x.Unread > 0 || r.x.OpenQuestion) || r.x.Hard > 0 {
 			out = append(out, r.x)
 		}
 	}

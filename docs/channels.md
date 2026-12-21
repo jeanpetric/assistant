@@ -1,7 +1,81 @@
 # Channels
 
 A Slack-like layer over tasks (plan: [channels-plan.md](channels-plan.md)). Phase 1 is the
-model and the API; there is no Channels view in the UI yet.
+model and the API, phase 2 the Channels app at `/channels`.
+
+## The Channels app
+
+Open `http://localhost:6767/channels` (the board links to it as *Channels ↗*). It is its own
+app: install it from the browser (Chrome: ⋮ → *Cast, save and share* → *Install page as app*;
+Safari: *File → Add to Dock*) and it gets its own window, name and Dock icon, apart from the
+board at `/`. Links between the two open the other app in its own window: *Open task ↗* in a
+thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`⌥A`/`⌥,` keys.
+
+- **Sidebar:** *All unreads*, *Threads*, then `# inbox` and the open channels by name. A channel
+  with something new is bold, a red number counts what notifies, a muted one is grey, a company
+  Slack channel has `⧉`. *Jump to…* (`⌘K`) and `+` (`⌥N`, a new channel with an optional topic and
+  first message).
+- **Channel:** its messages, oldest first, by day and by runs of one author, Markdown as on the
+  board; a red *New* line before the first message you hadn't read. A message starting a thread
+  shows its replies, the last one's time, its task's status and what in it notifies; click it to
+  open the thread. The header has the topic, the notify level (*Every new message*, *Notify on
+  every message*, *Only mentions and questions*, *Muted*), the members (only you until agents
+  join, phase 5) and the channel's task in the board.
+- **Composer:** Enter sends, ⇧Enter a new line, `↑` in an empty box edits your last message
+  (Enter saves, Esc leaves it), `/` in an empty box opens search. A message to a channel goes on
+  the channel's thread; no session reads it until the router (phase 4).
+- **Thread panel** (right): the root message and replies, the task's status and kind, *Follow*,
+  *Mute*, *Move…*, *Open task ↗* and *Terminal* (its latest session's tmux). A reply goes on the
+  task's thread; with an open question it answers it, and the session that asked continues.
+- **#inbox:** each task in no channel, as a thread, by last activity. It has no composer;
+  `⌥⇧M` on an open one moves it to a channel, a new channel, or back.
+- **All unreads:** the new messages of every channel, each with *Mark read*.
+- **Threads:** followed threads with new replies or an open question, and any thread whose
+  new replies notify (a question, `@jean`) though you don't follow it.
+
+Opening a channel or a thread marks it read while the window has the focus (coming back to the
+window does it for the one in view). `Esc` marks the channel read (in #inbox: all its tasks) and
+closes the thread panel; `⇧Esc` marks everything read.
+
+### Notifications
+
+The server decides what is new and what notifies (below). The app shows it:
+
+- installed, a number on the Dock icon for what notifies (`navigator.setAppBadge(n)`), else a
+  dot for anything new; in a tab, the title (`(3) Channels` / `• Channels`) and the favicon;
+- a **silent** system notification (`Notification` with `silent: true`) each time a channel's or
+  a thread's notifying count grows, but not for the one in view while the window has the
+  focus; clicking it opens that channel or thread. *Turn on notifications* in the sidebar asks
+  the browser once.
+
+The badge's number is the channels' and #inbox's notifying messages plus those of channel
+threads in *Threads* (#inbox's tasks are already in its count).
+
+### Keyboard
+
+`?` lists them. In the installed app the `⌘` keys reach the page; in a browser tab the browser
+keeps `⌘[`, `⌘]`, `⌘⇧T` and `⌘G`, so each has an `⌥` twin.
+
+| Keys | |
+|---|---|
+| `⌘K` | jump to a channel (fuzzy on names) |
+| `⌘G`, `⌥S`, `/` | search every task; a thread opens in its channel (search over messages: phase 3) |
+| `⌥↑` / `⌥↓` | previous / next entry in the sidebar |
+| `⌥⇧↑` / `⌥⇧↓` | previous / next channel with something new |
+| `⌘[` / `⌘]`, `⌥[` / `⌥]` | back / forward |
+| `⌘⇧A` | All unreads |
+| `⌘⇧T`, `⌥⇧T` | Threads |
+| `⌘.` | hide or show the thread panel |
+| `⌥N` | new channel |
+| `⌥⇧M` | move the open thread to a channel |
+| `⌥⇧U` | mute or unmute the open thread, else the channel |
+| `Esc` / `⇧Esc` | mark the channel / everything read |
+| `↑` in an empty box | edit your last message |
+| `⌥B` `⌥G` `⌥O` `⌥A` `⌥,` | the board's pages, in the board app |
+| `⌥H`, `?` | key hints, this list |
+
+The board keeps its own keys (`⌥T`, `⌥S` task search, `⌥[`/`⌥]` projects, …); the table in
+`app.js` marks each entry with the app it works in.
 
 ## What is what
 
@@ -59,11 +133,12 @@ computer can have a lower id than one already read on another, and then counts a
 
 | Route | |
 |---|---|
-| `GET /api/channels` | `{channels: [{id, name, topic, project_id, status, archived, notify, unread, hard, last_activity_at}], inbox: {unread, hard}}`; open channels by name, `?all=1` all |
+| `GET /api/channels` | `{channels: [{id, name, topic, project_id, status, archived, notify, unread, hard, last_activity_at, slack}], inbox: {unread, hard}}`; open channels by name, `?all=1` all; `slack` links a channel connected to company Slack (on this computer), else `""` |
 | `POST /api/channels` | `{name, topic?, project_id?}` (default project 1) → the channel task, 201 |
 | `GET /api/channels/{id}/messages` | `?before=<msg id>&limit=<n>` (100, max 500) → `{last_read_id, messages}`, oldest first; a root message has `thread: {task_id, title, kind, status, reply_count, last_reply_at, unread, hard}`. `{id}` = `inbox` lists #inbox's tasks as root messages (`id` 0), by last activity |
 | `GET /api/threads/{id}` | `{task: {id, title, kind, status, parent_id}, root, replies, notify, followed, last_read_id}` |
-| `GET /api/threads` | followed threads with new replies or an open question, latest first: `[{task_id, title, kind, status, parent_id, channel, open_question, last_reply_at, unread, hard}]` |
+| `GET /api/threads` | followed threads with new replies or an open question, and threads not followed (not archived) whose new replies notify, latest first: `[{task_id, title, kind, status, parent_id, channel, open_question, last_reply_at, unread, hard}]` |
+| `PATCH /api/task-messages/{id}` | `{body, session_id?}`: edits a message by its author only (the user's without `session_id`, else that session's), 403 otherwise; not Slack messages nor a thread's root (400); an edit does not reach Slack |
 | `POST /api/tasks/{id}/read` | `{last_read_id?}` (default: the latest) → read state |
 | `POST /api/channels/inbox/read`, `POST /api/channels/read-all` | 204 |
 | `PUT /api/tasks/{id}/notify` | `{notify}` → read state |
@@ -75,4 +150,5 @@ and `session_id`, the session making it a thread, author of its root message.
 
 MCP: `create_task` and `update_task` take `parent_id` and `session_id`; `list_channels`,
 `create_channel`, `get_channel_messages`, `get_thread`, `list_threads`, `mark_read`,
-`set_notify`, `follow_thread`, `move_to_channel` map to the routes above.
+`set_notify`, `follow_thread`, `move_to_channel` map to the routes above; `edit_task_message`
+edits a session's own message.

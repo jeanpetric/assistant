@@ -385,7 +385,7 @@ func TestStaticUI(t *testing.T) {
 		// Tool calls fold into one collapsed group per run instead of one row each.
 		"appendMessage(body, m)", "h('details', { class: 'tools' }", "onclick: () => openTaskDialog(t.id) },",
 		// Keyboard shortcuts come from one table, which the "?" dialog lists.
-		"document.addEventListener('keydown', onShortcut)", "{ keys: '⌥T', code: 'KeyT', label: 'New task, building on the open one'",
+		"document.addEventListener('keydown', onShortcut)", "{ keys: '⌥T', code: 'KeyT', apps: 'board', label: 'New task, building on the open one'",
 		"{ keys: '⌥B', code: 'KeyB', label: 'Go to Board'", "{ keys: '?', label: 'Show these shortcuts', run: shortcutsDialog }",
 		// Shortcut hints are drawn greyed next to the controls they trigger.
 		"function hint(keys)", "drawHeaderHints();", "'Cancel', hint('Esc')", "'Create', hint('⌘↵')", "submitOnCmdEnter([title, desc, kind, project, due], create)", "filter, hint('/')",

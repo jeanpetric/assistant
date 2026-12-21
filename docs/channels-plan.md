@@ -1,7 +1,7 @@
 # Plan: channels — a Slack-like front door for the assistant
 
-Status: phase 1 (model and API, task #556) is built; see [channels.md](channels.md). The rest is
-a plan (task #555).
+Status: phase 1 (model and API, task #556) and phase 2 (the Channels app, task #557) are built;
+see [channels.md](channels.md). The rest is a plan (task #555).
 
 ## Why
 
@@ -427,6 +427,35 @@ team; 6 brings the company Slack in.
   to confirm is a setting per agent (`can_start_work`, off by default).
 - Agents are added by talking to `@lead`, on the Agents page (with templates) or over MCP;
   instructions improve through conversation, with revisions.
+
+## Decided in phase 2 (the Channels app, task #557)
+
+- **Files.** The app is `web/channels/` (`index.html`, `channels.js`, manifest, icons), served
+  at `/channels`; it loads the board's `app.js` and `markdown.js` for their helpers (`h`, `api`,
+  pickers, the shortcuts table), and `app.js` boots the board only on the board's page. The
+  service worker is `/channels-sw.js`, at the root so its scope can be `/channels` (the
+  `start_url`, no slash); it caches nothing.
+- **Shortcuts:** one table in `app.js`, each entry marked with its app (`apps: 'board' |
+  'channels'`, both when left out); modifiers are read from the keys (`⌘⌥⇧`). In the Channels
+  app the board's page keys (`⌥B/G/O/A/,`) open the board app; its task keys (`⌥T`, `⌥P`, `⌥R`,
+  `⌥C`, `⌥W`, `⌥D`, `⌥M`, `⌥K`, `⌥J`) stay on the board. `⌥⇧P` (Agents) comes with phase 5.
+- **⌘K and ⌘G before phase 3:** `⌘K` jumps among the channels by name; `⌘G`/`⌥S`/`/` open the
+  existing task search, and a found task opens as a thread in its channel. Phase 3 replaces
+  both.
+- **The composer and thread replies post on the task's thread** (`POST /api/tasks/{id}/messages`).
+  A thread reply answers an open question (as on the board); handing other messages to the
+  channel's or the thread's session is the router's (phase 4).
+- **`↑` edits your last message:** new `PATCH /api/task-messages/{id}` and MCP
+  `edit_task_message`; only the author edits (the user theirs, a session its own), not Slack
+  messages nor thread roots, and no "edited" mark (no new column).
+- **Threads** also lists threads you don't follow while a new reply in them notifies (a
+  question, `@jean`); otherwise such a question would notify nowhere. The badge is the
+  channels' + #inbox's + channel threads' hard counts.
+- **Read on view:** opening a channel or thread marks it read only while the window has the
+  focus; #inbox is marked read only with `Esc` (its tasks are threads).
+- **Slack mark:** `GET /api/channels` gives each channel `slack`, the link of its company
+  Slack connection on this computer.
+- **Enter sends** in the Channels app (Slack's way); the board keeps `⌘↵`.
 
 ## Open questions
 

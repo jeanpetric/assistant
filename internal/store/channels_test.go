@@ -582,6 +582,10 @@ func TestFollowedThreads(t *testing.T) {
 	say(t, s, busy.ID, nil, "Ana", "done", false)
 	say(t, s, notFollowed.ID, nil, "Ana", "x", false)
 	got, err := s.FollowedThreads(ctx)
+	// The latest first; both replies may fall in one millisecond, then the higher id is first.
+	if err == nil && len(got) == 2 && got[0].TaskID == asked.ID && got[0].LastReplyAt.Equal(*got[1].LastReplyAt) {
+		got[0], got[1] = got[1], got[0]
+	}
 	if err != nil || len(got) != 2 || got[0].TaskID != busy.ID || got[1].TaskID != asked.ID {
 		t.Fatalf("threads = %+v, %v", got, err)
 	}
@@ -596,6 +600,67 @@ func TestFollowedThreads(t *testing.T) {
 	s.SetQuestionAnswered(ctx, q.ID, true)
 	if got, _ = s.FollowedThreads(ctx); len(got) != 0 {
 		t.Fatalf("after answer = %+v", got)
+	}
+	// A thread not followed is listed while a new reply notifies (@jean,
+	// a question), so every notifying reply is in Threads; archived ones not.
+	say(t, s, notFollowed.ID, nil, "Ana", "plain", false)
+	if got, _ = s.FollowedThreads(ctx); len(got) != 0 {
+		t.Fatalf("plain reply in a thread not followed = %+v", got)
+	}
+	say(t, s, notFollowed.ID, nil, "Ana", "@jean look", false)
+	if got, _ = s.FollowedThreads(ctx); len(got) != 1 || got[0].TaskID != notFollowed.ID || got[0].Counts != (Counts{Unread: 2, Hard: 1}) {
+		t.Fatalf("mention in a thread not followed = %+v", got)
+	}
+	if err := s.ArchiveTask(ctx, notFollowed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = s.FollowedThreads(ctx); len(got) != 0 {
+		t.Fatalf("archived = %+v", got)
+	}
+}
+
+// Only a message's author edits it: the user theirs, a session its own; not
+// Slack messages nor the message starting a thread.
+func TestEditTaskMessage(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	c := mustChannel(t, s, "c")
+	th := mustTask(t, s, Task{Title: "th", ParentID: &c.ID})
+	sess, err := s.CreateSession(ctx, Session{TaskID: th.ID, Status: StatusIdle, Mode: "plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := say(t, s, th.ID, nil, "", "mine", false)
+	agent := say(t, s, th.ID, &sess.ID, "", "agent", false)
+	slack := say(t, s, th.ID, nil, "Ana", "slack", false)
+	msgs, _, err := s.ChannelMessages(ctx, c.ID, 0, 10)
+	if err != nil || len(msgs) != 1 || msgs[0].ThreadTaskID == nil {
+		t.Fatalf("root = %+v, %v", msgs, err)
+	}
+	other := sess.ID + 1000
+	for _, x := range []struct {
+		id   int64
+		by   *int64
+		body string
+		want string // "" ok, else the error's text start
+	}{
+		{mine.ID, nil, "  mine, edited ", ""},
+		{mine.ID, &sess.ID, "x", ErrNotYourMessage.Error()},
+		{agent.ID, nil, "x", ErrNotYourMessage.Error()},
+		{agent.ID, &other, "x", ErrNotYourMessage.Error()},
+		{agent.ID, &sess.ID, "agent, edited", ""},
+		{slack.ID, nil, "x", ErrNotYourMessage.Error()},
+		{msgs[0].ID, nil, "x", "the message starting a thread"},
+		{mine.ID, nil, "  ", "body is required"},
+		{99999, nil, "x", ErrNotFound.Error()},
+	} {
+		got, err := s.EditTaskMessage(ctx, x.id, x.by, x.body)
+		switch {
+		case x.want == "" && (err != nil || got.Body != strings.TrimSpace(x.body)):
+			t.Errorf("edit %d by %v = %+v, %v", x.id, x.by, got, err)
+		case x.want != "" && (err == nil || !strings.HasPrefix(err.Error(), x.want)):
+			t.Errorf("edit %d by %v: err %v, want %q", x.id, x.by, err, x.want)
+		}
 	}
 }
 

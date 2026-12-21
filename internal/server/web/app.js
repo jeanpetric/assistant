@@ -3438,38 +3438,73 @@ function drawNotifications(panel, notes) {
 // ---------- keyboard shortcuts ----------
 
 // ⌥ (Option/Alt) + key works everywhere, text fields included: it's matched by the physical key
-// (e.code), since on a Mac ⌥+letter would type a special character. ⌘ and Ctrl are left to the
-// browser and to the text fields' cursor keys; letters that start an accent (⌥E, ⌥I, ⌥N, ⌥U) are
-// avoided. "/" and "?" work alone outside a text field.
+// (e.code), since on a Mac ⌥+letter would type a special character. Ctrl is left to the browser and
+// to the text fields' cursor keys; letters that start an accent (⌥E, ⌥I, ⌥N, ⌥U) are avoided on the
+// board. "/" and "?" work alone outside a text field.
+// apps: the app an entry works in, 'board' (/) or 'channels' (/channels); left out, both. The
+// Channels app has Slack's keys (⌘ ones too, which reach the page in its installed window) and, for
+// those a browser tab keeps, an ⌥ twin. field: it works in a text field too (a plain key).
 const shortcuts = [
-  { keys: '⌥T', code: 'KeyT', label: 'New task, building on the open one', run: async () => newTaskDialog({ buildsOn: await shownTask() }) },
-  { keys: '⌥R', code: 'KeyR', label: 'Quick reminder', run: reminderDialog },
-  { keys: '⌥P', code: 'KeyP', label: 'Agent session in a new task, building on the open one', run: async () => sessionDialog({ buildsOn: await shownTask() }) },
-  { keys: '⌥C', code: 'KeyC', label: 'Copy the open task\'s link', run: () => copyTaskLink(taskDialog.id) },
-  { keys: '⌥W', code: 'KeyW', label: 'Watch or unwatch the open task', run: toggleWatch },
-  { keys: '⌥D', code: 'KeyD', label: 'Mark the open task done', run: moveShownToDone },
-  { keys: '⌥M', code: 'KeyM', label: 'Notifications', run: toggleNotifications },
-  { keys: '⌥K', code: 'KeyK', label: 'Pick a project', run: projectPicker },
-  { keys: '⌥J', code: 'KeyJ', label: 'Watched tasks', run: watchedPicker },
-  { keys: '⌥S', code: 'KeyS', label: 'Search every task, archived ones too', run: searchDialog },
-  { keys: '⌥[', code: 'BracketLeft', label: 'Previous project', run: () => stepProject(-1) },
-  { keys: '⌥]', code: 'BracketRight', label: 'Next project', run: () => stepProject(1) },
+  { keys: '⌥T', code: 'KeyT', apps: 'board', label: 'New task, building on the open one', run: async () => newTaskDialog({ buildsOn: await shownTask() }) },
+  { keys: '⌥R', code: 'KeyR', apps: 'board', label: 'Quick reminder', run: reminderDialog },
+  { keys: '⌥P', code: 'KeyP', apps: 'board', label: 'Agent session in a new task, building on the open one', run: async () => sessionDialog({ buildsOn: await shownTask() }) },
+  { keys: '⌥C', code: 'KeyC', apps: 'board', label: 'Copy the open task\'s link', run: () => copyTaskLink(taskDialog.id) },
+  { keys: '⌥W', code: 'KeyW', apps: 'board', label: 'Watch or unwatch the open task', run: toggleWatch },
+  { keys: '⌥D', code: 'KeyD', apps: 'board', label: 'Mark the open task done', run: moveShownToDone },
+  { keys: '⌥M', code: 'KeyM', apps: 'board', label: 'Notifications', run: toggleNotifications },
+  { keys: '⌥K', code: 'KeyK', apps: 'board', label: 'Pick a project', run: projectPicker },
+  { keys: '⌥J', code: 'KeyJ', apps: 'board', label: 'Watched tasks', run: watchedPicker },
+  { keys: '⌥S', code: 'KeyS', apps: 'board', label: 'Search every task, archived ones too', run: searchDialog },
+  { keys: '⌥[', code: 'BracketLeft', apps: 'board', label: 'Previous project', run: () => stepProject(-1) },
+  { keys: '⌥]', code: 'BracketRight', apps: 'board', label: 'Next project', run: () => stepProject(1) },
+  { keys: '⌘K', code: 'KeyK', apps: 'channels', label: 'Jump to a channel', run: () => chatSwitcher() },
+  { keys: '⌘G', code: 'KeyG', apps: 'channels', label: 'Search every task (a thread opens in its channel)', run: () => chatSearch() },
+  { keys: '⌥S', code: 'KeyS', apps: 'channels', label: 'Search (⌘G in a browser tab)', run: () => chatSearch() },
+  { keys: '⌥↑', code: 'ArrowUp', apps: 'channels', label: 'Previous channel in the sidebar', run: () => stepChat(-1, false) },
+  { keys: '⌥↓', code: 'ArrowDown', apps: 'channels', label: 'Next channel in the sidebar', run: () => stepChat(1, false) },
+  { keys: '⌥⇧↑', code: 'ArrowUp', apps: 'channels', label: 'Previous unread channel', run: () => stepChat(-1, true) },
+  { keys: '⌥⇧↓', code: 'ArrowDown', apps: 'channels', label: 'Next unread channel', run: () => stepChat(1, true) },
+  { keys: '⌘[', code: 'BracketLeft', apps: 'channels', label: 'Back', run: () => history.back() },
+  { keys: '⌘]', code: 'BracketRight', apps: 'channels', label: 'Forward', run: () => history.forward() },
+  { keys: '⌥[', code: 'BracketLeft', apps: 'channels', label: 'Back (⌘[ in a browser tab)', run: () => history.back() },
+  { keys: '⌥]', code: 'BracketRight', apps: 'channels', label: 'Forward (⌘] in a browser tab)', run: () => history.forward() },
+  { keys: '⌘⇧A', code: 'KeyA', apps: 'channels', label: 'All unreads', run: () => go('#/unreads') },
+  { keys: '⌘⇧T', code: 'KeyT', apps: 'channels', label: 'Threads', run: () => go('#/threads') },
+  { keys: '⌥⇧T', code: 'KeyT', apps: 'channels', label: 'Threads (⌘⇧T in a browser tab)', run: () => go('#/threads') },
+  { keys: '⌘.', code: 'Period', apps: 'channels', label: 'Show or hide the thread panel', run: () => toggleThreadPanel() },
+  { keys: '⌥N', code: 'KeyN', apps: 'channels', label: 'New channel', run: () => newChannelDialog() },
+  { keys: '⌥⇧M', code: 'KeyM', apps: 'channels', label: 'Move the open thread to a channel', run: () => moveToChannelDialog() },
+  { keys: '⌥⇧U', code: 'KeyU', apps: 'channels', label: 'Mute or unmute the open thread, else the channel', run: () => toggleMute() },
+  { keys: 'Esc', key: 'Escape', field: true, apps: 'channels', label: 'Mark the channel read and close the thread panel', run: () => chatEscape() },
+  { keys: '⇧Esc', key: 'Escape', field: true, apps: 'channels', label: 'Mark everything read', run: () => markEverythingRead() },
   { keys: '⌥B', code: 'KeyB', label: 'Go to Board', run: () => go('#/board') },
   { keys: '⌥G', code: 'KeyG', label: 'Go to Sessions', run: () => go('#/sessions') },
   { keys: '⌥O', code: 'KeyO', label: 'Go to Memory', run: () => go('#/memory') },
   { keys: '⌥A', code: 'KeyA', label: 'Go to Archive', run: () => go('#/archive') },
   { keys: '⌥,', code: 'Comma', label: 'Go to Settings', run: () => go('#/settings') },
   { keys: '⌥H', code: 'KeyH', label: 'Show or hide the key hints next to buttons and links', run: toggleHints },
-  { keys: '/', label: 'Filter the page\'s list (on the board, typing a title or #id does too; Enter opens the chosen task)', run: focusFilter },
+  { keys: '/', apps: 'board', label: 'Filter the page\'s list (on the board, typing a title or #id does too; Enter opens the chosen task)', run: focusFilter },
+  { keys: '/', apps: 'channels', label: 'Search (also typed into an empty message box)', run: () => chatSearch() },
   { keys: '?', label: 'Show these shortcuts', run: shortcutsDialog },
 ];
 
-// The shortcut a keydown triggers, if any; inField is whether it was typed into a text field.
-function shortcutFor(e, inField) {
-  if (e.metaKey || e.ctrlKey || e.repeat) return null;
-  if (e.altKey) return e.shiftKey ? null : shortcuts.find(s => s.code === e.code) || null;
-  if (inField) return null;
-  return shortcuts.find(s => !s.code && s.keys === e.key) || null;
+// Whether a keydown is the shortcut s: its modifiers (⌘ ⌥ ⇧ in its keys) exactly, and its physical
+// key (code), else its key ('?' is typed with ⇧, so a typed character ignores ⇧). In a text field
+// only ⌘ and ⌥ ones, and those marked field, fire.
+function keyMatches(s, e, inField) {
+  const meta = s.keys.includes('⌘'), alt = s.keys.includes('⌥'), shift = s.keys.includes('⇧');
+  if (e.metaKey !== meta || e.altKey !== alt) return false;
+  if (inField && !meta && !alt && !s.field) return false;
+  if (s.code) return e.code === s.code && e.shiftKey === shift;
+  const key = s.key || s.keys;
+  return e.key === key && (key.length === 1 || e.shiftKey === shift);
+}
+
+// The shortcut a keydown triggers in app ('board' or 'channels'), if any; inField is whether it
+// was typed into a text field.
+function shortcutFor(e, inField, app = 'board') {
+  if (e.ctrlKey || e.repeat) return null;
+  return shortcuts.find(s => (s.apps || app) === app && keyMatches(s, e, inField)) || null;
 }
 
 // The task open in the dialog, or undefined.
@@ -3518,19 +3553,35 @@ function submitOnCmdEnter(fields, submit) {
   }
 }
 
+// Which app this page is: 'board' (/) or 'channels' (/channels).
+function appName() {
+  return document.body.dataset.app || 'board';
+}
+
 function onShortcut(e) {
   if (document.getElementById('dialog').open) return;
   const inField = !!e.target.closest('input, textarea, select, [contenteditable]');
   if (e.key === 'Escape' && closeNotifications()) { e.preventDefault(); return; }
-  const sc = shortcutFor(e, inField);
+  const app = appName();
+  const sc = shortcutFor(e, inField, app);
   if (sc) { e.preventDefault(); sc.run(); }
-  else if (!inField && !e.metaKey && !e.ctrlKey && !e.altKey && typeIntoBoardFilter(e)) e.preventDefault();
+  else if (app === 'board' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey && typeIntoBoardFilter(e)) e.preventDefault();
 }
 
-// Jumps to a page; on that page already, it redraws it (closing the task dialog).
+// Jumps to a page; on that page already, it redraws it (closing the task dialog). A board page asked
+// for in the Channels app opens in the board app, and the other way round.
 function go(hash) {
-  if (location.hash === hash) route();
+  const chat = /^#\/(c|unreads|threads)(\/|$)/.test(hash);
+  if (chat !== (appName() === 'channels')) { openOtherApp(hash); return; }
+  if (location.hash === hash) (chat ? chatRoute : route)();
   else location.hash = hash;
+}
+
+// Opens a page of the other app: the board's (#/…) from the Channels app, or a channel's from the
+// board, in its own window (the installed app when there is one), reused from then on.
+function openOtherApp(hash) {
+  const chat = appName() !== 'channels';
+  window.open((chat ? '/channels' : '/') + hash, chat ? 'assistant-channels' : 'assistant-board');
 }
 
 function focusFilter() {
@@ -3541,7 +3592,7 @@ function focusFilter() {
 // Hides the notifications panel; true if it was open.
 function closeNotifications() {
   const panel = document.getElementById('notif-panel');
-  if (panel.classList.contains('hidden')) return false;
+  if (!panel || panel.classList.contains('hidden')) return false;
   panel.classList.add('hidden');
   return true;
 }
@@ -3671,10 +3722,12 @@ function pickerDialog({ title, items: xs, start, label, help, onPick, filter }) 
 function shortcutsDialog() {
   const dlg = document.getElementById('dialog');
   dlg.replaceChildren(h('h2', {}, 'Keyboard shortcuts'),
-    h('table', { class: 'shortcuts' }, shortcuts.map(s => h('tr', {},
+    h('table', { class: 'shortcuts' }, shortcuts.filter(s => (s.apps || appName()) === appName()).map(s => h('tr', {},
       h('td', {}, s.keys.split(' ').map(k => h('kbd', {}, k))), h('td', {}, s.label)))),
-    h('p', { class: 'muted small' }, '⌘/Ctrl+Enter sends a prompt or reply; with ⇧ too, a new task or agent session starts out watched. Esc closes a dialog or the notifications. ',
-      'Greyed keys next to buttons and links show their shortcut; ⌥H shows or hides them.'),
+    h('p', { class: 'muted small' }, appName() === 'channels'
+      ? 'Enter sends a message or reply, ⇧Enter starts a new line; ↑ in an empty message box edits your last message. Go to … opens that page in the board app. '
+      : '⌘/Ctrl+Enter sends a prompt or reply; with ⇧ too, a new task or agent session starts out watched. Esc closes a dialog or the notifications. ',
+    'Greyed keys next to buttons and links show their shortcut; ⌥H shows or hides them.'),
     h('div', { class: 'dialog-actions' }, h('button', { onclick: () => dlg.close() }, 'Close', hint('Esc'))));
   dlg.showModal();
 }
@@ -3705,7 +3758,8 @@ function drawHeaderHints() {
 
 // ---------- boot ----------
 
-(async function boot() {
+// The Channels app (/channels) loads this file too, for its helpers, and boots itself (channels.js).
+if (appName() === 'board') (async function boot() {
   [state.meta, { workdirs: state.workdirs }, state.skills] = await Promise.all([api('GET', '/api/meta'), api('GET', '/api/settings'),
     api('GET', '/api/skills')]);
   document.getElementById('new-task-btn').addEventListener('click', newTaskDialog);

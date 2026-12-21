@@ -73,6 +73,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/tasks/{id}/reviews", s.generateReview)
 	m.HandleFunc("GET /api/tasks/{id}/messages", s.listTaskMessages)
 	m.HandleFunc("POST /api/tasks/{id}/messages", s.postTaskMessage)
+	m.HandleFunc("PATCH /api/task-messages/{id}", s.editTaskMessage)
 	m.HandleFunc("GET /api/tasks/{id}/slack", s.listSlack)
 	m.HandleFunc("POST /api/tasks/{id}/slack", s.connectSlack)
 	m.HandleFunc("GET /api/tasks/{id}/workflow", s.getTaskWorkflow)
@@ -155,6 +156,10 @@ func (s *Server) routes() {
 
 	static, _ := fs.Sub(webFS, "web")
 	m.Handle("GET /", http.FileServerFS(static))
+	// The Channels app: its own page (and installed app) at /channels.
+	m.HandleFunc("GET /channels", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, static, "channels/index.html")
+	})
 }
 
 // guard protects a localhost server that can launch agents from browser-based
@@ -216,6 +221,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),
 		errors.Is(err, app.ErrBadStatus), errors.Is(err, app.ErrBadFindings), errors.Is(err, app.ErrNoTerminal):
 		status = http.StatusBadRequest
+	case errors.Is(err, store.ErrNotYourMessage):
+		status = http.StatusForbidden
 	case errors.Is(err, app.ErrGitHub):
 		status = http.StatusBadGateway
 	}

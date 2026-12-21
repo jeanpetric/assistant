@@ -636,6 +636,21 @@ func (s *Server) mcpTools() []mcpTool {
 			},
 		},
 		{
+			Name: "edit_task_message",
+			Description: "Change the text of a message on a task's activity thread that you posted (your session_id); the user edits theirs from the Channels app. " +
+				"Slack messages and the message starting a thread can't be edited, and an edit does not reach Slack.",
+			InputSchema: schema([]string{"message_id", "session_id", "body"}, map[string]any{
+				"message_id": prop("integer", "The task message's id"), "session_id": prop("integer", "Your session's id"),
+				"body": prop("string", "The new text, Markdown"),
+			}),
+			call: func(a mcpArgs) (string, string, any, error) {
+				if _, err := a.id("session_id"); err != nil {
+					return "", "", nil, err
+				}
+				return byID("PATCH", "/api/task-messages/%d", "message_id", true)(a)
+			},
+		},
+		{
 			Name: "connect_slack",
 			Description: "Connect a task to Slack on this computer, as one of its connections, each with its own session (and tmux session). " +
 				"scope thread (the default): one thread of the channel; its session gets every message of that thread and only those, and what it posts on the task's thread goes there. " +

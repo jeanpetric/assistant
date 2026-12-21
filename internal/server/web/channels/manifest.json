@@ -1,0 +1,16 @@
+{
+  "name": "Assistant Channels",
+  "short_name": "Channels",
+  "description": "Channels and threads over the assistant's tasks",
+  "start_url": "/channels",
+  "scope": "/channels",
+  "id": "/channels",
+  "display": "standalone",
+  "background_color": "#1c1f24",
+  "theme_color": "#4a154b",
+  "icons": [
+    { "src": "/channels/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/channels/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/channels/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

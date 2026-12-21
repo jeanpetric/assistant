@@ -23,12 +23,57 @@ func decodeOptional(r *http.Request, v any) error {
 // listChannels lists the open channels (?all=1: the done and archived ones
 // too) with their new messages, and #inbox's.
 func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
-	chans, inbox, err := s.app.Store.Channels(r.Context(), r.URL.Query().Get("all") == "1")
+	ctx := r.Context()
+	chans, inbox, err := s.app.Store.Channels(ctx, r.URL.Query().Get("all") == "1")
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"channels": chans, "inbox": inbox})
+	// A channel connected to company Slack carries the link to its Slack
+	// channel (the sidebar marks it); the connections are this computer's.
+	type channel struct {
+		store.Channel
+		Slack string `json:"slack"`
+	}
+	out := make([]channel, len(chans))
+	for i, c := range chans {
+		out[i].Channel = c
+		conns, err := s.taskSlack(ctx, c.ID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		for _, x := range conns {
+			if out[i].Slack == "" || x.Scope == store.SlackChannel {
+				out[i].Slack = x.URL
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"channels": out, "inbox": inbox})
+}
+
+// editTaskMessage changes a message's body: the user's own (no
+// session_id) or the session_id's own.
+func (s *Server) editTaskMessage(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		Body      string `json:"body"`
+		SessionID *int64 `json:"session_id"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	m, err := s.app.Store.EditTaskMessage(r.Context(), id, in.SessionID, in.Body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, m)
 }
 
 func (s *Server) createChannel(w http.ResponseWriter, r *http.Request) {

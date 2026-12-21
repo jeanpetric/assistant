@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"strings"
 	"time"
 )
 
@@ -133,4 +135,34 @@ func (s *Store) AnswerSessionQuestions(ctx context.Context, sessionID int64) err
 	_, err := s.db.ExecContext(ctx, `UPDATE task_messages SET answered_at = ? WHERE session_id = ? AND question AND answered_at IS NULL`,
 		s.ts(), sessionID)
 	return err
+}
+
+// ErrNotYourMessage: a message may be edited only by whoever wrote it.
+var ErrNotYourMessage = errors.New("only its author can edit a message")
+
+// EditTaskMessage changes a message's body. Only its author edits it: the
+// user (sessionID nil) their own messages, a session its own. Slack
+// messages and the messages starting a thread (the server writes those)
+// can't be edited.
+func (s *Store) EditTaskMessage(ctx context.Context, id int64, sessionID *int64, body string) (TaskMessage, error) {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return TaskMessage{}, ChannelError{"body is required"}
+	}
+	m, err := s.TaskMessage(ctx, id)
+	if err != nil {
+		return m, err
+	}
+	switch {
+	case m.ThreadTaskID != nil:
+		return m, ChannelError{"the message starting a thread can't be edited"}
+	case m.Author != "":
+		return m, ErrNotYourMessage
+	case (m.SessionID == nil) != (sessionID == nil), m.SessionID != nil && *m.SessionID != *sessionID:
+		return m, ErrNotYourMessage
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE task_messages SET body = ? WHERE id = ?`, body, id); err != nil {
+		return m, err
+	}
+	return s.TaskMessage(ctx, id)
 }
