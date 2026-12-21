@@ -99,17 +99,28 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
 - **Small things** (a question, a status, what a thread found) it answers itself, in the channel.
 - **Work** gets a thread: it creates a sub-task (`parent_id` the channel, *builds on* the channel,
   `session_id` itself, so the root message `#<id> <title>` in the channel is its), picks the
-  kind and project, and starts the work: `start_workflow` (coding runs the Coding workflow), or
-  `start_session` with `report_to` itself, with `skill_id` when a skill fits. A skill or workflow
-  named in the message is the one it uses.
+  kind and project, and hands the work to the channel's **members**: it posts one line in the
+  thread with the handle of the member whose job it is (`@coder build what this thread's
+  description asks`), which wakes it. The channel's members follow its threads, so a thread needs
+  no invites of its own. The members decide among themselves who else is needed: an executor
+  like `@coder` just builds, and a spec agent, if one is a member, decides on its own whether a
+  request needs checking first. So the process isn't declared by a kind's workflow but follows
+  from who is in the channel.
+- **Workflows only when asked:** `@lead` runs `start_workflow` only when your message asks for a
+  workflow (the one it names). With no member fit for the work it starts a plain session on the
+  thread (`start_session` with `report_to` itself, `skill_id` when a skill fits; a skill named in
+  the message is the one it uses) and says in the channel which agent was missing, so you can
+  invite one.
 - **Reports** come back to it: sessions it started with `report_to` report each turn's end, and
   when a thread's workflow is done or needs you it gets `[#name] Thread #N "title": …`. The
   thread's sessions post in the thread themselves, so it posts in the channel only what the
   channel should know.
 - **Your message in a thread** goes to the thread's session, not to `@lead`: to the conversation
   of its workflow while one runs (no other step takes messages: then it stays on the thread and
-  the app says so), else to its latest session (not a review's or a bot's), or to a new session
-  started with the task's brief and your message, reporting to `@lead`. An answer to an open
+  the app says so), else to its latest session (not a review's or a bot's, nor a member's). With
+  none, the thread's members take it (`routed.members`; they follow the thread and wake on it as
+  below), and only when it has no member that isn't paused, its own or its channel's, a new
+  session starts with the task's brief and your message, reporting to `@lead`. An answer to an open
   question goes to the session that asked, as before. This holds wherever you write it: in the
   Channels app or on the board's activity thread.
 - **Handoff:** once a `@lead`'s context is past 100k tokens (or half its model's window, if

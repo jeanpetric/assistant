@@ -64,6 +64,11 @@ func TestChannelMessageGoesToLead(t *testing.T) {
 	if len(reqs) != 1 || reqs[0].Prompt != want || !strings.HasSuffix(reqs[0].SystemPrompt, note) || !strings.Contains(note, "out of scope") {
 		t.Fatalf("requests = %+v", reqs)
 	}
+	// Work goes to the channel's members; a workflow only when asked for.
+	if !strings.Contains(note, "Hand the work to the channel's members") || !strings.Contains(note, "Don't start a workflow (start_workflow) unless the user asks for one") ||
+		!strings.Contains(note, "With no member fit for the work, start_session") {
+		t.Fatalf("lead note = %s", note)
+	}
 
 	y := say(t, a, ch.ID, "and split it by team")
 	if y.Routed == nil || y.Routed.SessionID != lead.ID || y.Routed.Started {

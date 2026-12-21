@@ -313,3 +313,47 @@ func TestMemberEvents(t *testing.T) {
 		t.Fatalf("thread events = %+v", msgs)
 	}
 }
+
+// Work in a thread goes to the channel's members: the user's message in a
+// thread with no session of its own starts none (the members, who follow
+// the thread, take it; a mention wakes them); once every member is paused,
+// a session is started as before. A thread that already has a session
+// keeps getting the messages.
+func TestThreadMessageGoesToMembers(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+	th, _ := a.Store.CreateTask(ctx, store.Task{Title: "Importer", ParentID: &ch.ID})
+
+	x := say(t, a, th.ID, "@reviewer look at the importer")
+	a.Wait()
+	if x.Routed == nil || !x.Routed.Members || x.Routed.SessionID != 0 || x.Routed.Started {
+		t.Fatalf("routed = %+v", x.Routed)
+	}
+	sessions, _ := a.Store.Sessions(ctx, th.ID, "")
+	if len(sessions) != 1 || !IsMemberSession(sessions[0]) || store.AgentOfSession(sessions[0]) != ag.ID {
+		t.Fatalf("thread sessions = %+v", sessions)
+	}
+
+	paused := ag
+	paused.Paused = true
+	if _, err := a.Store.UpdateAgent(ctx, paused, store.AgentByUser, nil); err != nil {
+		t.Fatal(err)
+	}
+	x = say(t, a, th.ID, "nobody's here, then")
+	a.Wait()
+	if x.Routed == nil || x.Routed.Members || !x.Routed.Started {
+		t.Fatalf("routed with the member paused = %+v", x.Routed)
+	}
+	work := x.Routed.SessionID
+
+	paused.Paused = false
+	if _, err := a.Store.UpdateAgent(ctx, paused, store.AgentByUser, nil); err != nil {
+		t.Fatal(err)
+	}
+	x = say(t, a, th.ID, "and the CSV")
+	a.Wait()
+	if x.Routed == nil || x.Routed.SessionID != work || x.Routed.Members {
+		t.Fatalf("routed to the thread's session = %+v", x.Routed)
+	}
+}

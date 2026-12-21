@@ -34,6 +34,7 @@ type Routed struct {
 	SessionID int64  `json:"session_id,omitempty"`
 	Started   bool   `json:"started,omitempty"`
 	Queued    bool   `json:"queued,omitempty"`
+	Members   bool   `json:"members,omitempty"` // left to the thread's members, who follow it
 	Error     string `json:"error,omitempty"`
 }
 
@@ -58,10 +59,12 @@ const leadWork = `Answer short things yourself: a question, a status, a quick fa
 	`(1) create_task with parent_id %[2]d, context_from [%[2]d], session_id %[3]d, a short title, its kind (list_kinds; coding for a change to code), ` +
 	`project_id the project the work belongs to (get_board lists them; %[4]d is the channel's) and a description of what was asked, by whom, and what it needs to know from the channel. ` +
 	`It becomes a thread of #%[1]s: the app posts its root message ("#<id> <title>") in the channel for you, so don't announce it again. ` +
-	`(2) Start the work: start_workflow on it runs its kind's workflow (coding runs the Coding workflow; you may start it, the user asked for the work here); ` +
-	`or, for a one-off piece, start_session on it with report_to %[3]d, with skill_id when one of the user's skills fits (list_skills). ` +
-	`A skill or workflow the message names is the one to use. ` +
-	`The thread's sessions post in the thread and the user's replies there go to them, not to you. ` +
+	`(2) Hand the work to the channel's members: the agents of the channel follow its threads too (list_members). ` +
+	`Post in the new thread (post_task_message on it, session_id %[3]d) one short line that writes the handle of the member whose job it is and what to do ("@coder build what this thread's description asks"): that wakes it. ` +
+	`The members decide among themselves who else is needed (a spec agent, if one is a member, decides whether a request needs checking first); don't plan their steps for them. ` +
+	`Don't start a workflow (start_workflow) unless the user asks for one: a workflow the message names is the one to run. ` +
+	`With no member fit for the work, start_session on the thread with report_to %[3]d (skill_id when one of the user's skills fits, list_skills; a skill the message names is the one to use), and say in the channel in one line which agent was missing, so the user can invite one. ` +
+	`The thread's members and sessions post in the thread and the user's replies there go to them, not to you. ` +
 	`You get "Session #N … finished:", "failed:" or "asks:" from sessions you started with report_to, and "[#%[1]s] Thread #N …" when a thread's workflow is done or needs the user. ` +
 	`Don't repeat them in the channel: post there only what the channel should know (the work is done, or blocked on something only the channel can settle). ` +
 	`A thread's question is the user's to answer in the thread, unless the answer is plainly in the channel: then send_message it to the session that asked. ` +
@@ -185,8 +188,9 @@ func (a *App) adoptSlackLead(ctx context.Context, channelID, sessionID int64) {
 
 // toThread gives the thread's session the user's message: the conversation
 // of its workflow if one runs (other steps take no messages), else its
-// latest session; a new session (reporting to the channel's @lead) if it
-// has none that can go on.
+// latest session; if it has none that can go on, its members take it (they
+// follow the thread), or with none a new session reporting to the
+// channel's @lead.
 func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage) *Routed {
 	channel := "channel"
 	if ch, err := a.Store.Task(ctx, *task.ParentID); err == nil {
@@ -206,6 +210,11 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 			return &Routed{SessionID: target.ID, Error: err.Error()}
 		}
 	}
+	if a.hasActiveMembers(ctx, task.ID) {
+		// The members do the thread's work: they are woken by the message
+		// themselves, so no session of its own is started next to them.
+		return &Routed{Members: true}
+	}
 	o := StartOpts{TaskID: task.ID, Title: task.Title, Prompt: a.TaskBrief(ctx, task) + "\n\n---\n\n" + text}
 	if lead, err := a.leadSession(ctx, *task.ParentID); err == nil {
 		o.ReportTo = &lead.ID
@@ -215,6 +224,16 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 		return &Routed{Error: err.Error()}
 	}
 	return &Routed{SessionID: sess.ID, Started: true}
+}
+
+// hasActiveMembers says whether a thread has a member, of its own or its
+// channel's, that isn't paused.
+func (a *App) hasActiveMembers(ctx context.Context, taskID int64) bool {
+	_, members, err := a.Store.Membership(ctx, taskID)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(members, func(m store.ChannelMember) bool { return !m.Paused })
 }
 
 // errStepsTakeNoMessages: a thread's workflow runs, and no conversation of
