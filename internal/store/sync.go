@@ -67,6 +67,14 @@ var localTables = map[string]bool{
 	// making them).
 	"slack_connections": true,
 	"slack_messages":    true,
+	// Built from the synced rows on every computer (search.go): the FTS5
+	// table and its shadow tables.
+	"search_index":         true,
+	"search_index_data":    true,
+	"search_index_idx":     true,
+	"search_index_content": true,
+	"search_index_docsize": true,
+	"search_index_config":  true,
 }
 
 // SetSyncEnabled turns change capture on or off. Off (the default), changes

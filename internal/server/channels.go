@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/jeanpetric/assistant/internal/store"
 )
@@ -301,4 +302,29 @@ func optionalID(raw json.RawMessage, key string) (*int64, error) {
 		return nil, badRequest{key + " must be a positive integer or null"}
 	}
 	return id, nil
+}
+
+// search runs a query in Slack's syntax (docs/channels.md, Search): q, limit
+// (a group's, default 50, max 200), sort (relevance, the default, or recent).
+func (s *Server) search(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeErr(w, badRequest{"limit must be a positive number"})
+			return
+		}
+		limit = min(n, 200)
+	}
+	sort := r.URL.Query().Get("sort")
+	if sort != "" && sort != "relevance" && sort != "recent" {
+		writeErr(w, badRequest{"sort is relevance or recent"})
+		return
+	}
+	res, err := s.app.Store.Search(r.Context(), r.URL.Query().Get("q"), limit, sort == "recent")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, res)
 }

@@ -3454,11 +3454,11 @@ const shortcuts = [
   { keys: '⌥M', code: 'KeyM', apps: 'board', label: 'Notifications', run: toggleNotifications },
   { keys: '⌥K', code: 'KeyK', apps: 'board', label: 'Pick a project', run: projectPicker },
   { keys: '⌥J', code: 'KeyJ', apps: 'board', label: 'Watched tasks', run: watchedPicker },
-  { keys: '⌥S', code: 'KeyS', apps: 'board', label: 'Search every task, archived ones too', run: searchDialog },
+  { keys: '⌥S', code: 'KeyS', apps: 'board', label: 'Search tasks, messages, summaries and memories (Slack\'s syntax)', run: searchDialog },
   { keys: '⌥[', code: 'BracketLeft', apps: 'board', label: 'Previous project', run: () => stepProject(-1) },
   { keys: '⌥]', code: 'BracketRight', apps: 'board', label: 'Next project', run: () => stepProject(1) },
-  { keys: '⌘K', code: 'KeyK', apps: 'channels', label: 'Jump to a channel', run: () => chatSwitcher() },
-  { keys: '⌘G', code: 'KeyG', apps: 'channels', label: 'Search every task (a thread opens in its channel)', run: () => chatSearch() },
+  { keys: '⌘K', code: 'KeyK', apps: 'channels', label: 'Jump to a channel or a recent thread', run: () => chatSwitcher() },
+  { keys: '⌘G', code: 'KeyG', apps: 'channels', label: 'Search messages, threads, channels (Slack\'s syntax)', run: () => chatSearch() },
   { keys: '⌥S', code: 'KeyS', apps: 'channels', label: 'Search (⌘G in a browser tab)', run: () => chatSearch() },
   { keys: '⌥↑', code: 'ArrowUp', apps: 'channels', label: 'Previous channel in the sidebar', run: () => stepChat(-1, false) },
   { keys: '⌥↓', code: 'ArrowDown', apps: 'channels', label: 'Next channel in the sidebar', run: () => stepChat(1, false) },
@@ -3652,26 +3652,148 @@ async function watchedPicker() {
   });
 }
 
-// How the ⌥S search notes a found task: its project, then its status, or "archived".
-function searchNote(t, projects) {
-  return [projects.find(p => p.id === t.project_id)?.name,
-    t.archived_at ? 'archived' : statusText[t.status]];
+// ---------- search (Slack's syntax over GET /api/search; docs/channels.md) ----------
+
+// The groups of a search's results, in the order they show.
+const searchGroups = [['messages', 'Messages'], ['tasks', 'Threads and tasks'], ['channels', 'Channels'], ['summaries', 'Session summaries'], ['memories', 'Memories']];
+
+const searchHelp = 'Words (accents ignored), "a phrase", -word, in:#channel, in:#inbox, from:me, from:agent, from:@Name, ' +
+  'before:/after:/on: YYYY-MM-DD, during:december or 2026-11, is:thread, is:open, is:done, has:pr, #123.';
+
+// Every hit of a result, in the order they show.
+function searchHits(res) {
+  return searchGroups.flatMap(([k]) => res[k] || []);
 }
 
-// ⌥S: a search over every task of every project, archived ones included, by words or #id; the
-// empty box lists the latest. Enter (or a click) opens the chosen one's dialog.
-async function searchDialog() {
-  if (!state.board) await loadBoard();
-  const dlg = document.getElementById('dialog');
-  const search = taskSearch({
-    placeholder: 'Search tasks by words or #id…', exclude: () => false,
-    note: t => searchNote(t, state.board.projects),
-    onPick: t => { dlg.close(); openTaskDialog(t.id); },
+// A snippet with its matched parts (marks: [start, end) in UTF-16 units) in <mark>.
+function markedSnippet(text, marks) {
+  const out = [];
+  let at = 0;
+  for (const [a, b] of marks || []) {
+    if (a > at) out.push(text.slice(at, a));
+    out.push(h('mark', {}, text.slice(a, b)));
+    at = b;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+// Who wrote a message hit.
+function hitAuthor(x) {
+  if (x.session_id) return `Session #${x.session_id}`;
+  if (x.author === 'Workflow') return 'Workflow';
+  return x.author ? `${x.author} (Slack)` : 'You';
+}
+
+// Where a hit is: its channel and thread, a task's status, a memory.
+function hitWhere(x) {
+  const ch = x.channel ? '#' + x.channel : '';
+  const status = x.archived ? 'archived' : statusText[x.status];
+  switch (x.type) {
+    case 'message': return [ch, x.thread_id && x.task_id === x.thread_id ? `#${x.task_id} ${x.title}` : null, hitAuthor(x)].filter(Boolean).join(' › ');
+    case 'task': return [ch, status].filter(Boolean).join(' · ');
+    case 'channel': return x.archived || x.status === 'done' ? 'channel · ' + status : 'channel';
+    case 'summary': return [ch, x.task_id ? `#${x.task_id}` : null, 'summary'].filter(Boolean).join(' · ');
+    default: return 'memory';
+  }
+}
+
+// The title line of a hit.
+function hitTitle(x) {
+  switch (x.type) {
+    case 'channel': return '# ' + x.title;
+    case 'task': return `#${x.id} ${x.title}`;
+    case 'summary': return x.title || `Session #${x.id}`;
+    case 'memory': return x.title;
+    default: return '';
+  }
+}
+
+// Where the board opens a hit: its task (a summary's session in it), else the session or memory.
+function boardHitHash(x) {
+  if (x.type === 'memory') return `#/memory/${x.id}`;
+  if (x.type === 'summary') return x.task_id ? `#/task/${x.task_id}/s/${x.id}` : `#/session/${x.id}`;
+  return `#/task/${x.type === 'channel' || x.type === 'task' ? x.id : x.task_id}`;
+}
+
+// A search box over everything and its grouped hits: typing searches, ↑/↓ choose a hit, Enter (or a
+// click) opens it with onOpen(hit), or runs the search when the box changed since; onQuery(q) hears
+// each query run.
+function searchPanel({ q = '', onOpen, onQuery }) {
+  const input = h('input', { type: 'search', class: 'search-input', value: q, autocomplete: 'off', spellcheck: 'false',
+    placeholder: 'Search: words, "a phrase", in:#channel, from:me, during:december, is:open…' });
+  const list = h('div', { class: 'search-results' });
+  let hits = [], rows = [], i = 0, timer = 0, seq = 0, ran = null;
+  const choose = j => {
+    rows[i]?.classList.remove('selected');
+    i = j;
+    rows[i]?.classList.add('selected');
+    rows[i]?.scrollIntoView({ block: 'nearest' });
+  };
+  const draw = res => {
+    hits = searchHits(res);
+    rows = hits.map((x, j) => h('div', { class: 'search-hit', onclick: () => onOpen(x), onmousemove: () => { if (i !== j) choose(j); } },
+      h('div', { class: 'search-hit-head' }, hitTitle(x) ? h('strong', {}, hitTitle(x)) : null,
+        h('span', { class: 'muted small' }, hitWhere(x)), x.created_at ? h('span', { class: 'muted small', title: fmtTime(x.created_at) }, ago(x.created_at)) : null),
+      x.snippet && (x.type !== 'channel' || x.snippet !== x.title) ? h('div', { class: 'search-snippet' }, markedSnippet(x.snippet, x.marks)) : null));
+    let k = 0;
+    const sections = searchGroups.filter(([key]) => res[key]?.length).map(([key, name]) => {
+      const part = rows.slice(k, k += res[key].length);
+      return h('section', { class: 'search-group' }, h('h3', {}, name, h('span', { class: 'muted small' }, ' ' + part.length)), part);
+    });
+    list.replaceChildren(...(sections.length ? sections : [h('p', { class: 'muted' }, 'Nothing found.')]));
+    i = 0;
+    choose(0);
+  };
+  const run = async () => {
+    clearTimeout(timer);
+    const n = ++seq, query = input.value.trim();
+    ran = query;
+    onQuery?.(query);
+    if (!query) { hits = []; rows = []; list.replaceChildren(h('p', { class: 'muted small' }, searchHelp)); return; }
+    let res;
+    try {
+      res = await api('GET', '/api/search?q=' + encodeURIComponent(query));
+    } catch (err) {
+      if (n === seq) { hits = []; rows = []; list.replaceChildren(h('p', { class: 'muted' }, err.message)); }
+      return;
+    }
+    if (n === seq) draw(res);
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 200); });
+  input.addEventListener('keydown', e => {
+    const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (by && hits.length) { e.preventDefault(); choose((i + by + hits.length) % hits.length); }
+    else if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      if (ran === input.value.trim() && hits[i]) onOpen(hits[i]);
+      else run();
+    }
   });
-  dlg.replaceChildren(h('h2', {}, 'Search tasks'), h('div', { class: 'search-dialog' }, search.el),
-    h('p', { class: 'muted small' }, 'Every project, archived tasks too. ↑/↓ to choose, Enter opens the task, Esc closes.'));
+  const done = run();
+  return {
+    el: h('div', { class: 'search-panel' }, input, list), input, run, done,
+    query: () => input.value.trim(), ran: () => ran, set: v => { input.value = v; return run(); }, selected: () => hits[i],
+  };
+}
+
+// ⌥S: search everything (Slack's syntax), the last query again; Enter (or a click) opens the chosen
+// hit's task in its dialog (a summary in its session, a memory on its page).
+function searchDialog() {
+  const dlg = document.getElementById('dialog');
+  const panel = searchPanel({
+    q: recall('search.q') || '', onQuery: q => remember('search.q', q),
+    onOpen: x => {
+      dlg.close();
+      const hash = boardHitHash(x);
+      if (location.hash === hash) route(); else location.hash = hash;
+    },
+  });
+  dlg.replaceChildren(h('h2', {}, 'Search'), h('div', { class: 'search-dialog' }, panel.el),
+    h('p', { class: 'muted small' }, 'Every project, archived tasks too. ↑/↓ to choose, Enter opens it, Esc closes.'));
   dlg.showModal();
-  search.input.focus();
+  panel.input.focus();
+  panel.input.select?.();
 }
 
 // Which items a picker's filter keeps for query q, text(x) being what it matches: case and accents
@@ -3690,10 +3812,11 @@ function pickerMatches(xs, text, q) {
 
 // A dialog listing items (label(x) draws one) with the one at start chosen; ↑/↓ move, Enter (or a
 // click) closes it and calls onPick with the chosen item. With filter (x => its text) a box above the
-// list takes the keys: typing narrows the list (pickerMatches) and chooses its first item.
-function pickerDialog({ title, items: xs, start, label, help, onPick, filter }) {
+// list takes the keys: typing narrows the list (pickerMatches, or match(q) giving the items to show)
+// and chooses its first item.
+function pickerDialog({ title, items: xs, start, label, help, onPick, filter, match }) {
   const dlg = document.getElementById('dialog');
-  let shown = xs, i = Math.max(0, start);
+  let shown = match ? match('') : xs, i = Math.max(0, start);
   const pick = x => { dlg.close(); onPick(x); };
   const rows = new Map(xs.map(x => [x, h('li', { onclick: () => pick(x), onmousemove: () => { i = shown.indexOf(x); draw(); } }, ...label(x))]));
   const empty = h('li', { class: 'muted picker-empty' }, 'No match');
@@ -3710,7 +3833,7 @@ function pickerDialog({ title, items: xs, start, label, help, onPick, filter }) 
   };
   const input = filter ? h('input', {
     type: 'text', class: 'picker-filter', placeholder: 'Type to filter…', autocomplete: 'off', spellcheck: 'false', onkeydown,
-    oninput: () => { shown = pickerMatches(xs, filter, input.value); i = 0; draw(); },
+    oninput: () => { shown = match ? match(input.value) : pickerMatches(xs, filter, input.value); i = 0; draw(); },
   }) : null;
   if (!filter) list.addEventListener('keydown', onkeydown);
   dlg.replaceChildren(h('h2', {}, title), input, list, h('p', { class: 'muted small' }, help));

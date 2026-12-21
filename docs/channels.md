@@ -1,7 +1,7 @@
 # Channels
 
 A Slack-like layer over tasks (plan: [channels-plan.md](channels-plan.md)). Phase 1 is the
-model and the API, phase 2 the Channels app at `/channels`.
+model and the API, phase 2 the Channels app at `/channels`, phase 3 search.
 
 ## The Channels app
 
@@ -22,7 +22,16 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   every message*, *Only mentions and questions*, *Muted*), the members (only you until agents
   join, phase 5) and the channel's task in the board.
 - **Composer:** Enter sends, ⇧Enter a new line, `↑` in an empty box edits your last message
-  (Enter saves, Esc leaves it), `/` in an empty box opens search. A message to a channel goes on
+  (Enter saves, Esc leaves it), `/` in an empty box opens search.
+- **Jump to…** (`⌘K`): type part of a name; channels (done ones too, marked *done*), #inbox, *All
+  unreads* and *Threads* come first, then the 100 most recent threads and #inbox tasks. It matches
+  the start of a name, the start of a word, anywhere, or the letters in order (`bf` finds
+  `budget-forecast`); accents don't matter. A thread opens in its channel.
+- **Search** (`⌘G`, `⌥S` or `/`): a page with the box at the top and the hits below, grouped as in
+  Slack (see [Search](#search)). `↑`/`↓` choose, Enter opens: a thread (or a reply in it, or an
+  #inbox task) opens in the panel next to the results, a channel's own message in its channel,
+  scrolled to and lit up, a channel as itself, a memory or a session without a task in the board
+  app. The address keeps the query (`#/search/<query>`), so back and forward work. A message to a channel goes on
   the channel's thread; no session reads it until the router (phase 4).
 - **Thread panel** (right): the root message and replies, the task's status and kind, *Follow*,
   *Mute*, *Move…*, *Open task ↗* and *Terminal* (its latest session's tmux). A reply goes on the
@@ -58,8 +67,8 @@ keeps `⌘[`, `⌘]`, `⌘⇧T` and `⌘G`, so each has an `⌥` twin.
 
 | Keys | |
 |---|---|
-| `⌘K` | jump to a channel (fuzzy on names) |
-| `⌘G`, `⌥S`, `/` | search every task; a thread opens in its channel (search over messages: phase 3) |
+| `⌘K` | jump to a channel or a recent thread (fuzzy on names) |
+| `⌘G`, `⌥S`, `/` | search (Slack's syntax); again on the search page, back to its box |
 | `⌥↑` / `⌥↓` | previous / next entry in the sidebar |
 | `⌥⇧↑` / `⌥⇧↓` | previous / next channel with something new |
 | `⌘[` / `⌘]`, `⌥[` / `⌥]` | back / forward |
@@ -74,8 +83,9 @@ keeps `⌘[`, `⌘]`, `⌘⇧T` and `⌘G`, so each has an `⌥` twin.
 | `⌥B` `⌥G` `⌥O` `⌥A` `⌥,` | the board's pages, in the board app |
 | `⌥H`, `?` | key hints, this list |
 
-The board keeps its own keys (`⌥T`, `⌥S` task search, `⌥[`/`⌥]` projects, …); the table in
-`app.js` marks each entry with the app it works in.
+The board keeps its own keys (`⌥T`, `⌥[`/`⌥]` projects, …); the table in `app.js` marks each
+entry with the app it works in. The board's `⌥S` is the same search in a dialog: Enter opens the
+hit's task (a summary in its session, a memory on its page).
 
 ## What is what
 
@@ -129,10 +139,45 @@ notifies while it is unread.
 Message ids come from each computer's own id blocks, so with sync a message made on one
 computer can have a lower id than one already read on another, and then counts as read.
 
+## Search
+
+One box searches task titles and descriptions, channels (name and topic), activity messages
+(private channels, and company Slack messages that reached a task), session summaries and
+memories, of every project, archived ones too. Words match words that start with them, in any
+case and without accents (`cokolada` finds `čokolada`, `kol` finds `kolač`); every word must be
+there. Filters, as in Slack, all of which must hold (repeating `in:` or `from:` means either):
+
+| | |
+|---|---|
+| `"exact phrase"` | the words together, in that order |
+| `-word`, `-"a phrase"` | not with it |
+| `in:#channel`, `in:#inbox` | in that channel (its messages, its threads and their replies), or in #inbox |
+| `from:me` | your messages |
+| `from:agent` | sessions' messages, the workflow's, and session summaries |
+| `from:@Name` | a company Slack author whose name starts with it (`from:@ana`, `from:"@Ana K"`) |
+| `before:`, `after:`, `on:` | `YYYY-MM-DD`, `today` or `yesterday`; before and after leave the day out, as in Slack |
+| `during:` | a month (`december`, `dec`, `prosinac`; the latest one not after today), `2026-11` or `2026` |
+| `is:thread` | in a channel's thread (the thread task, its replies, its summaries) |
+| `is:open`, `is:done` | its task is open (not done, not archived) or done |
+| `has:pr` | its task has a pull request |
+| `#123` | in task 123 |
+
+A message counts by when it was written, a task by when it was made, a summary by when it was
+written, a memory by its last change. Results come in groups: *Messages* (each with its channel and
+thread), *Threads and tasks*, *Channels*, *Session summaries*, *Memories*; best match first, or the
+latest first with `sort=recent` or when there are only filters. A snippet marks what matched.
+Something the syntax doesn't take (`is:closed`, `before:soon`) is an error that says what it takes.
+
+The index (`search_index`, an SQLite FTS5 table, `unicode61 remove_diacritics 2`) is this
+computer's, built from the synced rows: the app builds it when it starts and it is missing, empty
+or of an older definition, and triggers keep it current, for changes made here and for those that
+come by sync.
+
 ## API
 
 | Route | |
 |---|---|
+| `GET /api/search` | `?q=<query>&limit=<n a group, 50, max 200>&sort=relevance\|recent` → `{query, messages, tasks, channels, summaries, memories}`; a hit is `{type, id, task_id, title, kind, status, archived, channel_id, channel, thread_id, author, session_id, snippet, marks, created_at}`: `channel` its channel's name or `inbox` (`channel_id` null), `thread_id` the thread it opens (null: a channel's own message), `marks` the matched parts of `snippet` as `[start, end)` in UTF-16 units; a query the syntax doesn't take is 400. MCP: `search` |
 | `GET /api/channels` | `{channels: [{id, name, topic, project_id, status, archived, notify, unread, hard, last_activity_at, slack}], inbox: {unread, hard}}`; open channels by name, `?all=1` all; `slack` links a channel connected to company Slack (on this computer), else `""` |
 | `POST /api/channels` | `{name, topic?, project_id?}` (default project 1) → the channel task, 201 |
 | `GET /api/channels/{id}/messages` | `?before=<msg id>&limit=<n>` (100, max 500) → `{last_read_id, messages}`, oldest first; a root message has `thread: {task_id, title, kind, status, reply_count, last_reply_at, unread, hard}`. `{id}` = `inbox` lists #inbox's tasks as root messages (`id` 0), by last activity |

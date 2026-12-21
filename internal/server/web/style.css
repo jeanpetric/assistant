@@ -646,3 +646,19 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
   .chat-app { grid-template-columns: 200px minmax(0, 1fr); }
   .chat-thread { position: fixed; right: 0; top: 0; bottom: 0; width: min(400px, 100vw); z-index: 10; }
 }
+
+/* Search (⌥S on the board, the search page in the Channels app) */
+.search-panel { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.search-input { width: 100%; font-size: 15px; }
+.search-results { overflow-y: auto; min-height: 0; }
+.search-dialog .search-results { max-height: 60vh; }
+.search-group h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; margin: 12px 0 4px; opacity: .8; }
+.search-hit { padding: 6px 10px; border-radius: var(--radius); cursor: pointer; }
+.search-hit.selected { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--accent); }
+.search-hit-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.search-snippet { margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.search-snippet mark { background: rgba(255, 196, 0, .35); color: inherit; border-radius: 2px; }
+.chat-search { padding: 0 16px 12px; }
+.chat-search .search-panel { flex: 1; }
+.chat-msg.flash { background: rgba(255, 196, 0, .25); transition: background .6s; }
+.chat-search .chat-head { margin: 0 -16px 8px; }

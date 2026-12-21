@@ -1,7 +1,7 @@
 # Plan: channels — a Slack-like front door for the assistant
 
-Status: phase 1 (model and API, task #556) and phase 2 (the Channels app, task #557) are built;
-see [channels.md](channels.md). The rest is a plan (task #555).
+Status: phase 1 (model and API, task #556), phase 2 (the Channels app, task #557) and phase 3
+(search, task #558) are built; see [channels.md](channels.md). The rest is a plan (task #555).
 
 ## Why
 
@@ -456,6 +456,44 @@ team; 6 brings the company Slack in.
 - **Slack mark:** `GET /api/channels` gives each channel `slack`, the link of its company
   Slack connection on this computer.
 - **Enter sends** in the Channels app (Slack's way); the board keeps `⌘↵`.
+
+## Decided in phase 3 (search, task #558)
+
+- **The index is not a migration.** `search_index` is derived and local, so like the sync
+  triggers it is made on every open (`store/search.go`): created when missing or when its
+  definition differs from the build's (then rebuilt), filled when empty, its triggers replaced.
+  An upgraded database gets it on first start; a later change of its columns needs no migration.
+  Its five FTS5 shadow tables are in `localTables` too.
+- **Its columns** differ from the plan's: `body, title, author, kind UNINDEXED, ref UNINDEXED`.
+  Channel, status, dates and the like are not copied in: the query joins each hit back to its
+  task, message, session or memory, so moving a thread, finishing a task or a channel's rename
+  needs no reindex. A row's rowid is its source's id × 4 + its type, so triggers find it without a
+  scan. A session is indexed only once it has a summary; a memory with its name, description and
+  body.
+- **"After sync"** needs nothing of its own: rows applied by sync (and a join's copy) go through
+  the same triggers. Tested.
+- **Words match by prefix** (`kol` finds `kolač`), phrases exactly; `-word` is a `NOT IN` over a
+  second `MATCH`, so a query of filters and exclusions only works too (latest first).
+- **Filters' details** Slack leaves open: `before:`/`after:` leave the day out (Slack's way);
+  `during:` takes English and Croatian month names and picks the latest such month not after
+  today; `from:agent` is sessions' and the workflow's messages and session summaries;
+  `from:@Name` matches the start of a Slack author's name; `is:thread` is anything in a channel's
+  thread (not #inbox tasks); `is:open`/`is:done`/`has:pr` look at the hit's task, so memories and
+  standalone sessions' summaries drop out; repeated `in:`/`from:` are alternatives; `#123` (kept
+  from the old task search) limits to that task; `today`/`yesterday` work as dates. Unknown
+  `key:value` tokens are plain words (a URL stays searchable).
+- **Groups:** messages, threads and tasks (non-channel task hits), channels, session summaries,
+  memories; at most `limit` (50) each.
+- **The search view** is a page of the Channels app (`#/search/<query>`), not a dialog: the
+  thread of a hit opens in the panel beside the results, as Slack does; a channel's own message
+  opens its channel at that message (`#/c/<id>/m/<msg>`, lit up). Only the latest 100 messages of
+  a channel are loaded, so an older one says so instead of scrolling (paging back to it is left
+  for later). Memories and summaries without a task open in the board app.
+- **The board's `⌥S`** is the same search (`searchPanel` in `app.js`) in a dialog; a hit opens its
+  task's dialog, a summary in its session, a memory on its page. The old task search stays for
+  the pickers that link tasks (builds on, Move…).
+- **`⌘K`** fetches the done channels (`?all=1`) and the 100 most recent tasks (`/api/tasks`) each
+  time it opens; no new API. Fuzzy is prefix, word prefix, substring, then letters in order.
 
 ## Open questions
 

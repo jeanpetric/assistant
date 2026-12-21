@@ -5,9 +5,10 @@
 // pickerDialog, taskSearch, openTerminal, the shortcuts table, …); everything is drawn with h(),
 // never innerHTML.
 //
-// Addresses: #/c/<id> a channel, #/c/inbox #inbox, #/unreads All unreads, #/threads Threads; any of
-// them with /t/<task id> has that thread open in the panel on the right. #/task/<id> (a link in a
-// message) opens the task's thread where it lives.
+// Addresses: #/c/<id> a channel, #/c/inbox #inbox, #/unreads All unreads, #/threads Threads,
+// #/search/<query> search; any of them with /t/<task id> has that thread open in the panel on the
+// right, a channel with /m/<message id> shows that message. #/task/<id> (a link in a message) opens
+// the task's thread where it lives.
 
 const chat = {
   data: { channels: [], inbox: { unread: 0, hard: 0 }, threads: [] },
@@ -22,7 +23,8 @@ const chat = {
 
 // ---------- pure parts (tested under node) ----------
 
-// What an address shows: '#/c/12/t/5' → { view: 'channel', id: 12, thread: 5 }.
+// What an address shows: '#/c/12/t/5' → { view: 'channel', id: 12, thread: 5 }; a search has its
+// query (q), a channel showing a message its id (msg).
 function parseChatHash(hash) {
   const parts = String(hash || '').replace(/^#\/?/, '').split('/');
   const n = s => /^\d+$/.test(s || '') ? Number(s) : 0;
@@ -30,15 +32,75 @@ function parseChatHash(hash) {
   let r = null, rest = [];
   if (parts[0] === 'c' && (parts[1] === 'inbox' || n(parts[1]))) { r = { view: 'channel', id: parts[1] === 'inbox' ? 'inbox' : n(parts[1]) }; rest = parts.slice(2); }
   else if (parts[0] === 'unreads' || parts[0] === 'threads') { r = { view: parts[0], id: 0 }; rest = parts.slice(1); }
+  else if (parts[0] === 'search') {
+    let q = '';
+    try { q = decodeURIComponent(parts[1] || ''); } catch (_) { q = parts[1]; }
+    r = { view: 'search', id: 0, q };
+    rest = parts.slice(2);
+  }
   if (!r) return null;
   r.thread = rest[0] === 't' ? n(rest[1]) : 0;
+  if (r.view === 'channel' && rest[0] === 'm' && n(rest[1])) r.msg = n(rest[1]);
   return r;
 }
 
 // The address of a view, with a thread open in it or not.
 function chatHashOf(r, thread = r.thread) {
-  const base = r.view === 'channel' ? `#/c/${r.id}` : `#/${r.view}`;
+  const base = r.view === 'channel' ? `#/c/${r.id}` : r.view === 'search' ? `#/search/${encodeURIComponent(r.q || '')}` : `#/${r.view}`;
   return thread ? `${base}/t/${thread}` : base;
+}
+
+// Where the Channels app opens a search hit: a thread in the panel next to the results, a channel's
+// own message in its channel, a channel; null: in the board app (boardHitHash).
+function chatHitHash(x, cur) {
+  const here = cur.view === 'search' ? cur : { view: 'search', q: '' };
+  switch (x.type) {
+    case 'channel': return '#/c/' + x.id;
+    case 'message': return x.thread_id ? chatHashOf(here, x.thread_id) : `#/c/${x.channel_id}/m/${x.id}`;
+    case 'task': return chatHashOf(here, x.id);
+    case 'summary': return !x.task_id ? null : x.kind === 'channel' ? '#/c/' + x.task_id : chatHashOf(here, x.task_id);
+    default: return null;
+  }
+}
+
+// How well q matches text, case and accents ignored: 0 it starts with q, 1 a word of it does, 2 it
+// holds q, 3 it has q's letters in order (bf: budget-forecast); -1 not at all.
+function fuzzyRank(text, q) {
+  const norm = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const t = norm(text), w = norm(q).trim();
+  if (!w) return 0;
+  if (t.startsWith(w)) return 0;
+  if (t.split(/[^\p{L}\p{N}]+/u).some(x => x.startsWith(w))) return 1;
+  if (t.includes(w)) return 2;
+  let at = 0;
+  for (const c of w.replace(/\s+/g, '')) {
+    at = t.indexOf(c, at);
+    if (at < 0) return -1;
+    at++;
+  }
+  return 3;
+}
+
+// The ⌘K switcher's items: the sidebar's entries and the done channels, then the recent threads
+// (tasks that are not channels nor archived, the latest first).
+function switcherItems(d, allChannels, recent) {
+  const open = new Set(d.channels.map(c => c.id));
+  const name = id => allChannels.find(c => c.id === id)?.name;
+  return {
+    places: [...sidebarEntries(d), ...allChannels.filter(c => !open.has(c.id)).map(c => ({ view: 'channel', id: c.id, name: c.name, channel: true, done: true, unread: 0, hard: 0 }))],
+    threads: recent.filter(t => t.kind !== 'channel' && !t.archived_at).map(t => ({
+      view: 'thread', id: t.id, parent_id: t.parent_id, name: t.title, status: t.status, where: '#' + (t.parent_id ? name(t.parent_id) || 'channel' : 'inbox'),
+    })),
+  };
+}
+
+// What the switcher shows for q: the places that match, best first, then the threads that do; with
+// no q, every place and the 30 latest threads.
+function switcherMatches({ places, threads }, q) {
+  if (!q.trim()) return [...places, ...threads.slice(0, 30)];
+  const ranked = xs => xs.map((x, i) => [fuzzyRank(x.view === 'thread' ? `#${x.id} ${x.name}` : x.name, q), i, x])
+    .filter(([r]) => r >= 0).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, , x]) => x);
+  return [...ranked(places), ...ranked(threads)];
 }
 
 // Where a thread lives: its channel, or #inbox.
@@ -222,6 +284,7 @@ function chatMessageEl(m, { first, onThread, isNew }) {
     body,
     m.question ? h('span', { class: 'badge' + (open ? ' needs-input' : '') }, open ? '✋ question' : 'answered') : null,
     m.thread ? threadSummaryEl(m.thread, onThread) : null);
+  el.msgId = m.id;
   el.startEdit = () => startEdit(m, el, body);
   if (isMine(m) && m.id && !m.thread_task_id) {
     el.append(h('button', { class: 'ghost small chat-edit', title: 'Edit (↑ in an empty message box)', onclick: () => el.startEdit() }, 'Edit'));
@@ -374,13 +437,45 @@ async function channelPage(id) {
     else await api('POST', `/api/tasks/${id}/read`);
     refreshChat();
   };
+  // Shows a message (a search hit): scrolled to and lit up for a moment.
+  const show = msgId => {
+    const el = [...list.querySelectorAll('.chat-msg')].find(e => e.msgId === msgId);
+    if (!el) { toast('That message is older than the latest 100 shown here'); return; }
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 2500);
+  };
   await reload();
   return {
     el: h('div', { class: 'chat-page' }, head, list, box ? box.el : h('div', { class: 'muted small chat-composer-hint' }, 'Open a task to reply in its thread.')),
-    reload, markRead,
+    reload, markRead, show,
     toEnd: () => { list.scrollTop = list.scrollHeight; },
     focus: () => box?.input.focus(),
     syncNotify: () => { if (notifySel && document.activeElement !== notifySel) notifySel.value = notify(); },
+  };
+}
+
+// The search page: the box and its hits (searchPanel); a thread opens in the panel next to them. The
+// address follows the query, without a step in history for each.
+function searchPage(q) {
+  const panel = searchPanel({
+    q,
+    onQuery: query => {
+      remember('chat.search', query);
+      if (chat.cur.view === 'search' && query !== chat.cur.q) location.replace(chatHashOf({ ...chat.cur, q: query }));
+    },
+    onOpen: x => {
+      const hash = chatHitHash(x, chat.cur);
+      if (hash) location.hash = hash;
+      else window.open('/' + boardHitHash(x), 'assistant-board');
+    },
+  });
+  return {
+    el: h('div', { class: 'chat-page chat-search' }, h('header', { class: 'chat-head' }, h('div', { class: 'chat-head-title' }, h('h2', {}, 'Search'),
+      h('span', { class: 'muted small chat-topic' }, '↑/↓ choose, Enter opens it; a thread opens on the right.'))), panel.el),
+    panel, query: panel.ran, set: panel.set,
+    reload: async () => {}, markRead: async () => {},
+    focus: () => panel.input.focus(),
   };
 }
 
@@ -529,13 +624,15 @@ async function chatRoute() {
     if (key !== chat.pageKey) {
       chat.pageKey = key;
       chat.page = null;
-      const page = await (r.view === 'unreads' ? unreadsPage() : r.view === 'threads' ? threadsPage() : channelPage(r.id));
+      const page = await (r.view === 'unreads' ? unreadsPage() : r.view === 'threads' ? threadsPage() : r.view === 'search' ? searchPage(r.q) : channelPage(r.id));
       if (seq !== chat.seq) return;
       chat.page = page;
       main.replaceChildren(page.el);
       page.toEnd?.();
       if (!r.thread) page.focus?.();
     } else if (r.view === 'threads') chat.page?.reload(true);
+    else if (r.view === 'search' && chat.page?.query() !== r.q) chat.page.set(r.q); // back or forward to another query
+    if (r.msg) chat.page?.show?.(r.msg);
     const side = document.getElementById('chat-thread');
     if (!r.thread) {
       chat.panel = null;
@@ -564,31 +661,32 @@ function stepChat(by, unreadOnly) {
   else if (unreadOnly) toast('No channel has anything new');
 }
 
-// ⌘K: a picker over #inbox and the open channels by name.
-function chatSwitcher() {
-  const items = sidebarEntries(chat.data);
+// ⌘K: jump to a channel (done ones too), #inbox, All unreads, Threads, or a recent thread, by a fuzzy
+// match on names: the places first, then the threads.
+async function chatSwitcher() {
+  const [all, recent] = await Promise.all([api('GET', '/api/channels?all=1'), api('GET', '/api/tasks?limit=100&q=')]);
+  const items = switcherItems(chat.data, all.channels, recent);
   pickerDialog({
-    title: 'Jump to…', items, start: items.findIndex(e => e.view === chat.cur.view && e.id === chat.cur.id),
-    label: e => [e.channel ? '# ' + e.name : e.name, countBadge(e.hard), e.unread && !e.hard ? h('span', { class: 'small task-search-note' }, ' · new') : null],
-    help: 'Type to filter, ↑/↓ to choose, Enter opens it, Esc closes. Search over messages comes later; ⌘G searches tasks.',
-    filter: e => e.name, onPick: e => { location.hash = chatHashOf(e, 0); },
+    title: 'Jump to…', items: [...items.places, ...items.threads],
+    start: items.places.findIndex(e => e.view === chat.cur.view && e.id === chat.cur.id),
+    label: e => e.view === 'thread'
+      ? [h('span', { class: 'muted' }, '↳ '), `#${e.id} ${e.name}`, h('span', { class: 'small task-search-note' }, ` · ${e.where} · ${statusText[e.status] || e.status}`)]
+      : [e.channel ? '# ' + e.name : e.name, countBadge(e.hard), e.done ? h('span', { class: 'small task-search-note' }, ' · done') : null,
+        e.unread && !e.hard ? h('span', { class: 'small task-search-note' }, ' · new') : null],
+    help: 'Type to filter (bf finds budget-forecast), ↑/↓ to choose, Enter opens it, Esc closes. ⌘G searches messages.',
+    filter: e => e.name, match: q => switcherMatches(items, q),
+    onPick: e => { location.hash = e.view === 'thread' ? threadHash(e.id, e.parent_id) : chatHashOf(e, 0); },
   });
 }
 
-// ⌘G / ⌥S / "/": a search over every task; a thread opens in its channel, a channel as itself.
+// ⌘G / ⌥S / "/": the search page with the last query, or its box when it is open.
 function chatSearch() {
-  const dlg = document.getElementById('dialog');
-  const name = id => chat.data.channels.find(c => c.id === id)?.name;
-  const search = taskSearch({
-    placeholder: 'Search tasks by words or #id…', exclude: () => false,
-    note: t => [t.kind === 'channel' ? 'channel' : t.parent_id ? '#' + (name(t.parent_id) || 'channel ' + t.parent_id) : '#inbox',
-      t.archived_at ? 'archived' : statusText[t.status]],
-    onPick: t => { dlg.close(); location.hash = t.kind === 'channel' ? '#/c/' + t.id : threadHash(t.id, t.parent_id); },
-  });
-  dlg.replaceChildren(h('h2', {}, 'Search'), h('div', { class: 'search-dialog' }, search.el),
-    h('p', { class: 'muted small' }, 'Every task, archived too. ↑/↓ to choose, Enter opens it, Esc closes.'));
-  dlg.showModal();
-  search.input.focus();
+  if (chat.cur.view === 'search' && chat.page?.focus) {
+    chat.page.focus();
+    document.activeElement?.select?.();
+    return;
+  }
+  location.hash = chatHashOf({ view: 'search', q: recall('chat.search') || '' }, 0);
 }
 
 function toggleThreadPanel() {

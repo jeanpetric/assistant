@@ -94,6 +94,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/channels/{id}/messages", s.channelMessages)
 	m.HandleFunc("POST /api/channels/inbox/read", s.markInboxRead)
 	m.HandleFunc("POST /api/channels/read-all", s.markAllRead)
+	m.HandleFunc("GET /api/search", s.search)
 	m.HandleFunc("GET /api/threads", s.listThreads)
 	m.HandleFunc("GET /api/threads/{id}", s.getThread)
 
@@ -215,7 +216,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, app.ErrNotInReview), errors.Is(err, store.ErrNotInBacklog),
 		errors.Is(err, store.ErrBotRunning), errors.Is(err, app.ErrNotBotRun), errors.Is(err, store.ErrChannelNameTaken):
 		status = http.StatusConflict
-	case errors.As(err, new(badRequest)), errors.As(err, new(store.ChannelError)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
+	case errors.As(err, new(badRequest)), errors.As(err, new(store.ChannelError)), errors.As(err, new(store.SearchError)), errors.Is(err, app.ErrBadBot), errors.Is(err, app.ErrBadCron), errors.Is(err, store.ErrBadContext),
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
 		errors.Is(err, app.ErrNotOnTask), errors.Is(err, app.ErrBadSlack), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
 		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),

@@ -69,8 +69,9 @@ func openSynced(t *testing.T) *Store {
 // one its rows are named by.
 func TestSyncTablesCoverEveryTable(t *testing.T) {
 	s := open(t)
-	rows, err := s.db.Query(`SELECT m.name, c.name FROM sqlite_master m, pragma_table_info(m.name) c
-		WHERE m.type = 'table' AND m.name != 'sqlite_sequence' AND c.pk > 0 ORDER BY m.name, c.pk`)
+	// A table without a key (the search index, a virtual table) is listed too.
+	rows, err := s.db.Query(`SELECT m.name, COALESCE(c.name, '') FROM sqlite_master m LEFT JOIN pragma_table_info(m.name) c ON c.pk > 0
+		WHERE m.type = 'table' AND m.name != 'sqlite_sequence' ORDER BY m.name, c.pk`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,11 @@ func TestSyncTablesCoverEveryTable(t *testing.T) {
 		if err := rows.Scan(&tbl, &col); err != nil {
 			t.Fatal(err)
 		}
-		keys[tbl] = append(keys[tbl], col)
+		if col == "" {
+			keys[tbl] = nil
+		} else {
+			keys[tbl] = append(keys[tbl], col)
+		}
 	}
 	rows.Close()
 	for tbl, cols := range keys {

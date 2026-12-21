@@ -241,6 +241,21 @@ func (s *Server) mcpTools() []mcpTool {
 			call:        list("/api/tasks", "q", "limit"),
 		},
 		{
+			Name: "search",
+			Description: "Search everything as in Slack: tasks (title, description), channels, activity messages (private channels, and company Slack messages that reached a task), session summaries and memories. " +
+				"q is words (each matches a word starting with it; accents ignored: cokolada finds čokolada) and filters, all of which must hold: \"exact phrase\", -word, " +
+				"in:#channel (or in:#inbox), from:me / from:agent / from:@Name (a Slack author), before:/after:/on: YYYY-MM-DD (or today, yesterday), during: a month (december, prosinac), YYYY-MM or YYYY, " +
+				"is:thread, is:open / is:done, has:pr, #123 (only in task 123). " +
+				"Returns {query, messages, tasks, channels, summaries, memories}, each hit {type, id, task_id, title, kind, status, channel_id, channel (its name or inbox), thread_id, author, session_id, snippet, marks, created_at}, " +
+				"best first, or latest first with sort recent or when q has filters only.",
+			InputSchema: schema([]string{"q"}, map[string]any{
+				"q":     prop("string", "Words, phrases and filters"),
+				"limit": prop("integer", "At most this many hits a group (default 50, max 200)"),
+				"sort":  prop("string", "relevance (default) or recent"),
+			}),
+			call: list("/api/search", "q", "limit", "sort"),
+		},
+		{
 			Name:        "list_watched_tasks",
 			Description: "Watched tasks that are not archived, of every project: by project, then by status (needs_you, review, running, backlog, done), each with its status and its agent_status if it has one. A task that becomes done is no longer watched.",
 			InputSchema: schema(nil, map[string]any{}),

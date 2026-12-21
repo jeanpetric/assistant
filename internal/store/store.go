@@ -43,6 +43,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("sync triggers: %w", err)
 	}
+	if err := s.installSearch(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("search index: %w", err)
+	}
 	return s, nil
 }
 
