@@ -204,9 +204,20 @@ func (a *App) hold(ctx context.Context, thread store.Task, p *store.MemberPair, 
 	if err != nil {
 		log.Printf("thread %d: %v", thread.ID, err)
 	}
-	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: thread.ID, Author: SystemAuthor,
-		Body: fmt.Sprintf("@jean Held (decision #%d): %s. Agents' messages wake nobody here until you let it go (Let go on the thread, or set_limits held false); your own messages still reach them.", d.ID, why)}); err != nil {
-		log.Printf("thread %d: %v", thread.ID, err)
+	a.systemLine(ctx, thread.ID, fmt.Sprintf("@jean Held (decision #%d): %s. Agents' messages wake nobody here until you let it go (Let go on the thread, or set_limits held false); your own messages still reach them.", d.ID, why))
+}
+
+// systemLine posts the app's own line in a thread; one that names the user
+// (@jean) pings him as an agent's mention does (see pingJean).
+func (a *App) systemLine(ctx context.Context, threadID int64, body string) {
+	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: threadID, Author: SystemAuthor, Body: body}); err != nil {
+		log.Printf("thread %d: %v", threadID, err)
+		return
+	}
+	if store.MentionsJean(body) {
+		if err := a.Store.NotifyMention(ctx, &threadID, nil, SystemAuthor+MentionedYou+body); err != nil {
+			log.Printf("thread %d: %v", threadID, err)
+		}
 	}
 }
 
@@ -314,9 +325,7 @@ func (a *App) applyDecision(ctx context.Context, thread store.Task, p store.Memb
 	if followUp != nil {
 		ld.Reason = strings.TrimSpace(fmt.Sprintf("%s (follow-up #%d)", d.Reason, followUp.ID))
 	}
-	if _, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: thread.ID, Author: SystemAuthor, Body: strings.TrimSpace(line)}); err != nil {
-		log.Printf("thread %d: %v", thread.ID, err)
-	}
+	a.systemLine(ctx, thread.ID, strings.TrimSpace(line))
 	if d.Decision == store.DecisionProgress {
 		a.resumePair(ctx, thread, p)
 	}

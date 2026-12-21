@@ -190,6 +190,21 @@ announceHard();
 eq(notes.length, 2, 'no repeat');
 eq(freshHard({ c1: { n: 2 } }, { c1: { n: 1 } }, ''), [], 'fewer is not new');
 
+// A mention of you (@jean) pings with sound, once (the board app's tag), not on the first poll nor
+// for what is being looked at; its thread's silent notification is left out.
+notes.length = 0;
+chat.lastNoteId = null; chat.seenHard = null;
+chat.data = data;
+const mention = (id, task, who = '@coder') => ({ id, task_id: task, task_title: 'Task ' + task, message: who + ' mentioned you: @jean look' });
+announceHard(announceMentions([mention(5, 22)]));
+eq(notes.length, 0, 'first poll pings nothing');
+chat.data = { ...data, threads: [...data.threads, { task_id: 30, title: 'Pinged', channel: 'delta', parent_id: 13, unread: 1, hard: 1, status: 'review' }] };
+chat.cur = { view: 'channel', id: 10, thread: 0 };
+announceHard(announceMentions([mention(7, 30), { id: 6, task_id: 30, message: 'Agent needs your input in "x": it asked a question' }, mention(5, 22)]));
+eq(notes.map(n => [n.title, n.body, !!n.silent, n.tag]), [['@coder mentioned you: @jean look', 'Task 30', false, 'assistant-7']], 'mention pings, its thread not again');
+announceHard(announceMentions([mention(7, 30)]));
+eq(notes.length, 1, 'no repeat ping');
+
 // Grouping by day and author, the "New" line before the first new message not the user's.
 const msgs = [
   { id: 1, session_id: null, author: '', body: 'mine', created_at: '2026-12-20T09:00:00' },

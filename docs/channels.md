@@ -210,6 +210,12 @@ mentioned you: …*) and counts as hard (see [Read state and
 notifications](#read-state-and-notifications)), in a muted thread too; your reply in the thread
 reaches the members and sessions as any message does.
 
+A mention pings you as a question used to (task #591): the Channels app reads the unread
+notifications too and shows a system notification **with sound** for each new mention (*… mentioned
+you: …*; clicking it opens the thread), not for the thread or channel you are looking at; its
+thread's silent notification is left out. It has the board app's tag (`assistant-<id>`), so with
+both open the system shows it once. Other things that notify stay silent there.
+
 - **You are a member** as the user: `@jean` is first in a channel's or thread's members
   (`GET /api/tasks/{id}/members`, `list_members`: `{"handle": "@jean", "name": "Jean", "user":
   true}`), without *Remove*, and first in the composer's @-dropdown. It is no stored member: nothing
@@ -227,7 +233,8 @@ reaches the members and sessions as any message does.
   permission still do, because they block it until you act.
 - **A held thread** says `@jean Held (decision #N): … Let go on the thread, or set_limits held
   false …`, and `@lead`'s loop decision `@jean @lead paused … How should they go on?` (yours carries
-  no `@jean`): plain messages, not questions. *Let go* still releases a held thread.
+  no `@jean`): plain messages, not questions, that ping you as a mention does (*Channels mentioned
+  you: …*). *Let go* still releases a held thread.
 - **Only you start a workflow in Channels.** An agent's `start_workflow` on a channel or a thread
   is refused (400), and its `create_task` with `ready: true` there makes the task but leaves it in
   the backlog with a `ready_error`; `@lead`'s and the members' notes say so. Elsewhere agents may

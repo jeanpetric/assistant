@@ -177,6 +177,7 @@ func main() {
 		}
 	}
 	go a.RunScheduler(ctx, 5*time.Second)
+	go a.RunReminderScheduler(ctx, 5*time.Second)
 	if sc, err := slackClient(cfg.SlackTokenFile); err != nil {
 		log.Fatal(err)
 	} else if sc != nil {

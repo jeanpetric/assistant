@@ -29,15 +29,15 @@ func TestMessageRemindersFire(t *testing.T) {
 	a.Store.AddMessageReminder(ctx, m2.ID, at)
 	a.Store.SetTaskStatus(ctx, th.ID, store.TaskDone)
 
-	if err := a.RunDueReminders(ctx); err != nil {
+	if err := a.RunMessageReminders(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if n, _ := a.Store.Notifications(ctx, true); len(n) != 0 {
 		t.Fatalf("notified early: %+v", n)
 	}
 	now = at
-	a.RunDueReminders(ctx)
-	a.RunDueReminders(ctx)
+	a.RunMessageReminders(ctx)
+	a.RunMessageReminders(ctx)
 	n, _ := a.Store.Notifications(ctx, true)
 	if len(n) != 2 {
 		t.Fatalf("notifications = %+v", n)
