@@ -130,7 +130,9 @@ puts yours on or takes it off.
 - **👀 means an agent has taken your message up.** The app puts it on, not the agent's prompt: the
   channel's `@lead` when the router hands it your message, the thread's session it goes to, the
   session whose question it answers (by its title when that is an `@handle`, else *session #N*),
-  and each member as it is woken to work on it (by its handle). A message nobody takes (a note on a
+  and each member as it is woken to work on it (by its handle). `@lead` routes every channel
+  message but reacts only to those it handles: not to one naming a member (`@coder …`), and its 👀
+  comes off when a member is woken to work on the message. A message nobody takes (a note on a
   task with no open question) gets none.
 
 Reactions are kept on the message (`task_messages.reactions`, a JSON array of `{emoji, by}` in the

@@ -141,3 +141,31 @@ func TestLookedAtReaction(t *testing.T) {
 		t.Fatalf("plain note = %+v", x.Reactions)
 	}
 }
+
+// @lead routes every channel message but takes up only those no member is
+// called to: a message naming a member gets that member's 👀 alone, and
+// one a member's attention engages on loses @lead's 👀 when it is woken.
+func TestLookedAtMemberNotLead(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r, "PR opened")
+
+	x := say(t, a, ch.ID, "@reviewer can you check the importer?")
+	a.Wait()
+	if x.Routed == nil || x.Routed.SessionID == 0 || looked(x.TaskMessage) != nil {
+		t.Fatalf("named member: posted %+v, routed %+v", x.Reactions, x.Routed)
+	}
+	if got, _ := a.Store.TaskMessage(ctx, x.ID); !slices.Equal(looked(got), []string{ag.Handle}) {
+		t.Fatalf("named member: stored %+v", got.Reactions)
+	}
+
+	x = say(t, a, ch.ID, "PR opened for the CSV export")
+	if !slices.Equal(looked(x.TaskMessage), []string{LeadTitle}) {
+		t.Fatalf("before attention: %+v", x.Reactions)
+	}
+	a.Wait()
+	if got, _ := a.Store.TaskMessage(ctx, x.ID); !slices.Equal(looked(got), []string{ag.Handle}) {
+		t.Fatalf("member engaged: stored %+v", got.Reactions)
+	}
+
+}

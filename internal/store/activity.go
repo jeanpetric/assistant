@@ -273,6 +273,21 @@ func (s *Store) AddReaction(ctx context.Context, id int64, emoji, by string) (Ta
 	return s.react(ctx, id, emoji, strings.TrimSpace(by), false)
 }
 
+// RemoveReaction takes by's emoji off the message; removed is false when it
+// wasn't there.
+func (s *Store) RemoveReaction(ctx context.Context, id int64, emoji, by string) (m TaskMessage, removed bool, err error) {
+	if m, err = s.TaskMessage(ctx, id); err != nil {
+		return m, false, err
+	}
+	for _, r := range m.Reactions {
+		if r.Emoji == strings.TrimSpace(emoji) && slices.Contains(r.By, by) {
+			m, _, err = s.react(ctx, id, emoji, by, true)
+			return m, err == nil, err
+		}
+	}
+	return m, false, nil
+}
+
 func (s *Store) react(ctx context.Context, id int64, emoji, by string, toggle bool) (TaskMessage, bool, error) {
 	emoji = strings.TrimSpace(emoji)
 	if emoji == "" || len(emoji) > 32 || strings.ContainsAny(emoji, " \t\n") {

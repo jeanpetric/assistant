@@ -95,9 +95,34 @@ func (a *App) lookedAt(ctx context.Context, x *PostedMessage) {
 	if err != nil {
 		return
 	}
+	// @lead routes every message of its channel; it takes up only the ones
+	// no member is called to: a member takes the one naming it, and puts
+	// its own 👀 when woken.
+	if isLead(sess) && x.AnsweredID == nil && a.mentionsMember(ctx, x.TaskMessage) {
+		return
+	}
 	if m, ok := a.look(ctx, x.ID, reactorName(sess)); ok {
 		x.Reactions = m.Reactions
 	}
+}
+
+func isLead(sess store.Session) bool {
+	return sess.Trigger == LeadTrigger || sess.Title == LeadTitle
+}
+
+// mentionsMember: the message names a member of its channel or thread
+// (or a member's team), @lead aside.
+func (a *App) mentionsMember(ctx context.Context, m store.TaskMessage) bool {
+	_, members, err := a.Store.Membership(ctx, m.TaskID)
+	if err != nil {
+		return false
+	}
+	for _, mb := range members {
+		if mb.Handle != LeadTitle && mentions([]store.TaskMessage{m}, mb.Handle, mb.TeamHandle) {
+			return true
+		}
+	}
+	return false
 }
 
 // look puts by's 👀 on the message; ok when the message was read back.

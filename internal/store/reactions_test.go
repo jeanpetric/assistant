@@ -91,6 +91,13 @@ func TestAddReaction(t *testing.T) {
 	if want[0].By = want[0].By[:2]; !reflect.DeepEqual(got.Reactions, want) {
 		t.Fatalf("user's 👀 off = %+v", got.Reactions)
 	}
+	if _, removed, err := s.RemoveReaction(ctx, m.ID, Looked, "@nobody"); err != nil || removed {
+		t.Fatalf("remove absent = %v, %v", removed, err)
+	}
+	if got, removed, err := s.RemoveReaction(ctx, m.ID, Looked, "@lead"); err != nil || !removed || !reflect.DeepEqual(got.Reactions[0].By, []string{"@coder"}) {
+		t.Fatalf("remove @lead's = %+v, %v, %v", got.Reactions, removed, err)
+	}
+	s.AddReaction(ctx, m.ID, Looked, "@lead")
 	if _, _, err := s.AddReaction(ctx, m.ID, Looked, " "); err == nil {
 		t.Fatal("no reactor accepted")
 	}

@@ -456,11 +456,18 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 }
 
 // lookAtUsers puts the member's 👀 on the user's messages it was just given
-// to work on (see App.lookedAt).
+// to work on (see App.lookedAt). The member takes them up, not @lead, which
+// had them only to route: @lead's 👀 there comes off.
 func (a *App) lookAtUsers(ctx context.Context, ag store.Agent, msgs []store.TaskMessage) {
 	for _, m := range msgs {
-		if isUsers(m) {
-			a.look(ctx, m.ID, ag.Handle)
+		if !isUsers(m) {
+			continue
+		}
+		a.look(ctx, m.ID, ag.Handle)
+		if ag.Handle != LeadTitle {
+			if _, _, err := a.Store.RemoveReaction(ctx, m.ID, store.Looked, LeadTitle); err != nil {
+				log.Printf("message %d: @lead's 👀 off: %v", m.ID, err)
+			}
 		}
 	}
 }
