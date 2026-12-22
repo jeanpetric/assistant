@@ -55,7 +55,7 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   question, `@jean`).
 
 Opening a channel or a thread marks it read while the window has the focus (coming back to the
-window does it for the one in view). `Esc` marks the channel read (in #inbox: all its tasks) and
+window does it for the one in view). So does a reply from the Threads view's reply box. `Esc` marks the channel read (in #inbox: all its tasks) and
 closes the thread panel; `⇧Esc` marks everything read.
 
 ### Notifications

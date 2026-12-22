@@ -1063,6 +1063,10 @@ async function threadsPage() {
             const res = await api('POST', `/api/tasks/${t.task_id}/messages`, { body });
             if (res.answered_id) toast(res.queued ? 'Answer queued: the session is still working' : 'Answer sent: the session continues');
             else routedToast(res);
+            // Answering is reading: up to the reply, so its count goes without opening the thread. Never
+            // fails the send, which would leave the sent text in the box.
+            await api('POST', `/api/tasks/${t.task_id}/read`, { last_read_id: res.id }).catch(() => {});
+            refreshChat();
           }
           if (full.has(t.task_id)) full.set(t.task_id, (await api('GET', `/api/threads/${t.task_id}`)).replies);
           await reload(true);
