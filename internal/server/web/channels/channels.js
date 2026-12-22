@@ -919,9 +919,8 @@ async function threadsPage() {
       : [h('p', { class: 'muted chat-empty' }, 'No threads yet: the threads you write in or follow show here, and any thread with new replies for you.')]));
   };
   const reload = async force => {
-    const xs = await api('GET', '/api/threads?view=1') || [];
     const ws = chat.data.workspace;
-    cards = ws ? xs.filter(t => t.workspace === ws) : xs;
+    cards = await api('GET', '/api/threads?view=1' + (ws ? '&workspace=' + encodeURIComponent(ws) : '')) || [];
     // An opened conversation stays open and follows new replies.
     for (const t of cards) {
       if (full.has(t.task_id) && full.get(t.task_id).length !== t.reply_count) full.set(t.task_id, (await api('GET', `/api/threads/${t.task_id}`)).replies);

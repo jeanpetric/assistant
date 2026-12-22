@@ -73,9 +73,9 @@ eq(side.querySelectorAll('.chat-item').map(i => i.attrs.href), ['#/unreads', '#/
 eq(tiles().map(t => t.querySelector('.chat-count')?.text || ''), ['', ''], 'Work has nothing that notifies');
 
 // Threads and All unreads show the workspace's.
-replies['GET /api/threads?view=1'] = wsData.threads.map(t => ({ ...t, reply_count: 0, latest: [], root: null, last_read_id: 0 }));
+replies['GET /api/threads?view=1&workspace=Private'] = wsData.threads.filter(t => t.workspace === 'Private').map(t => ({ ...t, reply_count: 0, latest: [], root: null, last_read_id: 0 }));
 const tp = await threadsPage();
-eq(tp.el.querySelectorAll('.chat-thread-card').map(r => r.attrs['data-id']), [20], 'threads of the workspace');
+eq(tp.el.querySelectorAll('.chat-thread-card').map(r => r.attrs['data-id']), [20], 'threads of the workspace, asked for by name');
 replies['GET /api/channels/11/messages'] = { messages: [{ id: 5, author: 'Ana', body: 'hi', created_at: '2026-12-21T09:00:00' }], last_read_id: 0 };
 calls.length = 0;
 await unreadsPage();

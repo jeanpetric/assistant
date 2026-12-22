@@ -230,11 +230,11 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 
 // listThreads lists followed threads with new replies or an open question,
 // the latest first (the sidebar's and the badge's counts); with ?view=1 the
-// Threads view's cards instead, read threads too, each with its root and
+// Threads view's cards instead (of ?workspace= if given), read threads too, each with its root and
 // latest replies (see store.ThreadsView).
 func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("view") == "1" {
-		cards, err := s.app.Store.ThreadsView(r.Context())
+		cards, err := s.app.Store.ThreadsView(r.Context(), r.URL.Query().Get("workspace"))
 		if err == nil {
 			var ptrs []*store.TaskMessage
 			for i := range cards {

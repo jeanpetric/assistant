@@ -990,24 +990,28 @@ func (s *Store) FollowedThreads(ctx context.Context) ([]FollowedThread, error) {
 type ThreadCard struct {
 	FollowedThread
 	Root       *TaskMessage  `json:"root"`        // nil in #inbox
-	Latest     []TaskMessage `json:"latest"`      // the last ThreadCardReplies replies, oldest first
+	Latest     []TaskMessage `json:"latest"`      // the last replies, oldest first: ThreadCardReplies, more when more are new
 	ReplyCount int           `json:"reply_count"` // all of them
 	LastReadID int64         `json:"last_read_id"`
 }
 
 // ThreadCardReplies is how many of a thread's latest replies a ThreadCard
-// carries; ThreadsViewLimit how many threads the view lists.
+// carries, more when more are new (up to ThreadCardNewReplies);
+// ThreadsViewLimit how many read threads the view lists.
 const (
-	ThreadCardReplies = 3
-	ThreadsViewLimit  = 50
+	ThreadCardReplies    = 3
+	ThreadCardNewReplies = 10
+	ThreadsViewLimit     = 50
 )
 
-// ThreadsView lists the threads of the Threads view, read ones too, the
-// latest activity first: the threads of channels (not archived) the user
+// ThreadsView lists the threads of the Threads view of the workspace (""
+// for all), read ones too, the latest activity first: every one with
+// something new, and read ones up to ThreadsViewLimit. They are the threads
+// (archived ones too, not those of an archived channel) the user
 // wrote in (a reply, or the message the thread was started on; not the
 // "#id title" line of a thread made for work), follows, or that have new
 // replies for them, and followed tasks of #inbox.
-func (s *Store) ThreadsView(ctx context.Context) ([]ThreadCard, error) {
+func (s *Store) ThreadsView(ctx context.Context, workspace string) ([]ThreadCard, error) {
 	mine := `m.session_id IS NULL AND m.author = ''`
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.kind, `+effectiveStatus+`, t.parent_id, COALESCE(c.title, 'inbox'),
 		(SELECT p.workspace FROM projects p WHERE p.id = t.project_id),
@@ -1015,12 +1019,13 @@ func (s *Store) ThreadsView(ctx context.Context) ([]ThreadCard, error) {
 		EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id AND m.question AND m.answered_at IS NULL),
 		(SELECT MAX(m.created_at) FROM task_messages m WHERE m.task_id = t.id) AS last
 		FROM tasks t LEFT JOIN channel_reads r ON r.task_id = t.id LEFT JOIN tasks c ON c.id = t.parent_id
-		WHERE t.kind != 'channel' AND t.archived_at IS NULL AND EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id)
+		WHERE t.kind != 'channel' AND (c.id IS NULL OR c.archived_at IS NULL) AND EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id)
+			AND (? = '' OR (SELECT p.workspace FROM projects p WHERE p.id = t.project_id) = ?)
 			AND (r.followed OR c.id IS NOT NULL AND (
 				EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id AND `+mine+`)
 				OR EXISTS (SELECT 1 FROM task_messages m WHERE m.thread_task_id = t.id AND m.anchored AND `+mine+`)
 				OR EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id AND m.id > COALESCE(r.last_read_id, 0) AND (m.session_id IS NOT NULL OR m.author != ''))))
-		ORDER BY last DESC, t.id DESC LIMIT ?`, ThreadsViewLimit)
+		ORDER BY last DESC, t.id DESC`, workspace, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -1048,10 +1053,18 @@ func (s *Store) ThreadsView(ctx context.Context) ([]ThreadCard, error) {
 		return nil, err
 	}
 	out := []ThreadCard{}
+	read := 0
 	for _, r := range all {
 		x := r.x
 		x.Counts = u.threadCounts(x.TaskID, r.notify)
 		x.LastReadID = u.read(x.TaskID).LastReadID
+		// Every thread with something new is listed; read ones up to the limit.
+		if x.Unread == 0 && x.Hard == 0 && !x.OpenQuestion {
+			if read >= ThreadsViewLimit {
+				continue
+			}
+			read++
+		}
 		if root, err := s.ThreadRoot(ctx, x.TaskID); err == nil {
 			x.Root = &root
 		} else if !errors.Is(err, ErrNotFound) {
@@ -1060,7 +1073,10 @@ func (s *Store) ThreadsView(ctx context.Context) ([]ThreadCard, error) {
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_messages WHERE task_id = ?`, x.TaskID).Scan(&x.ReplyCount); err != nil {
 			return nil, err
 		}
-		latest, err := s.latestMessages(ctx, x.TaskID, ThreadCardReplies)
+		// The last replies, and every new one up to ThreadCardNewReplies, so the
+		// New line sits before the first of them.
+		n := min(max(ThreadCardReplies, x.Unread), ThreadCardNewReplies)
+		latest, err := s.latestMessages(ctx, x.TaskID, n)
 		if err != nil {
 			return nil, err
 		}

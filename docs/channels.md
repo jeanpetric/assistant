@@ -43,9 +43,10 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   `⌥⇧M` on an open one moves it to a channel, a new channel, or back.
 - **All unreads:** the new messages of every channel, each with *Mark read*.
 - **Threads:** as in Slack, the threads you wrote in (a reply, or the message a thread was started
-  on) or follow, and any with new replies for you, read ones too: unread ones in bold with their
-  count, the newest on top (the latest 50). Each shows the message it started on and its last three
-  replies, with a *New* line before the unread ones; *Show N more replies* opens the whole
+  on) or follow, and any with new replies for you, read ones too (archived ones too, not those of
+  an archived channel), of the open workspace: unread ones in bold with their count, the newest on
+  top; every one with something new, read ones up to 50. Each shows the message it started on and
+  its last three replies (all the new ones, up to ten), with a *New* line before the unread ones; *Show N more replies* opens the whole
   conversation in place, and *Reply…* opens the thread. The sidebar's count is still the followed
   threads with new replies or an open question, and any thread whose new replies notify (a
   question, `@jean`).
