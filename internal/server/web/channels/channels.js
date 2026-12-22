@@ -215,7 +215,7 @@ function hardItems(d) {
   const out = {};
   for (const c of d.channels) if (c.hard) out['c' + c.id] = { n: c.hard, title: '#' + c.name, body: `${c.hard} new`, hash: '#/c/' + c.id };
   for (const t of d.threads) if (t.hard) out['t' + t.task_id] = { n: t.hard, title: t.title, body: '#' + t.channel, hash: threadHash(t.task_id, t.parent_id) };
-  for (const r of firedReminders(d)) out['r' + r.id] = { n: 1, title: 'Reminder: ' + reminderWhere(r), body: snippetOf(r.body), hash: reminderHash(r) };
+  for (const r of firedReminders(d)) out['r' + r.id] = { n: 1, title: 'Reminder: ' + reminderWhere(r), body: snippetOf(r.body), hash: reminderHash(r), reminder: r.id };
   return out;
 }
 
@@ -576,7 +576,7 @@ function announceHard(pinged = new Set()) {
   for (const x of fresh) {
     // A reminder that fires pings with sound, as Slack's do.
     const n = new Notification(x.title, { body: x.body, silent: !x.key.startsWith('r'), tag: 'channels-' + x.key });
-    n.onclick = () => { window.focus(); go(x.hash); };
+    n.onclick = () => { window.focus(); go(x.hash); if (x.reminder) return completeReminder(x.reminder); };
   }
 }
 
@@ -688,6 +688,12 @@ function customReminderDialog(onAt) {
     h('div', { class: 'dialog-actions' }, cancelButton(dlg), h('button', { onclick: ok }, 'Remind me', hint('↵'))));
   dlg.showModal();
   when.focus();
+}
+
+// Takes a fired reminder off: opening its message does, as in Slack.
+async function completeReminder(id) {
+  try { await api('POST', `/api/reminders/${id}/done`); } catch (e) { toast(e.message); }
+  await refreshChat();
 }
 
 async function setReminder(messageId, at) {
@@ -1124,22 +1130,21 @@ async function threadsPage() {
   };
 }
 
-// Reminders, as Slack's: those that fired (Done, Snooze), then the pending ones (Change, Cancel); each
-// opens its message.
+// Reminders, as Slack's: those that fired (Snooze), then the pending ones (Change, Cancel); each
+// opens its message, which takes a fired one off.
 function remindersPage() {
   const list = h('div', { class: 'chat-list' });
   let shown = '';
   const act = async (fn, r) => { try { await fn(r); } finally { await refreshChat(); reload(true); } };
-  const done = r => api('POST', `/api/reminders/${r.id}/done`);
   const cancel = r => api('DELETE', `/api/reminders/${r.id}`);
   const move = (r, at) => act(() => api('PATCH', `/api/reminders/${r.id}`, { remind_at: at.toISOString() }).then(() => toast(`I'll remind you ${reminderWhen(at)}`)));
   const row = r => {
     const fired = !!r.fired_at;
     const el = h('div', { class: 'chat-thread-row chat-reminder' + (fired ? ' unread' : '') },
       h('span', { class: 'chat-reminder-when ' + (fired ? 'fired' : 'muted small') }, (fired ? '⏰ ' : '') + reminderWhen(r.remind_at)),
-      h('a', { href: reminderHash(r), class: 'chat-thread-title', title: r.body }, h('span', { class: 'muted small' }, reminderWhere(r) + ' · '), snippetOf(r.body, 100)));
+      h('a', { href: reminderHash(r), class: 'chat-thread-title', title: r.body,
+        onclick: fired ? () => completeReminder(r.id).then(() => reload()) : null }, h('span', { class: 'muted small' }, reminderWhere(r) + ' · '), snippetOf(r.body, 100)));
     el.append(h('span', { class: 'chat-reminder-actions' },
-      fired ? h('button', { class: 'ghost small', title: 'Done: it leaves the list', onclick: () => act(done, r) }, 'Done') : null,
       h('button', { class: 'ghost small', title: fired ? 'Remind me again later' : 'Another time', onclick: e => { e.stopPropagation(); reminderMenu(el, at => move(r, at)); } }, fired ? 'Snooze' : 'Change'),
       fired ? null : h('button', { class: 'ghost small', title: 'Cancel the reminder', onclick: () => act(cancel, r) }, 'Cancel')));
     return el;
@@ -1158,7 +1163,7 @@ function remindersPage() {
   reload();
   return {
     el: h('div', { class: 'chat-page' }, h('header', { class: 'chat-head' }, h('div', { class: 'chat-head-title' }, h('h2', {}, 'Reminders'),
-      h('span', { class: 'muted small chat-topic' }, 'Messages you asked to be reminded of: Done takes one off, Snooze brings it back later.'))), list),
+      h('span', { class: 'muted small chat-topic' }, 'Messages you asked to be reminded of: opening a due one takes it off, Snooze brings it back later.'))), list),
     reload, markRead: async () => {},
   };
 }

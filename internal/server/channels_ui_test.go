@@ -85,7 +85,7 @@ global.location = { hash: '', replace(h) { this.hash = h; } };
 global.history = { back() {}, forward() {} };
 const badges = [], notes = [];
 Object.defineProperty(global, 'navigator', { configurable: true, value: { setAppBadge: n => { badges.push(n === undefined ? 'dot' : n); return Promise.resolve(); }, clearAppBadge: () => { badges.push('clear'); return Promise.resolve(); } } });
-global.Notification = function (title, opts) { notes.push({ title, ...opts }); };
+global.Notification = function (title, opts) { notes.push({ title, ...opts, click: () => this.onclick() }); };
 Notification.permission = 'granted';
 global.window = { focus() {}, addEventListener() {}, Notification };
 
@@ -712,6 +712,13 @@ eq(ids['chat-sidebar'].querySelectorAll('.chat-item').map(i => i.attrs.href).sli
 chat.data = fired; notes.length = 0;
 announceHard();
 eq(notes.map(n => [n.title, n.body, n.tag]), [['Reminder: #ops', 'look at this', 'channels-r1']], 'notified once it fires');
+calls.length = 0;
+replies['POST /api/reminders/1/done'] = null;
+replies['GET /api/channels'] = { channels: [], inbox: { unread: 0, hard: 0 }, projects: [], reminders: [] };
+replies['GET /api/threads'] = [];
+await notes[0].click();
+eq([location.hash, calls.filter(c => c[0] !== 'GET').map(c => [c[0], c[1]])], ['#/c/12/m/70', [['POST', '/api/reminders/1/done']]], 'its click opens the message and takes it off');
+eq(chat.data.reminders, [], 'off the sidebar and the badge at once');
 eq(parseChatHash('#/reminders'), { view: 'reminders', id: 0, thread: 0 }, 'reminders address');
 // ⏰ on every message; a preset sets the reminder.
 const listeners = [];
@@ -730,24 +737,26 @@ await new Promise(r => setTimeout(r, 0));
 const tomorrow9 = new Date(); tomorrow9.setDate(tomorrow9.getDate() + 1); tomorrow9.setHours(9, 0, 0, 0);
 eq(calls.filter(c => c[0] === 'POST').map(c => [c[1], c[2]]), [['/api/task-messages/70/reminders', { remind_at: tomorrow9.toISOString() }]], 'sets the reminder');
 eq(toasts, ["I'll remind you tomorrow at 9:00"], 'says when');
-// The Reminders page: the fired under Due (Done, Snooze), the pending under Upcoming (Change, Cancel).
+// The Reminders page: the fired under Due (Snooze), the pending under Upcoming (Change, Cancel).
 chat.data = { ...fired, reminders: [rOwn, rThread, rInbox] };
 const remp = remindersPage();
 eq(remp.el.querySelectorAll('.chat-day').map(x => x.text), ['Due', 'Upcoming'], 'sections');
 const rrows = remp.el.querySelectorAll('.chat-reminder');
 eq(rrows.map(r => find(r, x => x.tag === 'a').attrs.href), ['#/c/12/m/70', '#/c/12/t/90', '#/c/inbox/t/40'], 'rows link to the messages');
-eq(rrows.map(r => buttons(r).map(b => b.text)), [['Done', 'Snooze'], ['Change', 'Cancel'], ['Change', 'Cancel']], 'row actions');
+eq(rrows.map(r => buttons(r).map(b => b.text)), [['Snooze'], ['Change', 'Cancel'], ['Change', 'Cancel']], 'row actions');
 calls.length = 0;
 replies['POST /api/reminders/1/done'] = null; replies['DELETE /api/reminders/2'] = null; replies['PATCH /api/reminders/1'] = {};
 replies['GET /api/channels'] = { channels: [], inbox: { unread: 0, hard: 0 }, projects: [], reminders: [] };
 replies['GET /api/threads'] = [];
-await buttons(rrows[0])[0].fire('click');
+await find(rrows[1], x => x.tag === 'a').fire('click');
+eq(calls, [], 'opening a pending one keeps it');
+await find(rrows[0], x => x.tag === 'a').fire('click');
 await buttons(rrows[1])[1].fire('click');
-await buttons(rrows[0])[1].fire('click');
+await buttons(rrows[0])[0].fire('click');
 await rrows[0].querySelector('.chat-remind-menu').children.find(x => x.text === 'In 1 hour').fire('click');
 await new Promise(r => setTimeout(r, 0));
-eq(calls.filter(c => c[0] !== 'GET').map(c => [c[0], c[1]]), [['POST', '/api/reminders/1/done'], ['DELETE', '/api/reminders/2'], ['PATCH', '/api/reminders/1']], 'done, cancel, snooze');
-eq(remp.el.querySelector('.chat-empty')?.text, 'No reminders. Hover a message and click ⏰ to be reminded of it.', 'empty once all are done');
+eq(calls.filter(c => c[0] !== 'GET').map(c => [c[0], c[1]]), [['POST', '/api/reminders/1/done'], ['DELETE', '/api/reminders/2'], ['PATCH', '/api/reminders/1']], 'opened, cancel, snooze');
+eq(remp.el.querySelector('.chat-empty')?.text, 'No reminders. Hover a message and click ⏰ to be reminded of it.', 'empty once all are off');
 
 // Names: @agents and @teams open their page on Agents, #channels (and #inbox) the channel; unknown
 // ones, emails, a word's middle, a URL's fragment stay text.

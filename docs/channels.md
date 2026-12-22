@@ -155,10 +155,11 @@ Hover a message → ⏰ *Remind me about this*: in 30 minutes, in 1 hour, in 3 h
 next Monday at 9:00 (on a Monday, the one a week on) or *Custom…* (a date and time), in your local
 time. When it is time, the computer that set it fires it: a notification on the message's task
 (*Reminder: Ana in #general: …*; it stays on the board's panel even when the task is done), and in
-Channels a silent system notification that opens the message, counted in the badge. The sidebar
-shows **Reminders** while there are any (`#/reminders`): the fired ones under *Due* (*Done* takes it
-off, *Snooze* brings it back later), the pending ones under *Upcoming* (*Change*, *Cancel*); each
-opens its message (a channel's own in its channel, else its thread). Reminders are kept in
+Channels a system notification with sound that opens the message, counted in the badge. The sidebar
+shows **Reminders** while there are any (`#/reminders`): the fired ones under *Due* (*Snooze*
+brings one back later), the pending ones under *Upcoming* (*Change*, *Cancel*); each opens its
+message (a channel's own in its channel, else its thread). Opening a fired one, there or from its
+system notification, takes it off, as in Slack. Reminders are kept in
 `message_reminders` and go with their message. An agent sets one when you ask it to (MCP
 `set_reminder`, `list_reminders`, `cancel_reminder`).
 
