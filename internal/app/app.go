@@ -722,6 +722,17 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		a.steerable[sess.ID] = tmux
 		a.mu.Unlock()
 	}
+	// Woken without a go, a member can't edit files until it is given.
+	guarded := IsMemberSession(sess) && strings.HasSuffix(prompt, NoGo)
+	if guarded && tmux != "" {
+		if err := a.Terminals.Guard(tmux, GuardReason); err != nil {
+			log.Printf("session %d: guard: %v", sess.ID, err)
+		}
+		// The go may have come since the prompt was written.
+		if a.hasGo(ctx, store.Task{ID: sess.TaskID}) {
+			a.unguard(sess)
+		}
+	}
 	if sess.TaskID != 0 && !IsMemberSession(sess) {
 		a.turnStarts(ctx, sess.TaskID)
 	}
@@ -758,6 +769,9 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		}
 		if IsMemberSession(sess) {
 			a.memberTools(bg, sess, &req)
+			if guarded && tmux == "" {
+				req.DisallowedTools = append(req.DisallowedTools, agent.EditTools...)
+			}
 		}
 		failed := false
 		var wait waitSigns
@@ -835,6 +849,11 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		// A question on the task's thread flagged the session already.
 		if reason := wait.reason(a.inChannel(bg, sess)); status == store.StatusIdle && reason != "" && !a.hasQueued(bg, sess.ID) && !a.waitsForAnswer(bg, sess.ID) {
 			a.needsInput(bg, sess, reason)
+		}
+		if tmux != "" && IsMemberSession(sess) {
+			if err := a.Terminals.Guard(tmux, ""); err != nil {
+				log.Printf("session %d: guard: %v", sess.ID, err)
+			}
 		}
 		// Free the session first: what follows may start its next turn.
 		a.mu.Lock()

@@ -133,6 +133,7 @@ func (r *TmuxRunner) hookSettings(events string) string {
 	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "Stop", "Notification", "PostToolUse", "PostToolUseFailure"} {
 		hooks[ev] = entry
 	}
+	hooks["PreToolUse"] = []map[string]any{{"matcher": strings.Join(EditTools, "|"), "hooks": entry[0]["hooks"]}}
 	raw, _ := json.Marshal(map[string]any{"hooks": hooks})
 	return string(raw)
 }
@@ -462,6 +463,7 @@ func (r *TmuxRunner) Kill(name string) error {
 	err := r.Mux.Kill(name)
 	os.Remove(r.EventsPath(name))
 	r.Withdraw(name, 0)
+	r.Guard(name, "")
 	return err
 }
 

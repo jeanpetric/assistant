@@ -49,7 +49,8 @@ const (
 )
 
 // NoGo and DirectNoGo end the message that wakes a member while there is no
-// go: @lead conducts, or the user addressed the member himself.
+// go: @lead conducts, or the user addressed the member himself. A member's
+// turn whose prompt ends with NoGo can't edit files (see launchTurn).
 const (
 	NoGo = "\n\nThere is no go for work here yet, and @lead gives it. Until then only read and discuss: change nothing, start nothing, " +
 		"and post only if you have something the others need for agreeing on it (a question, a risk, an opinion you were asked for); otherwise end your turn silently."
@@ -320,7 +321,7 @@ func (a *App) GiveGo(ctx context.Context, taskID, sessionID int64, message strin
 	// Recorded first: the message wakes the members it names.
 	before := a.hasGo(ctx, task)
 	if task.Kind != store.KindChannel {
-		if err := a.Store.SetGo(ctx, store.Go{TaskID: task.ID, SessionID: &sess.ID, Message: message}); err != nil {
+		if err := a.setGo(ctx, store.Go{TaskID: task.ID, SessionID: &sess.ID, Message: message}); err != nil {
 			return PostedMessage{}, err
 		}
 	}
@@ -333,9 +334,38 @@ func (a *App) GiveGo(ctx context.Context, taskID, sessionID int64, message strin
 	}
 	// On a channel it answers the user's message, in that message's thread.
 	if task.Kind == store.KindChannel && x.TaskID != task.ID {
-		err = a.Store.SetGo(ctx, store.Go{TaskID: x.TaskID, SessionID: &sess.ID, Message: message})
+		err = a.setGo(ctx, store.Go{TaskID: x.TaskID, SessionID: &sess.ID, Message: message})
 	}
 	return x, err
+}
+
+// GuardReason is what an agent hears when it edits a file without a go.
+const GuardReason = "There is no go for work here yet, so files can't be changed: only read and discuss. @lead gives the go (give_go); you can edit from then on."
+
+// setGo records the go; the members at work on the thread may edit files at once.
+func (a *App) setGo(ctx context.Context, g store.Go) error {
+	if err := a.Store.SetGo(ctx, g); err != nil {
+		return err
+	}
+	task, err := a.Store.Task(ctx, g.TaskID)
+	if err != nil {
+		return err
+	}
+	for _, s := range a.Working(ctx, task) {
+		a.unguard(s)
+	}
+	return nil
+}
+
+// unguard lets the member's running turn edit files.
+func (a *App) unguard(sess store.Session) {
+	name := a.tmuxName(sess)
+	if name == "" || !IsMemberSession(sess) {
+		return
+	}
+	if err := a.Terminals.Guard(name, ""); err != nil {
+		log.Printf("session %d: guard: %v", sess.ID, err)
+	}
 }
 
 func (a *App) hasGo(ctx context.Context, task store.Task) bool {
@@ -349,7 +379,7 @@ func (a *App) startsWork(ctx context.Context, task store.Task, what string) {
 	if task.ParentID == nil || !a.InChannels(ctx, task) {
 		return
 	}
-	if err := a.Store.SetGo(ctx, store.Go{TaskID: task.ID, Message: what}); err != nil {
+	if err := a.setGo(ctx, store.Go{TaskID: task.ID, Message: what}); err != nil {
 		log.Printf("thread %d: go: %v", task.ID, err)
 	}
 }

@@ -24,6 +24,11 @@ func TestStopWord(t *testing.T) {
 		{"ma ne, čekaj, mislio sam na drugi ekran", true, true},
 		{"cekaj @coder", true, false},
 		{"stani", true, false},
+		{"cekaj mislio sam drugo", true, true},
+		{"pricekaj!", true, false},
+		{"pričekaj review pa mergaj", false, false},
+		{"čekaj na review", false, false},
+		{"cekaj dok @spec ne zavrsi", false, false},
 		{"Stop.", true, false},
 		{"wait, I meant the other one", true, true},
 		{"stop the server please", false, false},
@@ -431,4 +436,82 @@ func (o *offerRunner) Run(ctx context.Context, req agent.Request, emit func(agen
 		<-o.done
 	}
 	return o.fakeRunner.Run(ctx, req, emit)
+}
+
+// A member @lead brings in can't edit files until the go, which lets its
+// running turn at once; one the user addressed himself can, and the guard
+// never outlives the turn.
+func TestNoGoGuardsFiles(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+	lead := say(t, a, ch.ID, "the export rounds wrong").Routed.SessionID
+	term := &fakeTerminals{pending: map[string]string{}, running: map[string]bool{}}
+	a.Terminals = term
+	th, _ := a.Store.CreateTask(ctx, store.Task{Title: "Rounding", ParentID: &ch.ID, RootBy: &lead})
+	ask := func() store.Session {
+		t.Helper()
+		if _, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: th.ID, SessionID: &lead, Body: "@reviewer what do you think?"}, PostOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 500; i++ {
+			if s, err := a.Store.MemberSession(ctx, ag.ID, th.ID); err == nil && a.isRunning(s.ID) {
+				return s
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("the member wasn't woken")
+		return store.Session{}
+	}
+	r.block = make(chan struct{})
+	sess := ask()
+	name := TmuxName(th.ID, sess.ID)
+	for i := 0; !term.guarded(name) && i < 500; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !term.guarded(name) {
+		t.Fatal("not guarded without a go")
+	}
+	if _, err := a.GiveGo(ctx, th.ID, lead, "@reviewer fix it"); err != nil {
+		t.Fatal(err)
+	}
+	if term.guarded(name) {
+		t.Fatal("still guarded after the go")
+	}
+	close(r.block)
+	a.Wait()
+
+	a.Store.ClearGo(ctx, th.ID)
+	r.block = make(chan struct{})
+	ask()
+	for i := 0; !term.guarded(name) && i < 500; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !term.guarded(name) {
+		t.Fatal("not guarded once the go was taken back")
+	}
+	if _, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: th.ID, Body: "@reviewer just fix it"}, PostOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; term.guarded(name); i++ {
+		if i > 500 {
+			t.Fatal("guarded though the user addressed it")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(r.block)
+	a.Wait()
+
+	// In print mode the tools are left out of the turn.
+	a.Terminals = nil
+	other, _ := a.Store.CreateTask(ctx, store.Task{Title: "Other", ParentID: &ch.ID, RootBy: &lead})
+	a.PostTaskMessage(ctx, store.TaskMessage{TaskID: other.ID, SessionID: &lead, Body: "@reviewer and this?"}, PostOpts{})
+	a.Wait()
+	s2, err := a.Store.MemberSession(ctx, ag.ID, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := prompts(r, a, s2.ID)[0]; !slices.Contains(q.DisallowedTools, "Edit") || !slices.Contains(q.DisallowedTools, "Write") {
+		t.Fatalf("disallowed = %v", q.DisallowedTools)
+	}
 }

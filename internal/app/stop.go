@@ -16,11 +16,12 @@ import (
 const StopEmoji = "✋"
 
 // The words that stop the agents, at the start of the user's message, after
-// names and a word like "ma" or "ne". The English ones only alone or before
-// punctuation: "stop the server" is a request.
+// names and a word like "ma" or "ne". "Pričekaj" and the English ones
+// only alone or before punctuation: "stop the server" is a request.
 var (
 	stopRE     = regexp.MustCompile(`(?is)^\s*(?:(?:@[\w-]+|ma|ej|hej|ne|no|ok|hey)[\s,.!:]+)*(čekajte|čekaj|cekajte|cekaj|pričekajte|pričekaj|pricekajte|pricekaj|stanite|stani|stop|wait|hold on)(.*)$`)
 	stopFiller = regexp.MustCompile(`(?i)@[\w-]+|malo|molim te|please|čekaj|cekaj|stani|stop|wait|svi`)
+	waitFor    = regexp.MustCompile(`(?i)^\s+(na|dok)(\s|$)`)
 )
 
 // stopWord tells whether the message stops the agents, and whether it says
@@ -34,10 +35,13 @@ func stopWord(body string) (stop, more bool) {
 	if len(rest) > 0 && (unicode.IsLetter(rest[0]) || unicode.IsDigit(rest[0]) || rest[0] == '-' || rest[0] == '_') {
 		return false, false // the start of another word
 	}
-	if word == "stop" || word == "wait" || word == "hold on" {
+	if strings.HasPrefix(word, "pri") || word == "stop" || word == "wait" || word == "hold on" {
 		if r := []rune(strings.TrimSpace(m[2])); len(r) > 0 && (unicode.IsLetter(r[0]) || unicode.IsDigit(r[0])) {
 			return false, false
 		}
+	}
+	if waitFor.MatchString(m[2]) {
+		return false, false // "čekaj na review": what to wait for
 	}
 	left := stopFiller.ReplaceAllString(m[2], "")
 	return true, strings.ContainsFunc(left, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })

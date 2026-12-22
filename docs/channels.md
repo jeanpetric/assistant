@@ -383,8 +383,9 @@ Work in a thread starts on a **go**, not on the first message (task #607; `inter
   records the go (`thread_gos`). `@lead` may give it; a member only when you named it in the thread
   (or answered its `@jean`). Starting a session or a workflow on a thread is its go too. On a
   channel the go is for the thread the line lands in. Threads from before have theirs.
-- **Without a go** each member woken is told so and only to read and discuss (it is told, its tools
-  aren't taken away), and your messages in the thread go to `@lead`, unless you addressed a member
+- **Without a go** each member woken is told so and only to read and discuss. One you didn't address
+  yourself can't use the tools that edit files meanwhile (a `PreToolUse` hook refuses them, and the
+  go lifts it at once; `Bash` is not blocked and could still write), and your messages in the thread go to `@lead`, unless you addressed a member
   there yourself. The panel shows *no go yet*. The go stays for the thread's later requests, which
   its agents judge by the same rule.
 - **While you type** nothing you wrote is passed on and no member is woken there: the message box tells the
@@ -397,8 +398,8 @@ Work in a thread starts on a **go**, not on the first message (task #607; `inter
   and offered in a file next to the tmux session's events, and the CLI's `PostToolUse` hook brings
   it into the turn (`agent.RunHook`). What the turn doesn't take is its next turn, as is a message
   longer than 8000 bytes, or one to a CLI started before this came.
-- **"Čekaj"** at the start of your message (also `stani`, `pričekaj`; `stop`, `wait`, `hold on` alone or
-  before punctuation) stops at once, with no model, whoever works on that thread, or only those it
+- **"Čekaj"** at the start of your message (also `stani`; `pričekaj`, `stop`, `wait`, `hold on` alone or
+  before punctuation; not "čekaj na …", "čekaj dok …") stops at once, with no model, whoever works on that thread, or only those it
   names; in a channel, the sessions of the channel itself, not of its threads. They put ✋ on it, the
   go is taken back and what was waiting to wake agents is dropped. If it says nothing more, nobody is
   woken: your next message goes on. *✋ Stop* in the thread's panel (`POST /api/tasks/{id}/stop`),

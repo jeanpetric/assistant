@@ -30,6 +30,9 @@ type Terminals interface {
 	// Withdraw takes back an offer not taken yet, or with id 0 all of them.
 	Offer(name string, id int64, text string) error
 	Withdraw(name string, id int64) error
+	// Guard keeps the tmux session's turns from the tools that edit files,
+	// telling the agent why; an empty reason lets them again.
+	Guard(name, reason string) error
 }
 
 // ErrNoTerminal: the session does not run in tmux.

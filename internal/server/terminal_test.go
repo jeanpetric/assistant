@@ -27,6 +27,7 @@ func (f *fakeTerminals) Running(string) bool               { return false }
 func (f *fakeTerminals) StopIdle(idle time.Duration) error { return nil }
 func (f *fakeTerminals) Offer(string, int64, string) error { return nil }
 func (f *fakeTerminals) Withdraw(string, int64) error      { return nil }
+func (f *fakeTerminals) Guard(string, string) error        { return nil }
 
 func TestOpenTerminalAPI(t *testing.T) {
 	c := newClient(t)

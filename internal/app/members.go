@@ -53,7 +53,7 @@ Messages in %[5]s, oldest first; those after "--- new ---" are new:
 %[6]s
 
 Should %[1]s act on the new messages now? Only if they are its job by its role and instructions, or ask it something. ` +
-	`It stays quiet when the messages are for someone else, when another agent already handles it, or when nothing changed for it. ` +
+	`It stays quiet when the messages are for someone else, when another agent already handles it, when nothing changed for it, or when Jean sounds as if he is still writing (more is coming). ` +
 	`Messages by %[1]s itself never need it again.
 
 Reply with JSON only: {"engage": true or false, "why": "one short sentence"}`
@@ -489,13 +489,19 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 	text += a.handedByLead(ctx, ag, task, w.UptoMessageID)
 	last := store.TaskMessage{TaskID: task.ID, ID: w.UptoMessageID}
 	for _, sess := range a.memberSessions(ctx, ag.ID, task) {
-		msg := text + a.goNote(ctx, task, ag.ID, sess.ID)
+		msg := text
 		if sess.TaskID != task.ID {
 			// Its session on the channel: say where the answer goes.
 			msg += fmt.Sprintf(MemberInThread, task.ID, sess.ID)
 		}
+		note := a.goNote(ctx, task, ag.ID, sess.ID)
+		msg += note // last: see NoGo
 		queued, err := a.SendMessage(ctx, sess.ID, msg)
 		if err == nil {
+			// Addressed by the user himself while it only discussed there.
+			if queued && note != NoGo && slices.ContainsFunc(a.Working(ctx, task), func(s store.Session) bool { return s.ID == sess.ID }) {
+				a.unguard(sess)
+			}
 			a.gave(sess.ID, queued, last)
 			w.SessionID = &sess.ID
 			a.logWork(ctx, w)

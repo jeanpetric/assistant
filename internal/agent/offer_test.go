@@ -89,3 +89,38 @@ func TestTmuxTurnTellsOfDelivered(t *testing.T) {
 		t.Fatalf("events = %+v", evs)
 	}
 }
+
+// A guarded session's edits are refused, with the reason, until it is let.
+func TestHookGuardsEdits(t *testing.T) {
+	r, _ := newFakeRunner(t)
+	const name = "asst-t1-s1"
+	events := r.EventsPath(name)
+	run := func() string {
+		var out bytes.Buffer
+		if err := RunHook(events, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Edit","agent_id":"a1"}`), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if err := r.Guard(name, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "" {
+		t.Fatalf("not guarded: %s", got)
+	}
+	if err := r.Guard(name, "no go yet"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); !strings.Contains(got, `"permissionDecision":"deny"`) || !strings.Contains(got, "no go yet") {
+		t.Fatalf("guarded: %s", got)
+	}
+	if err := r.Guard(name, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "" {
+		t.Fatalf("let again: %s", got)
+	}
+	if s := r.hookSettings(events); !strings.Contains(s, `"matcher":"Edit|Write|MultiEdit|NotebookEdit"`) {
+		t.Fatalf("settings = %s", s)
+	}
+}

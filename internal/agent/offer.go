@@ -92,9 +92,32 @@ func takeOffers(events string) []offer {
 	return out
 }
 
+// EditTools are the CLI's tools that change files: what a guarded turn may
+// not use. Bash is not among them, though it can write files as well.
+var EditTools = []string{"Edit", "Write", "MultiEdit", "NotebookEdit"}
+
+func guardPath(events string) string { return events + ".guard" }
+
+// Guard keeps the turns in the tmux session from EditTools, at once, telling
+// the agent why; an empty reason lets them again.
+func (r *TmuxRunner) Guard(name, reason string) error {
+	path := guardPath(r.EventsPath(name))
+	if reason == "" {
+		if err := os.Remove(path); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(r.Dir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(reason), 0o600)
+}
+
 // RunHook is a CLI hook of a tmux session (see TmuxRunner.Hook): after a
 // tool call it answers on w with the messages offered to the session, not to
-// a subagent's call; any other event is appended to the events file.
+// a subagent's call; before one of EditTools, which it is installed for, it
+// refuses the call while the session is guarded; any other event is appended to the events file.
 func RunHook(events string, in io.Reader, w io.Writer) error {
 	raw, err := io.ReadAll(in)
 	if err != nil {
@@ -106,6 +129,14 @@ func RunHook(events string, in io.Reader, w io.Writer) error {
 	}
 	if err := json.Unmarshal(raw, &ev); err != nil {
 		return fmt.Errorf("hook input: %w", err)
+	}
+	if ev.Event == "PreToolUse" {
+		reason, err := os.ReadFile(guardPath(events))
+		if err != nil {
+			return nil
+		}
+		return json.NewEncoder(w).Encode(map[string]any{"hookSpecificOutput": map[string]string{
+			"hookEventName": ev.Event, "permissionDecision": "deny", "permissionDecisionReason": string(reason)}})
 	}
 	if ev.Event != "PostToolUse" && ev.Event != "PostToolUseFailure" {
 		return AppendHook(events, strings.NewReader(string(raw)))
