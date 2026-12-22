@@ -111,7 +111,8 @@ thread and #inbox rows have no *Reply in thread* (threads don't nest).
 
 Who gets your reply: the session that last named `@jean` in the thread since your previous reply
 gets it (as `The user answered your question …`), and a root a session wrote naming `@jean` gets
-every reply; else a thread with a session of its own gets it as any thread does; otherwise the
+every reply (when that session is a member's, it gets the reply once, as the member's wake: see
+[How members follow a channel](#how-members-follow-a-channel)); else a thread with a session of its own gets it as any thread does; otherwise the
 channel's `@lead` (started if it has none) gets `[#name] Jean in thread #N (reply to task_message
 M) — task_message K: …` with the replied message, and passes it to the agent it concerns, answers
 in the thread, starts work on the thread, or, when no agent can answer, tags you there with
@@ -375,13 +376,16 @@ of the thread and of its channel (once each), except paused agents:
 
 - **A mention** of its handle, or of the team it came with (`@coding`), wakes it. The app's own
   lines (who joined, events) don't count as mentions.
-- **Your message in a thread it has worked in** wakes it.
+- **Your message in a thread it has worked in** wakes it, also when it wrote there from its
+  session on the channel. An answer to its `@jean` message reaches it past the daily caps.
 - **Otherwise its attention decides:** one call of a small model (`haiku`, no tools, `claude -p`)
   with its role, its instructions, its team's playbook and the last 12 messages, the new ones
   marked, answering `{"engage": bool, "why": "…"}`.
 - Its own messages never reach it.
 
-Woken, the member **works**: its session on that channel or thread (trigger `agent:<id>`, titled
+Woken, the member **works**, in one session per conversation: in a thread it last wrote in from
+its session on the channel, that session goes on (and is told to answer in the thread); no second
+one starts next to it. Otherwise its session on that channel or thread (trigger `agent:<id>`, titled
 with its handle) gets `[where] You were woken: why. New since your last turn: …`; a first one
 starts with the thread's brief and the earlier messages. Its system prompt says who it is (role,
 instructions, playbook, skills) and how members behave: post only what is theirs, short, `@lead`

@@ -64,6 +64,10 @@ const MemberStart = "You are %s, a member of %s. You were woken: %s."
 // MemberWork gives a member's session what is new: where, why, the messages.
 const MemberWork = "[%s] You were woken: %s. New since your last turn, oldest first:\n\n%s"
 
+// MemberInThread follows MemberWork when a member's session on the channel
+// goes on with a thread it wrote in: %[1]d the thread, %[2]d the session.
+const MemberInThread = "\n\nAnswer in that thread: post_task_message with task_id %[1]d, session_id %[2]d."
+
 // MemberNote follows the ActivityNote in a member session's system prompt.
 const MemberNote = `You are %[1]s (%[2]s), an agent member of %[3]s in the user's Channels app, a private Slack-like place where the user, Jean, works with a team of agents. ` +
 	`Your role: %[4]s
@@ -161,6 +165,7 @@ func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMe
 		held = a.checkCost(ctx, task, channelID)
 	}
 	fromUser := slices.ContainsFunc(msgs, isUsers)
+	asker := a.askingAgent(ctx, task, msgs)
 	for _, m := range members {
 		ag, err := a.Store.Agent(ctx, m.AgentID)
 		if err != nil || ag.Paused || (len(only) > 0 && !slices.Contains(only, ag.ID)) {
@@ -185,6 +190,8 @@ func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMe
 			w.Reason, w.Engage, w.Why = store.WakeResumed, true, "your pair was let go on after its limit"
 		case mentions(theirs, ag.Handle, m.TeamHandle):
 			w.Reason, w.Engage, w.Why = store.WakeMention, true, "mentioned"
+		case asker == ag.ID:
+			w.Reason, w.Engage, w.Why = store.WakeFollowed, true, "Jean answered your message that names him"
 		case a.followsThread(ctx, task, ag.ID, theirs):
 			w.Reason, w.Engage, w.Why = store.WakeFollowed, true, "Jean wrote in a thread you work in"
 		default:
@@ -195,7 +202,8 @@ func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMe
 				w.Why = "attention failed: " + err.Error()
 			}
 		}
-		if w.Engage {
+		// Jean's answer to what the member asked him reaches it past its caps.
+		if w.Engage && asker != ag.ID {
 			if reason := a.overCap(ctx, ag, channelID); reason != "" {
 				w.Reason, w.Engage, w.Why = store.WakeCapped, false, reason+" (would have worked: "+w.Why+")"
 			}
@@ -255,8 +263,86 @@ func (a *App) followsThread(ctx context.Context, task store.Task, agentID int64,
 	if task.Kind == store.KindChannel || !slices.ContainsFunc(msgs, isUsers) {
 		return false
 	}
-	_, err := a.Store.MemberSession(ctx, agentID, task.ID)
-	return err == nil
+	return len(a.memberSessions(ctx, agentID, task)) > 0
+}
+
+// memberSessions are the agent's sessions that can take a message of the
+// task, the one to use first: the one that wrote last in the thread, also
+// when it is the agent's session on the channel (its answers to a channel's
+// message go into that message's thread), so that one conversation doesn't
+// get a second session of the same agent next to it (task #602); then its
+// session on the task itself.
+func (a *App) memberSessions(ctx context.Context, agentID int64, task store.Task) []store.Session {
+	var out []store.Session
+	add := func(taskID int64) {
+		s, err := a.Store.MemberSession(ctx, agentID, taskID)
+		if err == nil && !slices.ContainsFunc(out, func(x store.Session) bool { return x.ID == s.ID }) {
+			out = append(out, s)
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			log.Printf("task %d: agent %d's session: %v", taskID, agentID, err)
+		}
+	}
+	if task.Kind != store.KindChannel && task.ParentID != nil {
+		msgs, err := a.Store.TaskMessages(ctx, task.ID)
+		if err != nil {
+			log.Printf("task %d: messages: %v", task.ID, err)
+		}
+		if root, err := a.Store.ThreadRoot(ctx, task.ID); err == nil && root.Anchored {
+			msgs = append([]store.TaskMessage{root}, msgs...)
+		}
+		for _, m := range slices.Backward(msgs) {
+			if m.SessionID == nil {
+				continue
+			}
+			s, err := a.Store.Session(ctx, *m.SessionID)
+			if err != nil || store.AgentOfSession(s) != agentID {
+				continue
+			}
+			if s.TaskID == *task.ParentID {
+				add(s.TaskID)
+			}
+			break
+		}
+	}
+	add(task.ID)
+	return out
+}
+
+// askingAgent is the active member whose message naming @jean one of msgs,
+// the user's, answers (see askedJean); 0 if none.
+func (a *App) askingAgent(ctx context.Context, task store.Task, msgs []store.TaskMessage) int64 {
+	if task.Kind == store.KindChannel {
+		return 0
+	}
+	root, err := a.Store.ThreadRoot(ctx, task.ID)
+	anchored := err == nil && root.Anchored
+	for _, m := range msgs {
+		if !isUsers(m) {
+			continue
+		}
+		if asked, ok := a.askedJean(ctx, task.ID, m, root, anchored); ok {
+			if id := a.activeMember(ctx, task.ID, *asked.SessionID); id != 0 {
+				return id
+			}
+		}
+	}
+	return 0
+}
+
+// activeMember is the agent of the session if it is a member of the task (or
+// of its channel) that isn't paused: its wake gives it the task's messages; 0
+// if not.
+func (a *App) activeMember(ctx context.Context, taskID, sessionID int64) int64 {
+	sess, err := a.Store.Session(ctx, sessionID)
+	if err != nil {
+		return 0
+	}
+	id := store.AgentOfSession(sess)
+	_, members, err := a.Store.Membership(ctx, taskID)
+	if id == 0 || err != nil || !slices.ContainsFunc(members, func(m store.ChannelMember) bool { return m.AgentID == id && !m.Paused }) {
+		return 0
+	}
+	return id
 }
 
 func isUsers(m store.TaskMessage) bool { return m.SessionID == nil && m.Author == "" }
@@ -414,20 +500,23 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 		a.writeMessage(ctx, &b, x, 4000)
 	}
 	text := fmt.Sprintf(MemberWork, where, w.Why, strings.TrimSpace(b.String()))
-	sess, err := a.Store.MemberSession(ctx, ag.ID, task.ID)
-	if err == nil {
-		if _, err := a.SendMessage(ctx, sess.ID, text); err == nil {
+	for _, sess := range a.memberSessions(ctx, ag.ID, task) {
+		msg := text
+		if sess.TaskID != task.ID {
+			// Its session on the channel: say where the answer goes.
+			msg += fmt.Sprintf(MemberInThread, task.ID, sess.ID)
+		}
+		_, err := a.SendMessage(ctx, sess.ID, msg)
+		if err == nil {
 			w.SessionID = &sess.ID
 			a.logWork(ctx, w)
 			a.lookAtUsers(ctx, ag, fresh)
 			return
-		} else if !errors.Is(err, ErrNoResume) {
+		}
+		if !errors.Is(err, ErrNoResume) {
 			log.Printf("%s: session %d: %v", ag.Handle, sess.ID, err)
 			return
 		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		log.Printf("%s: %v", ag.Handle, err)
-		return
 	}
 	if len(earlier) > workContext {
 		earlier = earlier[len(earlier)-workContext:]

@@ -266,8 +266,13 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 		return &Routed{SessionID: *root.SessionID, Queued: queued, answered: root.ID}
 	}
 	// A reply to a session that asked Jean by name (in Channels they ask so,
-	// task #566) goes to that session.
+	// task #566) goes to that session. A member's gets it as it is woken by
+	// the message (see wakeMembers), not from here too: given twice, it woke
+	// two sessions of the same agent (task #602).
 	if asked, ok := a.askedJean(ctx, task.ID, m, root, anchored); ok {
+		if a.activeMember(ctx, task.ID, *asked.SessionID) != 0 {
+			return &Routed{Members: true}
+		}
 		queued, err := a.SendMessage(ctx, *asked.SessionID, fmt.Sprintf(AnswerPrompt, asked.Body, m.Body))
 		if err == nil {
 			return &Routed{SessionID: *asked.SessionID, Queued: queued}
