@@ -704,11 +704,16 @@ const prefs = [];
 walk(ntp.el, x => { if (x.tag === 'a' && x.classList.contains('chat-ref')) prefs.push([x.text, x.attrs.href]); });
 eq(prefs, [['# alpha', '#/c/10'], ['@qa', '#/agents/3']], 'thread panel links its channel and members');
 eq(find(ntp.el, x => x.classList.contains('chat-thread-members')).text, 'Members: @jean, @qa', 'members text');
-chat.data = { ...data, threads: [{ task_id: 20, title: 'Split it', channel: 'alpha', parent_id: 10, unread: 0, hard: 0, status: 'running' }] };
+chat.data = { ...data, threads: [{ task_id: 20, title: 'Split it', channel: 'alpha', parent_id: 10, unread: 0, hard: 0, status: 'running',
+  last_reply: { id: 70, session_id: 5, session_title: '@coder', body: '**Done:** split\n\n- in  \x60two\x60, see [PR](https://x/1)', created_at: '2026-12-21T09:00:00' } },
+  { task_id: 21, title: 'Quiet', channel: 'alpha', parent_id: 10, unread: 0, hard: 0, status: 'backlog', last_reply: null }] };
 chat.cur = { view: 'threads', id: 0, thread: 0 };
 const thp = await threadsPage();
 location.hash = '';
 find(thp.el, x => x.classList.contains('chat-ref')).fire('click');
 eq(location.hash, '#/c/10', 'a thread row\'s channel opens the channel');
+// Each row shows its latest message's first lines under the title, as Slack does.
+eq(thp.el.querySelectorAll('.chat-thread-row').map(r => r.querySelector('.chat-thread-preview')?.text ?? null),
+  ['@coder: Done: split in two, see PR', null], 'thread rows preview the latest message');
 })().catch(e => fail(e.stack));
 `

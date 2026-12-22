@@ -885,6 +885,16 @@ async function unreadsPage() {
   };
 }
 
+// The first lines of a thread's latest message under its title, as Slack's Threads view shows them:
+// who wrote it and its text on two lines at most; null without one.
+function threadPreviewEl(m) {
+  // Markdown's marks (bold, code, headings, quotes, list bullets, link targets) left out of plain text.
+  const text = (m?.body || '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s*(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/(\*\*|__|`+|~~)/g, '').replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  return h('div', { class: 'chat-thread-preview' }, h('strong', {}, authorName(m) + ': '), text);
+}
+
 async function threadsPage() {
   const list = h('div', { class: 'chat-list' });
   let shown = '';
@@ -895,9 +905,10 @@ async function threadsPage() {
     shown = j;
     list.replaceChildren(...(xs.length ? xs.map(t => h('a', {
       href: '#/threads/t/' + t.task_id, class: 'chat-thread-row' + (t.unread ? ' unread' : '') + (chat.cur.thread === t.task_id ? ' active' : ''),
-    }, channelRef(t.channel, t.parent_id), h('span', { class: 'chat-thread-title' }, `#${t.task_id} ${t.title}`),
-    t.open_question ? h('span', { class: 'badge needs-input' }, '✋ question') : null, statusBadge(t.status),
-    t.last_reply_at ? h('span', { class: 'muted small' }, ago(t.last_reply_at)) : null, countBadge(t.hard)))
+    }, h('div', { class: 'chat-thread-line' }, channelRef(t.channel, t.parent_id), h('span', { class: 'chat-thread-title' }, `#${t.task_id} ${t.title}`),
+      t.open_question ? h('span', { class: 'badge needs-input' }, '✋ question') : null, statusBadge(t.status),
+      t.last_reply_at ? h('span', { class: 'muted small' }, ago(t.last_reply_at)) : null, countBadge(t.hard)),
+    threadPreviewEl(t.last_reply)))
       : [h('p', { class: 'muted chat-empty' }, 'No thread waits for you: threads you follow show here when they get replies, and any thread with a question or @jean.')]));
   };
   await reload();

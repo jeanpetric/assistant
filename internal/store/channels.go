@@ -918,8 +918,15 @@ type FollowedThread struct {
 	Workspace    string     `json:"workspace"` // its project's
 	OpenQuestion bool       `json:"open_question"`
 	LastReplyAt  *time.Time `json:"last_reply_at"`
+	// LastReply is its latest message, its body cut to a preview (as Slack's
+	// Threads view shows it); nil for a thread without messages.
+	LastReply *TaskMessage `json:"last_reply"`
 	Counts
 }
+
+// threadPreviewRunes is how much of a thread's latest message the Threads
+// view gets.
+const threadPreviewRunes = 300
 
 // FollowedThreads lists the followed threads (#inbox's tasks included)
 // with new replies or an open question, and any other thread (not
@@ -968,6 +975,18 @@ func (s *Store) FollowedThreads(ctx context.Context) ([]FollowedThread, error) {
 		r.x.Counts = u.threadCounts(r.x.TaskID, r.notify)
 		if r.followed && (r.x.Unread > 0 || r.x.OpenQuestion) || r.x.Hard > 0 {
 			out = append(out, r.x)
+		}
+	}
+	for i := range out {
+		m, err := scanTaskMessage(s.db.QueryRowContext(ctx, `SELECT `+taskMessageCols+` WHERE m.task_id = ? ORDER BY m.id DESC LIMIT 1`, out[i].TaskID))
+		switch {
+		case err == nil:
+			if r := []rune(m.Body); len(r) > threadPreviewRunes {
+				m.Body = string(r[:threadPreviewRunes]) + "…"
+			}
+			out[i].LastReply = &m
+		case !errors.Is(err, ErrNotFound):
+			return nil, err
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {

@@ -593,6 +593,14 @@ func TestFollowedThreads(t *testing.T) {
 	if got[0].Channel != "c" || got[0].Counts != (Counts{Unread: 1, Hard: 1}) || got[1].Channel != "inbox" || !got[1].OpenQuestion {
 		t.Fatalf("threads = %+v", got)
 	}
+	// Each carries its latest message, as a preview.
+	if r := got[0].LastReply; r == nil || r.Body != "done" || r.Author != "Ana" || got[1].LastReply == nil || got[1].LastReply.ID != q.ID {
+		t.Fatalf("last replies = %+v, %+v", got[0].LastReply, got[1].LastReply)
+	}
+	say(t, s, busy.ID, nil, "Ana", strings.Repeat("é", threadPreviewRunes+50), false)
+	if got, _ := s.FollowedThreads(ctx); got[0].TaskID != busy.ID || got[0].LastReply.Body != strings.Repeat("é", threadPreviewRunes)+"…" {
+		t.Fatalf("a long reply is cut: %+v", got[0].LastReply)
+	}
 	// Read, an open question keeps a thread listed.
 	s.MarkAllRead(ctx)
 	if got, _ = s.FollowedThreads(ctx); len(got) != 1 || got[0].TaskID != asked.ID || got[0].Counts != (Counts{}) {
