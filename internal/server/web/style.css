@@ -674,6 +674,8 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-msg .chat-text > :last-child { margin-bottom: 0; }
 .chat-actions { position: absolute; right: 16px; top: -14px; z-index: 4; display: flex; gap: 1px; padding: 2px; visibility: hidden;
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
+/* Without a header line to lie over, the toolbar stands above the message: over its text it took the clicks on links. */
+.chat-msg:not(.first) > .chat-actions { top: auto; bottom: calc(100% - 3px); }
 .chat-msg:hover .chat-actions { visibility: visible; }
 .chat-tool { background: transparent; border: 0; border-radius: 5px; padding: 3px 6px; font-size: 15px; line-height: 20px; cursor: pointer; color: var(--muted); }
 .chat-tool:hover { background: var(--surface-2); color: var(--text); }
