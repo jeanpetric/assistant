@@ -91,7 +91,7 @@ global.window = { focus() {}, addEventListener() {}, Notification };
 
 // app.js's helpers, as stubs.
 const toasts = [], calls = [];
-const toast = m => toasts.push(m), ago = () => '1m ago', fmtTime = () => '', trunc = s => s, markdown = s => [String(s)];
+const toast = m => toasts.push(m), ago = () => '1m ago', fmtTime = () => '', trunc = s => s, markdown = (s, o) => o && o.text ? o.text(String(s)) : [String(s)];
 const hint = k => h('span', { class: 'kbd-hint' }, k), kindBadge = k => k && k !== 'task' ? h('span', {}, k) : null;
 const statusText = { needs_you: 'Needs you', review: 'For review', running: 'Running', backlog: 'Backlog', done: 'Done' };
 const select = (options, value, attrs) => { const e = h('select', attrs, options.map(([v, l]) => h('option', { value: v }, l))); e.value = String(value); return e; };
@@ -233,7 +233,11 @@ eq(listed.filter(e => e.classList?.contains('first')).map(e => e.attrs['data-id'
 eq(listed.filter(e => e.querySelector?.('.chat-avatar')).map(e => e.attrs['data-id']), [1, 2, 3, 4, 5, 6], 'an avatar starts each run');
 const root = listed.at(-1);
 const sum = root.querySelector('.chat-thread-sum');
-eq([sum.text.includes('3 replies'), sum.text.includes('Needs you'), sum.classList.contains('unread')], [true, true, true], 'thread summary');
+eq([sum.text.includes('3 replies'), sum.text.includes('Needs you'), sum.classList.contains('unread')], [true, false, true], 'thread summary: the status is in the header');
+eq(root.querySelector('.chat-msg-head').children.map(c => c.classList.contains('chat-status') ? 'status' : c.tag), ['strong', 'status', 'span'], 'header: name, status, time');
+eq(root.querySelector('.chat-msg-head').querySelector('.chat-status')?.text, 'Needs you', 'header status');
+const cont = chatMessageEl({ id: 70, body: 'x', created_at: '2026-12-21T10:04:00', thread: { task_id: 7, reply_count: 1, status: 'running' } }, { onThread: () => {} });
+eq(cont.querySelector('.chat-thread-sum').querySelector('.chat-status')?.text, 'Running', 'no header: the status stays in the summary');
 eq(listed.map(e => !!e.querySelector?.('.chat-edit')), [false, true, false, false, false, false, false, false, false], 'only own plain messages are editable');
 
 // Opening a channel draws it and marks it read while the window has the focus; not without it.
@@ -335,6 +339,11 @@ eq(parseChatHash('#/agents/5'), { view: 'agents', id: '5', thread: 0 }, 'an agen
 eq(parseChatHash('#/agents/team/new'), { view: 'agents', id: 'team/new', thread: 0 }, 'new team');
 eq(parseChatHash('#/agents/bogus'), { view: 'agents', id: '', thread: 0 }, 'unknown agent address');
 eq(chatHashOf({ view: 'agents', id: 'team/3' }), '#/agents/team/3', 'team hash');
+for (const [hash, id] of [['#/skills', ''], ['#/skills/12', '12'], ['#/skills/new', 'new']]) {
+  eq(parseChatHash(hash), { view: 'skills', id, thread: 0 }, hash);
+  eq(chatHashOf(parseChatHash(hash)), hash, hash + ' back');
+}
+eq(parseChatHash('#/skills/bogus').id, '', 'unknown skill address');
 
 // /invite and /kick in a message box.
 eq(parseSlash('/invite @qa, coding'), { cmd: 'invite', handles: ['@qa', '@coding'] }, 'invite');
@@ -453,7 +462,7 @@ eq(proposalCard({ ...prop, status: 'applied' }).querySelectorAll('.chat-proposal
 const withCard = chatMessageEl({ id: 50, session_id: 2, session_title: '@lead', body: 'Create it?', created_at: '2026-12-21T09:00:00', proposal: prop }, { first: true });
 if (!withCard.querySelector('.chat-proposal')) fail('message lacks its card');
 
-// The Agents page: the lists, an agent's form saved and a revision restored, a new one from a template, a team.
+// The Agents page: the lists, an agent's form saved, a new one from a template, a team.
 global.confirm = () => true;
 replies['GET /api/agents'] = [{ id: 1, handle: '@lead', role: 'router', skills: [], channels: 0, sessions: 2, cost_usd: 1.5 },
   { id: 3, handle: '@dev', role: 'builds', instructions: 'build', skills: [12], can_start_work: false, channels: 1, sessions: 0, cost_usd: 0 }];
@@ -463,7 +472,6 @@ replies['GET /api/agent-templates'] = { agents: [{ handle: '@reviewer', role: 'r
 let ap = await agentsPage('');
 eq(ap.el.querySelectorAll('.chat-item').map(x => x.text), ['@lead', '@dev', '+ New agent', '@coding', '+ New team'], 'agents page list');
 eq(ap.el.querySelectorAll('.chat-make-team').map(x => x.text), ['Make @review from your skills'], 'only missing teams to make');
-replies['GET /api/agents/3/revisions'] = [{ id: 31, source: 'user', agent: { instructions: 'build' }, created_at: 'x' }, { id: 30, source: 'user', agent: { instructions: 'old' }, created_at: 'x' }];
 ap = await agentsPage('3');
 const instr = find(ap.el, x => x.tag === 'textarea');
 eq(instr.value, 'build', 'instructions shown');
@@ -475,9 +483,6 @@ calls.length = 0;
 await find(ap.el, x => x.tag === 'button' && x.text === 'Save').fire('click');
 const saved = calls.find(c => c[0] === 'PATCH');
 eq([saved[1], saved[2].instructions, saved[2].skills, saved[2].handle], ['/api/agents/3', 'build with tests', [12, 18], '@dev'], 'agent saved');
-calls.length = 0;
-await find(ap.el, x => x.tag === 'button' && x.text === 'Restore').fire('click');
-eq(calls[0][1], '/api/agents/3/revisions/30/restore', 'restore');
 replies['POST /api/agents'] = { id: 44 };
 ap = await agentsPage('new');
 const tplSel = find(ap.el, x => x.tag === 'select');
@@ -495,6 +500,38 @@ agentBoxes[0].checked = true;
 calls.length = 0;
 await find(ap.el, x => x.tag === 'button' && x.text === 'Create').fire('click');
 eq(calls.find(c => c[1] === '/api/teams')[2], { handle: '@research', name: '', playbook: '', max_rounds: 0, agents: [3] }, 'new team');
+
+// The Skills page: the list, a skill edited, deleted (after a confirm) and made.
+replies['GET /api/skills'] = [{ id: 12, name: 'Implement', description: 'builds', body: 'do it', model: 'opus', artifact: false }, { id: 18, name: 'Review', body: 'r', model: '', artifact: true }];
+const button = (root, text) => find(root, x => x.tag === 'button' && x.text === text);
+let sp = await skillsPage('');
+eq(sp.el.querySelectorAll('.chat-item').map(x => [x.text, x.attrs.href]), [['Implement', '#/skills/12'], ['Review', '#/skills/18'], ['+ New skill', '#/skills/new']], 'skills list');
+sp = await skillsPage('99');
+if (!sp.el.text.includes('No such skill.')) fail('an unknown skill says so');
+sp = await skillsPage('12');
+const skillBody = find(sp.el, x => x.tag === 'textarea');
+eq(skillBody.value, 'do it', 'skill body shown');
+skillBody.value = 'do it well';
+replies['PATCH /api/skills/12'] = { id: 12 };
+calls.length = 0;
+await button(sp.el, 'Save').fire('click');
+eq([calls[0], location.hash], [['PATCH', '/api/skills/12', { name: 'Implement', description: 'builds', body: 'do it well', model: 'opus', artifact: false }], '#/skills/12'], 'skill saved');
+global.confirm = () => false;
+calls.length = 0;
+await button(sp.el, 'Delete').fire('click');
+eq(calls.length, 0, 'delete not confirmed');
+global.confirm = () => true;
+replies['DELETE /api/skills/12'] = null;
+await button(sp.el, 'Delete').fire('click');
+eq([calls[0].slice(0, 2), location.hash], [['DELETE', '/api/skills/12'], '#/skills'], 'skill deleted');
+sp = await skillsPage('new');
+eq(button(sp.el, 'Delete'), null, 'nothing to delete yet');
+find(sp.el, x => x.tag === 'input').value = ' Summary ';
+find(sp.el, x => x.tag === 'textarea').value = 'sum up';
+replies['POST /api/skills'] = { id: 21 };
+calls.length = 0;
+await button(sp.el, 'Create').fire('click');
+eq([calls[0], location.hash], [['POST', '/api/skills', { name: 'Summary', description: '', body: 'sum up', model: '', artifact: true }], '#/skills/21'], 'skill made');
 // Limits in the thread panel: held with Let go, pairs, decisions with overrides.
 eq(limitsEl(10, { held: false, pairs: [], decisions: [] }, () => {}), null, 'no limits, nothing shown');
 let reloaded = 0;
@@ -711,5 +748,114 @@ await rrows[0].querySelector('.chat-remind-menu').children.find(x => x.text === 
 await new Promise(r => setTimeout(r, 0));
 eq(calls.filter(c => c[0] !== 'GET').map(c => [c[0], c[1]]), [['POST', '/api/reminders/1/done'], ['DELETE', '/api/reminders/2'], ['PATCH', '/api/reminders/1']], 'done, cancel, snooze');
 eq(remp.el.querySelector('.chat-empty')?.text, 'No reminders. Hover a message and click ⏰ to be reminded of it.', 'empty once all are done');
+
+// Names: @agents and @teams open their page on Agents, #channels (and #inbox) the channel; unknown
+// ones, emails, a word's middle, a URL's fragment stay text.
+const names = namesOf([{ kind: 'user', handle: '@jean' }, { kind: 'agent', id: 3, handle: '@qa' }, { kind: 'team', id: 2, handle: '@coding' }], [{ id: 10, name: 'impl-channels' }]);
+eq(nameRefs('ask @QA and @coding in #impl-channels, #inbox.', names),
+  ['ask ', { text: '@QA', href: '#/agents/3' }, ' and ', { text: '@coding', href: '#/agents/team/2' }, ' in ', { text: '#impl-channels', href: '#/c/10' }, ', ', { text: '#inbox', href: '#/c/inbox' }, '.'], 'name refs');
+eq(nameRefs('@jean, @nobody, a@qa.io, x#impl-channels, /#impl-channels, #impl, @qa-', names), ['@jean, @nobody, a@qa.io, x#impl-channels, /#impl-channels, #impl, ', { text: '@qa', href: '#/agents/3' }, '-'], 'not names');
+eq(nameRefs('', names), [], 'empty');
+
+// Absolute local paths: links once the server says they exist.
+eq(pathRefs('see /Users/j/a_b/x.go:12, (/tmp/c/) and/or https://x.io/y // 1/2 / „/tmp/d”.'),
+  ['see ', { path: '/Users/j/a_b/x.go:12' }, ', (', { path: '/tmp/c/' }, ') and/or https://x.io/y // 1/2 / „', { path: '/tmp/d' }, '”.'], 'paths');
+eq(pathRefs('/tmp - bilo'), [{ path: '/tmp' }, ' - bilo'], 'path first');
+{
+  const swapped = [];
+  const label = t => h('code', {}, t);
+  replies['POST /api/local-paths/check'] = { existing: ['/tmp/here'] };
+  const here = pathLink('/tmp/here', label('/tmp/here')), gone = pathLink('/tmp/gone', label('/tmp/gone'));
+  here.replaceWith = x => swapped.push(x);
+  gone.replaceWith = () => fail('a missing path became a link');
+  eq([here.tag, gone.tag], ['span', 'span'], 'text until checked');
+  calls.length = 0;
+  await new Promise(r => setTimeout(r, 5));
+  eq(calls, [['POST', '/api/local-paths/check', { paths: ['/tmp/here', '/tmp/gone'] }]], 'one check for both');
+  eq(swapped.map(x => [x.tag, x.text]), [['a', '/tmp/here']], 'the existing one is a link');
+  const again = pathLink('/tmp/here', label('/tmp/here'));
+  eq(again.tag, 'a', 'a known path is a link at once');
+  calls.length = 0;
+  again.fire('click');
+  eq(calls, [['POST', '/api/local-paths/open', { path: '/tmp/here' }]], 'a click opens it');
+}
+chat.agents = [{ kind: 'user', handle: '@jean' }, { kind: 'agent', id: 3, handle: '@qa' }];
+chat.data = { ...data, channels: [{ id: 10, name: 'alpha' }] };
+const nm = chatMessageEl({ id: 50, session_id: 9, session_title: '@qa', body: 'done in #alpha, @qa', created_at: '2026-12-21T09:00:00', reactions: [] }, { first: true });
+const refs = [];
+walk(nm, x => { if (x.tag === 'a' && x.classList.contains('chat-ref')) refs.push([x.text, x.attrs.href]); });
+eq(refs, [['@qa', '#/agents/3'], ['#alpha', '#/c/10'], ['@qa', '#/agents/3']], 'author and names in a message link');
+const other = chatMessageEl({ id: 51, session_id: 8, session_title: 'Session #8', body: 'x', created_at: '2026-12-21T09:00:00' }, { first: true });
+eq(find(other, x => x.tag === 'a' && x.classList.contains('chat-ref')), null, 'a session that is no agent is text');
+replies['GET /api/threads/93'] = { task: { id: 93, title: 'work', status: 'running', parent_id: 10 }, root: null, replies: [], last_read_id: 0 };
+replies['GET /api/sessions?task_id=93'] = [];
+replies['GET /api/tasks/93/members'] = [{ handle: '@jean', user: true }, { handle: '@qa', agent_id: 3, role: 'tests' }];
+replies['GET /api/tasks/93/limits'] = null;
+const ntp = await threadPanel(93);
+const prefs = [];
+walk(ntp.el, x => { if (x.tag === 'a' && x.classList.contains('chat-ref')) prefs.push([x.text, x.attrs.href]); });
+eq(prefs, [['# alpha', '#/c/10'], ['@qa', '#/agents/3']], 'thread panel links its channel and members');
+eq(find(ntp.el, x => x.classList.contains('chat-thread-members')).text, 'Members: @jean, @qa', 'members text');
+// Who works on the thread shows with a Stop button; a thread without a go says so.
+eq([ntp.el.querySelector('.chat-stop'), ntp.el.text.includes('no go yet')], [null, false], 'nobody works');
+replies['GET /api/threads/93'] = { ...replies['GET /api/threads/93'], working: ['@qa'], go: null };
+await ntp.reload(true);
+eq([ntp.el.querySelector('.chat-working').text, ntp.el.text.includes('no go yet')], ['@qa is working', true], 'who works, no go');
+replies['POST /api/tasks/93/stop'] = { stopped: ['@qa'] };
+calls.length = 0; toasts.length = 0;
+await ntp.el.querySelector('.chat-stop').fire('click');
+eq([calls.filter(c => c[0] === 'POST').map(c => c[1]), toasts], [['/api/tasks/93/stop'], ['Stopped @qa']], 'stop');
+// Typing is told to the app, once in a while, and its end when the message is sent.
+const typed = find(ntp.el, x => x.tag === 'textarea');
+calls.length = 0; toasts.length = 0;
+typed.value = 'cekaj';
+await typed.fire('input');
+await typed.fire('input');
+replies['POST /api/tasks/93/messages'] = { id: 91, task_id: 93, stop: true, stopped: [] };
+await typed.fire('keydown', { key: 'Enter' });
+eq(calls.filter(c => c[0] === 'POST').map(c => [c[1], c[2]]), [['/api/tasks/93/typing', { typing: true }], ['/api/tasks/93/messages', { body: 'cekaj' }], ['/api/tasks/93/typing', { typing: false }]], 'typing');
+eq(toasts, ['Nobody was working here'], 'čekaj with nobody working');
+// The Threads view, as Slack's: read threads too; each its root, latest replies, "Show N more replies".
+chat.data = { ...data, workspace: '' };
+chat.cur = { view: 'threads', id: 0, thread: 0 };
+const reply = (id, body) => ({ id, task_id: 20, session_id: 5, session_title: '@coder', body, created_at: '2026-12-21T09:0' + (id % 10) + ':00' });
+replies['GET /api/threads?view=1'] = [
+  { task_id: 20, title: 'Split it', channel: 'alpha', parent_id: 10, unread: 1, hard: 0, status: 'running', reply_count: 5, last_read_id: 73,
+    root: { id: 60, task_id: 10, body: 'split it please', created_at: '2026-12-21T08:00:00', thread_task_id: 20 },
+    latest: [reply(73, 'half'), reply(74, 'more'), reply(75, 'done')] },
+  { task_id: 21, title: 'Quiet', channel: 'alpha', parent_id: 10, unread: 0, hard: 0, status: 'done', reply_count: 1, last_read_id: 80,
+    root: null, latest: [{ ...reply(80, 'old news'), task_id: 21 }] },
+];
+const thp = await threadsPage();
+const tcards = () => thp.el.querySelectorAll('.chat-thread-card');
+eq(tcards().map(c => [c.attrs['data-id'], c.classList.contains('unread')]), [[20, true], [21, false]], 'read threads stay, shown read');
+const texts = c => c.querySelectorAll('.chat-msg').map(m => m.querySelector('.chat-text').text);
+eq(texts(tcards()[0]), ['split it please', 'half', 'more', 'done'], 'root and latest replies');
+eq(tcards()[0].querySelectorAll('.chat-new-line').length, 1, 'a New line before the unread replies');
+eq(tcards()[1].querySelectorAll('.chat-new-line').length, 0, 'none in a read thread');
+const moreBtn = tcards()[0].querySelector('.chat-more-replies');
+eq(moreBtn.text, 'Show 2 more replies', 'how many more');
+eq(tcards()[1].querySelector('.chat-more-replies'), null, 'nothing more to show');
+replies['GET /api/threads/20'] = { task: { id: 20 }, root: null, replies: [reply(71, 'start'), reply(72, 'go'), reply(73, 'half'), reply(74, 'more'), reply(75, 'done')], last_read_id: 73 };
+await moreBtn.fire('click');
+eq([texts(tcards()[0]), tcards()[0].querySelector('.chat-more-replies')], [['split it please', 'start', 'go', 'half', 'more', 'done'], null], 'the whole conversation');
+// Each thread has its reply box: Enter posts in the thread; a poll doesn't redraw under typing.
+eq(tcards().map(c => !!c.querySelector('.chat-card-composer')), [true, true], 'a reply box per thread');
+const tbox = find(tcards()[0], x => x.tag === 'textarea');
+tbox.value = 'thanks';
+replies['POST /api/tasks/20/messages'] = { id: 90, task_id: 20 };
+calls.length = 0;
+await tbox.fire('keydown', { key: 'Enter' });
+eq(calls.filter(c => c[0] === 'POST').map(c => [c[1], c[2]]), [['/api/tasks/20/messages', { body: 'thanks' }]], 'reply posts in the thread');
+eq([tbox.value, doc.activeElement === tbox, find(tcards()[0], x => x.tag === 'textarea') === tbox], ['', true, true], 'the box stays, focused, emptied');
+tbox.value = 'draft';
+replies['GET /api/threads?view=1'] = replies['GET /api/threads?view=1'].map(t => ({ ...t, reply_count: t.reply_count + 1 }));
+await thp.reload();
+eq([find(tcards()[0], x => x.tag === 'textarea').value, tcards()[0].querySelector('.chat-more-replies')], ['draft', null], 'no redraw while typing');
+doc.activeElement = null;
+await thp.reload();
+eq(tcards()[0].querySelector('.chat-thread-title').attrs.href, '#/threads/t/20', 'the title opens the thread');
+find(thp.el, x => x.classList.contains('chat-ref')).fire('click');
+eq(location.hash, '#/c/10', 'a thread\'s channel opens the channel');
 })().catch(e => fail(e.stack));
 `

@@ -21,6 +21,8 @@ type fakeTerminals struct {
 	pending  map[string]string
 	running  map[string]bool
 	idle     time.Duration
+	offers   []agent.Event // offered, not withdrawn
+	guards   map[string]string
 }
 
 func (f *fakeTerminals) Open(ctx context.Context, req agent.Request) error {
@@ -59,6 +61,34 @@ func (f *fakeTerminals) StopIdle(idle time.Duration) error {
 	defer f.mu.Unlock()
 	f.idle = idle
 	return nil
+}
+
+func (f *fakeTerminals) Offer(name string, id int64, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.offers = append(f.offers, agent.Event{Kind: "delivered", Offer: id, Content: text})
+	return nil
+}
+func (f *fakeTerminals) Withdraw(name string, id int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.offers = slices.DeleteFunc(f.offers, func(o agent.Event) bool { return id == 0 || o.Offer == id })
+	return nil
+}
+
+func (f *fakeTerminals) Guard(name, reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.guards == nil {
+		f.guards = map[string]string{}
+	}
+	f.guards[name] = reason
+	return nil
+}
+func (f *fakeTerminals) guarded(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.guards[name] != ""
 }
 
 func newTerminalApp(t *testing.T) (*App, *fakeRunner, *fakeTerminals) {

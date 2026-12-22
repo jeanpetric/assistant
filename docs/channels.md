@@ -35,6 +35,9 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   scrolled to and lit up, a channel as itself, a memory or a session without a task in the board
   app. The address keeps the query (`#/search/<query>`), so back and forward work. A message to a channel goes to
   its `@lead` (see [The router](#the-router-lead)).
+- **Local paths** in a message (`/Users/…`, plain, in backticks or as a link's address) that exist on
+  this computer are links: a click opens a folder in Finder, and only reveals a file or an app
+  there, never runs it (`POST /api/local-paths/check` and `/api/local-paths/open`).
 - **Thread panel** (right): the root message and replies, the task's status and kind, *Follow*,
   *Mute*, *Move…*, *Open task ↗* and *Terminal* (its latest session's tmux). A reply goes on the
   task's thread and goes to the thread's session. Channels have no questions (see
@@ -42,8 +45,14 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
 - **#inbox:** each task in no channel, as a thread, by last activity. It has no composer;
   `⌥⇧M` on an open one moves it to a channel, a new channel, or back.
 - **All unreads:** the new messages of every channel, each with *Mark read*.
-- **Threads:** followed threads with new replies or an open question, and any thread whose
-  new replies notify (a question, `@jean`) though you don't follow it.
+- **Threads:** as in Slack, the threads you wrote in (a reply, or the message a thread was started
+  on) or follow, and any with new replies for you, read ones too (archived ones too, not those of
+  an archived channel), of the open workspace: unread ones in bold with their count, the newest on
+  top; every one with something new, read ones up to 50. Each shows the message it started on and
+  its last three replies (all the new ones, up to ten), with a *New* line before the unread ones; *Show N more replies* opens the whole
+  conversation in place; its reply box (Enter sends) answers in the thread, and its title opens it. The title row has a background of its own, apart from the messages. The sidebar's count is still the followed
+  threads with new replies or an open question, and any thread whose new replies notify (a
+  question, `@jean`).
 
 Opening a channel or a thread marks it read while the window has the focus (coming back to the
 window does it for the one in view). `Esc` marks the channel read (in #inbox: all its tasks) and
@@ -105,7 +114,9 @@ thread and #inbox rows have no *Reply in thread* (threads don't nest).
 
 Who gets your reply: the session that last named `@jean` in the thread since your previous reply
 gets it (as `The user answered your question …`), and a root a session wrote naming `@jean` gets
-every reply; else a thread with a session of its own gets it as any thread does; otherwise the
+every reply (when that session is a member's, it gets the reply once, as the member's wake: see
+[How members follow a channel](#how-members-follow-a-channel)); else a thread with a session of its own gets it as any thread does; otherwise its
+members first (`routed.members`), and only if none of them takes it, or you name `@lead`, the
 channel's `@lead` (started if it has none) gets `[#name] Jean in thread #N (reply to task_message
 M) — task_message K: …` with the replied message, and passes it to the agent it concerns, answers
 in the thread, starts work on the thread, or, when no agent can answer, tags you there with
@@ -160,12 +171,11 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
 - **Small things** (a question, a status, what a thread found) it answers itself, in the channel.
 - **Work** gets a thread: it creates a sub-task (`parent_id` the channel, *builds on* the channel,
   `session_id` itself, so the root message `#<id> <title>` in the channel is its), picks the
-  kind and project, and hands the work to the channel's **members**: it posts one line in the
-  thread with the handle of the member whose job it is (`@coder build what this thread's
-  description asks`), which wakes it. The channel's members follow its threads, so a thread needs
-  no invites of its own. The members decide among themselves who else is needed: an executor
-  like `@coder` just builds, and a spec agent, if one is a member, decides on its own whether a
-  request needs checking first. So the process isn't declared by a kind's workflow but follows
+  kind and project, and hands the work to the channel's **members**: once it is ready it gives the
+  [go](#first-agree-then-work), one line in the thread with the handle of the member whose job it
+  is (`@coder build what this thread's description asks`), which wakes it. The channel's members follow its threads, so a thread needs
+  no invites of its own. `@lead` decides from the members' roles whether another opinion is needed
+  first; no one is a step that must be waited for. So the process isn't declared by a kind's workflow but follows
   from who is in the channel.
 - **No workflows from `@lead`:** only you start a workflow in Channels (see
   [@jean](#jean-no-questions-in-channels)); when your message asks for one, `@lead` says in the
@@ -284,15 +294,18 @@ who follow the conversation and step in when it is their job.
   (Markdown: how it works, when it steps in and when not), a model, the skills it runs, *may start
   work* (`can_start_work`, off by default: it proposes threads and workflows for you to confirm),
   *paused* (woken nowhere), and two numbers, `max_rounds` (its soft limit of review rounds a pair,
-  0 = the default 3) and `daily_turns` (0 = the default). Every save is a revision
-  (`agent_revisions`, a snapshot of the fields), restorable.
+  0 = the default 3) and `daily_turns` (0 = the default). It is a file, and
+  its history is git's (see *Agents, teams and skills are files*).
 - **`@lead` is the agent with id 1**, made by the migration on every node: its handle can't change
   and it can't be deleted, but its instructions are yours to edit. A channel's `@lead` session gets
   them in its note, after the fixed part that says how it routes; they say how it answers first and
   how it judges soft limits. It is in every channel and not listed among members.
 - **The Agents page** (`⌥⇧P`, *Agents* in the sidebar, `#/agents`): the agents and teams, a form
   for each, *New agent* (blank or from a template: `@reviewer`, `@qa`, `@pm`, `@researcher`), each
-  agent's channels, sessions and cost, its revisions with *Restore*, *Delete*.
+  agent's channels, sessions and cost, *Delete*.
+- **The Skills page** (*Skills* under *Agents* in the sidebar, `#/skills`): the same skills as the
+  board's *Settings → Skills*, with a form for each, *New skill* and *Delete*. A save writes
+  the skill's file.
 - **Teams** (`teams`, `team_members`): a handle, a name, a playbook (Markdown: who does what, in
   roughly which order) and its agents in order. *Make @coding / @review from your skills* makes the
   built-in team with its agents, each running your skill of that name (`@spec`: Spec guard and
@@ -309,8 +322,101 @@ who follow the conversation and step in when it is their job.
 - **Proposals:** ask `@lead` for an agent ("trebam QA agenta koji…"), or tell it to change one
   ("@reviewer, ubuduće ne komentiraj stil"): it calls `propose_agent`, which posts a card on its
   message (*Create* / *Apply*, *Edit…*, *Dismiss*). Nothing exists or changes until you confirm;
-  the session hears your decision. A confirmed proposal is a revision with source `proposal`.
+  the session hears your decision.
   `create_agent` / `update_agent` change agents at once (for sessions you ask directly).
+
+### Agents, teams and skills are files (`agents_dir`)
+
+Agents, teams and skills are defined by Markdown files in `agents_dir` (config key, or
+`-agents-dir`; a leading `~/` is the home directory; default `agents/` next to the database), and
+nowhere else. Git is their history, and shares them between computers: to restore an old version,
+take it from git. Jean's are in this repository, `agents/`
+(`"agents_dir": "~/workspace/assistant/agents"`).
+
+- **One file per agent**, `<handle without @>.md` (`qa.md`, `lead.md`), **per team**
+  `teams/<handle>.md`. The file's name is the handle. A frontmatter holds the settings, the body is
+  the instructions (a team's playbook):
+
+  ```
+  ---
+  name: QA
+  role: Tests what a thread's work changed
+  model: opus
+  skills: ["Front testing"]
+  can_start_work: false
+  paused: false
+  max_rounds: 0
+  daily_turns: 0
+  ---
+
+  ## How I work
+  …
+  ```
+
+  A team has `name`, `max_rounds` and `agents: ["@dev", "@qa"]` (handles, in the playbook's order).
+- **One file per skill**, `skills/<slug>.md`: the slug is the skill's name in lowercase letters and
+  digits, the rest dashes (*Review: correctness* → `review-correctness.md`). The frontmatter has
+  `name` (the real one, which must give the file's name: else the file is skipped), `description`,
+  `model` and `artifact`; the body is the prompt template. Two skills can't share a slug.
+- A name in a file that this computer has no skill or agent of is left out here but stays in the
+  file. A file with a key the app doesn't know or a bad value counts as it was before (not at all
+  after a restart); the log says why, once. A file named like no handle (`Bad_Name.md`) is
+  skipped; `README.md` is allowed. Without `lead.md`, `@lead` is as the database last had it.
+- **What the database keeps** (`internal/store/defs.go`): an id for each handle and skill name,
+  made when its file is first seen, which memberships, wakes, sessions, workflows and bots refer
+  to. Ids are each computer's own.
+- **Reads and saves.** Every read looks at the files (parsed again only when one changed), so an
+  edit by hand or a `git pull` counts at once. A save in the app writes the file. Renaming moves
+  the file, keeps the id, and follows in the files that name it (an agent's `skills`, a team's
+  `agents`); deleting removes the file, the id and those names.
+- **By hand**, a file deleted hides its agent; its id and memberships stay, so they are back with
+  the file (a branch without it was checked out). A file renamed by hand is a new agent or skill,
+  and a workflow step or bot that ran the old skill wants it picked again.
+- **Git** (`internal/agentfiles`): when `agents_dir` is in a git work tree, its changes, the app's
+  and those made by hand, are committed soon after (every 5 seconds, and after a save) on the
+  branch checked out, only them (what else is staged stays staged), as `agents: wrote qa.md, …`,
+  and pushed (`git push`, never asking for credentials). A failed commit or push is logged and
+  tried again a minute later. A directory with no agent files commits nothing. The app never
+  pulls: `git pull` brings the other computers' changes.
+- **From before:** the database used to define them. At the first start, what it has and this
+  computer has no file of yet is written out; a file that is there wins. The old columns,
+  `team_members` and `agent_revisions` stay in the database, unused.
+- With hub sync (docs/sync.md) ids and memberships travel through the hub, the files don't: share
+  them through git.
+
+### First agree, then work
+
+Work in a thread starts on a **go**, not on the first message (task #607; `internal/app/ready.go`,
+`stop.go`). The model judges; the app enforces what needs no judgment.
+
+- **The rule** (`ReadyRule`) is in the system prompt of every agent in Channels, before its own
+  instructions: has Jean finished, is there enough to start, who is needed, then the go. `@lead`
+  judges it, or the agent he addressed himself.
+- **`give_go`** (`POST /api/tasks/{id}/go`) posts one line, what is being done and by whom, and
+  records the go (`thread_gos`). `@lead` may give it; a member only when you named it in the thread
+  (or answered its `@jean`). Starting a session or a workflow on a thread is its go too. On a
+  channel the go is for the thread the line lands in. Threads from before have theirs.
+- **Without a go** each member woken is told so and only to read and discuss. One you didn't address
+  yourself can't use the tools that edit files meanwhile (a `PreToolUse` hook refuses them, and the
+  go lifts it at once; `Bash` is not blocked and could still write), and your messages in the thread go to `@lead`, unless you addressed a member
+  there yourself. The panel shows *no go yet*. The go stays for the thread's later requests, which
+  its agents judge by the same rule.
+- **While you type** nothing you wrote is passed on and no member is woken there: the message box tells the
+  app (`POST /api/tasks/{id}/typing`), and typing in a thread holds its channel too. Otherwise your
+  message goes on after 3 s (`routed.held`; kept in `held_messages` over a restart).
+- **More to come** ("više u threadu"): the agent calls `wait_for_more` (`POST
+  /api/tasks/{id}/wait`) and posts nothing. Your next message to it ends the wait, else the app wakes it once
+  you have written nothing for 4 minutes (`App.QuietWait`), to judge again.
+- **While an agent works** your messages reach it after its next tool call: the message is queued
+  and offered in a file next to the tmux session's events, and the CLI's `PostToolUse` hook brings
+  it into the turn (`agent.RunHook`). What the turn doesn't take is its next turn, as is a message
+  longer than 8000 bytes, or one to a CLI started before this came.
+- **"Čekaj"** at the start of your message (also `stani`; `pričekaj`, `stop`, `wait`, `hold on` alone or
+  before punctuation; not "čekaj na …", "čekaj dok …") stops at once, with no model, whoever works on that thread, or only those it
+  names; in a channel, the sessions of the channel itself, not of its threads. They put ✋ on it, the
+  go is taken back and what was waiting to wake agents is dropped. If it says nothing more, nobody is
+  woken: your next message goes on. *✋ Stop* in the thread's panel (`POST /api/tasks/{id}/stop`),
+  shown while someone works, does the same. Workflows' steps are stopped with the workflow.
 
 ### How members follow a channel
 
@@ -320,13 +426,16 @@ of the thread and of its channel (once each), except paused agents:
 
 - **A mention** of its handle, or of the team it came with (`@coding`), wakes it. The app's own
   lines (who joined, events) don't count as mentions.
-- **Your message in a thread it has worked in** wakes it.
+- **Your message in a thread it has worked in** wakes it, also when it wrote there from its
+  session on the channel. An answer to its `@jean` message reaches it past the daily caps.
 - **Otherwise its attention decides:** one call of a small model (`haiku`, no tools, `claude -p`)
   with its role, its instructions, its team's playbook and the last 12 messages, the new ones
   marked, answering `{"engage": bool, "why": "…"}`.
 - Its own messages never reach it.
 
-Woken, the member **works**: its session on that channel or thread (trigger `agent:<id>`, titled
+Woken, the member **works**, in one session per conversation: in a thread it last wrote in from
+its session on the channel, that session goes on (and is told to answer in the thread); no second
+one starts next to it. Otherwise its session on that channel or thread (trigger `agent:<id>`, titled
 with its handle) gets `[where] You were woken: why. New since your last turn: …`; a first one
 starts with the thread's brief and the earlier messages. Its system prompt says who it is (role,
 instructions, playbook, skills) and how members behave: post only what is theirs, short, `@lead`
@@ -335,7 +444,8 @@ first, address findings with `@handle`. An agent that may not start work can't u
 what should start, and you or `@lead` start it (a workflow: only you). Members' turns don't change a thread's status.
 
 - **`@lead` answers first:** when a member engages on your message in a channel while `@lead`
-  works on it, the member's turn waits until `@lead`'s ends.
+  works on it, the member's turn waits until `@lead`'s ends. If `@lead` handed the member work in
+  a thread meanwhile, the turn names that thread, so the member doesn't do the same work twice.
 - **Daily caps:** 30 full turns a day for a member (its `daily_turns`), 100 for a channel's
   members together; past them it is passed over (`capped`).
 - **Every wake is logged** (`member_wakes`: reason `attention`, `mention`, `followed` or
@@ -519,7 +629,7 @@ come by sync.
 | `POST /api/channels` | `{name, topic?, project_id?}` (default project 1) → the channel task, 201 |
 | `POST /api/channels/{id}/archive`, `/unarchive` | archive or unarchive the channel with its threads (see [Archiving a channel](#archiving-a-channel)) → the channel task; 400 for a task that isn't a channel, 409 unarchiving a taken name. MCP: `archive_channel`, `unarchive_channel` |
 | `GET /api/channels/{id}/messages` | `?before=<msg id>&limit=<n>` (100, max 500) → `{last_read_id, messages}`, oldest first; a root message has `thread: {task_id, title, kind, status, reply_count, last_reply_at, unread, hard}`. `{id}` = `inbox` lists #inbox's tasks as root messages (`id` 0), by last activity |
-| `GET /api/threads/{id}` | `{task: {id, title, kind, status, parent_id}, root, replies, notify, followed, last_read_id}` |
+| `GET /api/threads/{id}` | `{task: {id, title, kind, status, parent_id}, root, replies, notify, followed, last_read_id, working, go}`: `working` names whose turns run for it, `go` is null without one |
 | `GET /api/threads` | followed threads with new replies or an open question, and threads not followed (not archived) whose new replies notify, latest first: `[{task_id, title, kind, status, parent_id, channel, open_question, last_reply_at, unread, hard}]` |
 | `PATCH /api/task-messages/{id}` | `{body, session_id?}`: edits a message by its author only (the user's without `session_id`, else that session's), 403 otherwise; not Slack messages nor a thread's root (400); an edit does not reach Slack |
 | `POST /api/task-messages/{id}/thread` | `{body, session_id?}`: a reply in thread to a channel's message; a message without a thread gets one (the message its anchored root, `body` its first message), else `body` goes to its thread → `{task_id, message}` (201; `message` as `POST /api/tasks/{id}/messages` returns it). 400: empty body, a message in a thread or in #inbox, a closed channel; 404: no such message. MCP: `reply_in_thread` |
@@ -535,7 +645,6 @@ come by sync.
 | `POST /api/tasks/{id}/channel` | `{channel_id}`, `{channel_id: null}` (#inbox) or `{new_channel: {name, topic?, project_id?}}` (default the task's project); `session_id?` → the task |
 
 | `GET /api/agents`, `POST /api/agents`, `GET`/`PATCH`/`DELETE /api/agents/{id}` | agents (`PATCH` changes the fields given; `@lead` can't be deleted, 400); a taken handle is 409 |
-| `GET /api/agents/{id}/revisions`, `POST /api/agents/{id}/revisions/{rev}/restore` | revisions, newest first; restoring is a new revision |
 | `GET /api/agent-templates` | `{agents, teams}`: the built-in templates |
 | `GET /api/teams`, `POST /api/teams`, `PUT`/`DELETE /api/teams/{id}` | teams; `POST {handle, template: true}` makes a built-in team → `{team, created, missing_skills}` |
 | `GET /api/tasks/{id}/members` | the members of a channel or thread: first the user, `{agent_id: 0, handle: "@jean", name: "Jean", user: true}`, then the agents: `[{channel_id, agent_id, handle, name, role, paused, team_id, team_handle, session_id, joined_at}]` |

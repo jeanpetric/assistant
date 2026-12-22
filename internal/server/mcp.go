@@ -407,13 +407,13 @@ func (s *Server) mcpTools() []mcpTool {
 		{
 			Name: "create_agent",
 			Description: "Make an agent at once. In a channel, when the user describes an agent they want, use propose_agent instead: the user confirms a card. " +
-				"Saving makes a revision (restorable on the Agents page).",
+				"It is saved as a file in agents_dir, with its history in git.",
 			InputSchema: schema([]string{"handle"}, agentProps(map[string]any{"session_id": pRootSession})),
 			call:        fixed("POST", "/api/agents", true),
 		},
 		{
 			Name:        "update_agent",
-			Description: "Change an agent at once: only the fields given change, and the change is a revision. In a channel, a change the user asks for in conversation goes through propose_agent instead.",
+			Description: "Change an agent at once: only the fields given change, in its file (git keeps the history). In a channel, a change the user asks for in conversation goes through propose_agent instead.",
 			InputSchema: schema([]string{"agent_id"}, agentProps(map[string]any{"agent_id": prop("integer", "Agent id (see list_agents)"), "session_id": pRootSession})),
 			call:        byID("PATCH", "/api/agents/%d", "agent_id", true),
 		},
@@ -809,6 +809,26 @@ func (s *Server) mcpTools() []mcpTool {
 				}
 				return byID("POST", "/api/tasks/%d/messages", "task_id", true)(a)
 			},
+		},
+		{
+			Name: "give_go",
+			Description: "Channels: give the go for the work of a thread. Posts your one line there (what is being done and who does it, with the @handle of the member, which wakes it) and records the go: " +
+				"until a thread has one, its members only read and discuss. @lead gives it once a request is finished and says enough; a member only for itself, when the user addressed it himself. " +
+				"On a channel the line goes into the thread of the user's latest message, which gets the go. \"čekaj\" from the user takes it back.",
+			InputSchema: schema([]string{"task_id", "session_id", "message"}, map[string]any{
+				"task_id": prop("integer", "The thread's task id (or the channel's, see above)"), "session_id": prop("integer", "Your session's id"),
+				"message": prop("string", "One line: what is being done and who does it"),
+			}),
+			call: byID("POST", "/api/tasks/%d/go", "task_id", true),
+		},
+		{
+			Name: "wait_for_more",
+			Description: "Channels: the user's message sounds unfinished, so wait. End your turn without posting after it: you are woken when he writes more, " +
+				"or once he has been quiet for a few minutes, to judge again.",
+			InputSchema: schema([]string{"task_id", "session_id"}, map[string]any{
+				"task_id": prop("integer", "The channel or thread he wrote in"), "session_id": prop("integer", "Your session's id"),
+			}),
+			call: byID("POST", "/api/tasks/%d/wait", "task_id", true),
 		},
 		{
 			Name: "set_reminder",

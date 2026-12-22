@@ -108,6 +108,18 @@ func TestChannelsAPI(t *testing.T) {
 		!byID[other.ID].OpenQuestion || byID[other.ID].Channel != "inbox" {
 		t.Fatalf("threads = %+v", threads)
 	}
+	// The Threads view: cards with their root and latest replies.
+	var cards []store.ThreadCard
+	c.do("GET", "/api/threads?view=1", nil, 200, &cards)
+	carded := false
+	for _, x := range cards {
+		if x.TaskID == th.ID {
+			carded = x.Root != nil && x.ReplyCount == 2 && len(x.Latest) == 2
+		}
+	}
+	if !carded {
+		t.Fatalf("cards = %+v", cards)
+	}
 
 	// Read state.
 	var st store.ReadState

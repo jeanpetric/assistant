@@ -75,6 +75,12 @@ var localTables = map[string]bool{
 	// Paths are this computer's (see the migration making them).
 	"local_paths":    true,
 	"local_settings": true,
+	// What this computer last synced with agents_dir's files.
+	"agent_files": true,
+	// Go-aheads, waits and messages not passed on: for this computer's agents.
+	"thread_gos":    true,
+	"session_waits": true,
+	"held_messages": true,
 	// The computer connected to a Slack channel reads it (see the migration
 	// making them).
 	"slack_connections": true,

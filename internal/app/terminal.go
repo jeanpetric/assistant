@@ -25,6 +25,14 @@ type Terminals interface {
 	// Running reports whether the CLI runs in the tmux session.
 	Running(name string) bool
 	StopIdle(idle time.Duration) error
+	// Offer gives the turn that runs in the tmux session a message, which it
+	// takes in after its next tool call (a "delivered" event, with id);
+	// Withdraw takes back an offer not taken yet, or with id 0 all of them.
+	Offer(name string, id int64, text string) error
+	Withdraw(name string, id int64) error
+	// Guard keeps the tmux session's turns from the tools that edit files,
+	// telling the agent why; an empty reason lets them again.
+	Guard(name, reason string) error
 }
 
 // ErrNoTerminal: the session does not run in tmux.

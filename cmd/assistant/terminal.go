@@ -83,6 +83,23 @@ func terminalOpener(app string) func(string) error {
 	}
 }
 
+// showPathArgs is the command that shows a path in Finder: opens the folder, or
+// with reveal only selects it in the folder it is in.
+func showPathArgs(path string, reveal bool) []string {
+	if reveal {
+		return []string{"open", "-R", path}
+	}
+	return []string{"open", "-a", "Finder", path}
+}
+
+func showPath(path string, reveal bool) error {
+	args := showPathArgs(path, reveal)
+	if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func appleString(s string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
 }

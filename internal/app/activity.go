@@ -45,6 +45,9 @@ type PostedMessage struct {
 	Slack      *SlackSent `json:"slack,omitempty"`
 	// Routed: where the user's message on a channel or a thread went (see route).
 	Routed *Routed `json:"routed,omitempty"`
+	// Stop: the user's message stopped the work ("čekaj"); Stopped: whose.
+	Stop    bool     `json:"stop,omitempty"`
+	Stopped []string `json:"stopped,omitempty"`
 }
 
 // PostOpts are a task message's options: the question the user's answers
@@ -135,11 +138,12 @@ func (a *App) postTaskMessageIn(ctx context.Context, task store.Task, m store.Ta
 	}
 	// The user's message that answers no question goes to the channel's
 	// @lead, or the thread's session.
-	if err == nil && m.SessionID == nil && m.Author == "" && x.AnsweredID == nil {
-		x.routed(a.route(ctx, x.TaskMessage))
-	}
-	if err == nil && m.SessionID == nil && m.Author == "" {
+	switch {
+	case err != nil || m.SessionID != nil || m.Author != "":
+	case x.AnsweredID != nil:
 		a.lookedAt(ctx, &x)
+	default:
+		a.passOn(ctx, &x)
 	}
 	return x, err
 }
@@ -232,8 +236,7 @@ func (a *App) ReplyInThread(ctx context.Context, msgID int64, m store.TaskMessag
 		}
 	}
 	if m.SessionID == nil {
-		out.Message.routed(a.route(ctx, *r.Reply))
-		a.lookedAt(ctx, &out.Message)
+		a.passOn(ctx, &out.Message)
 	}
 	return out, nil
 }

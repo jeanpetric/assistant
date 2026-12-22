@@ -155,7 +155,7 @@ func (a *App) MakeTeam(ctx context.Context, handle string) (MadeTeam, error) {
 				return out, err
 			}
 			out.MissingSkills = append(out.MissingSkills, missing...)
-			if ag, err = a.Store.CreateAgent(ctx, x, store.AgentByUser, nil); err != nil {
+			if ag, err = a.Store.CreateAgent(ctx, x); err != nil {
 				return out, err
 			}
 			out.Created = append(out.Created, ag)

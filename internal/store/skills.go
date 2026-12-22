@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/jeanpetric/assistant/internal/agentfiles"
 )
 
 // Skill is a set of instructions an agent applies: as a workflow's step or
@@ -49,32 +51,27 @@ var ErrSkillExists = errors.New("a skill with this name already exists")
 
 // ---- skills ----
 
-const skillCols = `id, name, description, body, artifact, model, created_at, updated_at`
-
-func scanSkill(sc interface{ Scan(...any) error }) (Skill, error) {
-	var x Skill
-	var artifact int
-	var created, updated int64
-	err := sc.Scan(&x.ID, &x.Name, &x.Description, &x.Body, &artifact, &x.Model, &created, &updated)
-	x.Artifact = artifact == 1
-	x.CreatedAt, x.UpdatedAt = fromMillis(created), fromMillis(updated)
-	return x, err
-}
-
-// Skills lists the skills by name, each with its automations.
-func (s *Store) Skills(ctx context.Context) ([]Skill, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+skillCols+` FROM skills ORDER BY name, id`)
+func (s *Store) querySkills(ctx context.Context, where string, args ...any) ([]Skill, error) {
+	set, err := s.definitions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, created_at FROM skills `+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	out := []Skill{}
 	for rows.Next() {
-		x, err := scanSkill(rows)
-		if err != nil {
+		var id, created int64
+		if err := rows.Scan(&id, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		out = append(out, x)
+		if slug, ok := set.slugs[id]; ok {
+			f := set.skills[slug]
+			out = append(out, Skill{ID: id, Name: f.Name, Description: f.Description, Body: f.Body, Artifact: f.Artifact, Model: f.Model,
+				CreatedAt: fromMillis(created), UpdatedAt: f.mod})
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -89,16 +86,20 @@ func (s *Store) Skills(ctx context.Context) ([]Skill, error) {
 	return out, nil
 }
 
+// Skills lists the skills by name, each with its automations.
+func (s *Store) Skills(ctx context.Context) ([]Skill, error) {
+	return s.querySkills(ctx, `ORDER BY name, id`)
+}
+
 func (s *Store) Skill(ctx context.Context, id int64) (Skill, error) {
-	x, err := scanSkill(s.db.QueryRowContext(ctx, `SELECT `+skillCols+` FROM skills WHERE id = ?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return x, ErrNotFound
-	}
+	xs, err := s.querySkills(ctx, `WHERE id = ?`, id)
 	if err != nil {
-		return x, err
+		return Skill{}, err
 	}
-	x.Automations, err = s.skillAutomations(ctx, id)
-	return x, err
+	if len(xs) == 0 {
+		return Skill{}, ErrNotFound
+	}
+	return xs[0], nil
 }
 
 func (s *Store) skillAutomations(ctx context.Context, skillID int64) ([]SkillAutomation, error) {
@@ -122,47 +123,116 @@ func (s *Store) skillAutomations(ctx context.Context, skillID int64) ([]SkillAut
 	return out, rows.Err()
 }
 
-// SaveSkill creates (ID 0) or updates a skill. A new skill gets its
-// automations; an update keeps the saved ones. Automations, from before
-// workflows, no longer run.
+// SaveSkill creates (ID 0) or updates a skill: its file, named by its name's
+// slug. A new skill gets its automations; an update keeps the saved ones.
+// Automations, from before workflows, no longer run.
 func (s *Store) SaveSkill(ctx context.Context, x Skill) (Skill, error) {
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		now := s.ts()
-		if x.ID == 0 {
-			id, err := s.insertTx(ctx, tx, "skills", `INSERT INTO skills (id, name, description, body, artifact, model, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, x.Name, x.Description, x.Body, boolInt(x.Artifact), x.Model, now, now)
-			if err != nil {
-				return err
-			}
-			x.ID = id
-		} else {
-			err := affected(tx.ExecContext(ctx, `UPDATE skills SET name = ?, description = ?, body = ?, artifact = ?, model = ?, updated_at = ?
-				WHERE id = ?`, x.Name, x.Description, x.Body, boolInt(x.Artifact), x.Model, now, x.ID))
-			if err != nil {
-				return err
-			}
-			return nil
-		}
-		for _, a := range x.Automations {
-			_, err := s.insertTx(ctx, tx, "skill_automations", `INSERT INTO skill_automations (id, skill_id, kind, project_id, lane_id, enabled)
-				VALUES (?, ?, ?, ?, ?, ?)`,
-				x.ID, a.Kind, a.ProjectID, a.LaneID, boolInt(a.Enabled))
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	id, err := s.saveSkill(ctx, x)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed: skills.name") {
-			err = ErrSkillExists
-		}
 		return x, err
 	}
-	return s.Skill(ctx, x.ID)
+	s.agentsChanged()
+	return s.Skill(ctx, id)
 }
 
+func (s *Store) saveSkill(ctx context.Context, x Skill) (int64, error) {
+	x.Name = strings.TrimSpace(x.Name)
+	slug := agentfiles.Slug(x.Name)
+	if slug == "" {
+		return 0, AgentError{"a skill's name needs a letter a-z or a digit: its file is named by it"}
+	}
+	s.defs.mu.Lock()
+	defer s.defs.mu.Unlock()
+	set, err := s.loadDefs(ctx)
+	if err != nil {
+		return 0, err
+	}
+	old := ""
+	if x.ID != 0 {
+		var ok bool
+		if old, ok = set.slugs[x.ID]; !ok {
+			return 0, ErrNotFound
+		}
+	}
+	if _, taken := set.skills[slug]; taken && slug != old {
+		return 0, ErrSkillExists
+	}
+	rel := agentfiles.SkillPath(slug)
+	f := agentfiles.SkillFile{Name: x.Name, Description: strings.TrimSpace(x.Description), Model: x.Model, Artifact: x.Artifact, Body: x.Body}
+	if err := s.writeDef(rel, agentfiles.RenderSkill(f)); err != nil {
+		return 0, err
+	}
+	if x.ID == 0 {
+		if set, err = s.loadDefs(ctx); err != nil {
+			return 0, err
+		}
+		id := set.skillIDs[x.Name]
+		for _, a := range x.Automations {
+			_, err := s.insert(ctx, "skill_automations", `INSERT INTO skill_automations (id, skill_id, kind, project_id, lane_id, enabled)
+				VALUES (?, ?, ?, ?, ?, ?)`, id, a.Kind, a.ProjectID, a.LaneID, boolInt(a.Enabled))
+			if err != nil {
+				return 0, err
+			}
+		}
+		return id, nil
+	}
+	was := set.skills[old].Name
+	if was == x.Name {
+		return x.ID, nil
+	}
+	if err := s.renameRow(ctx, "skills", "name", x.ID, x.Name, rel); err != nil {
+		if slug != old {
+			err = errors.Join(err, s.removeDef(rel))
+		}
+		return 0, err
+	}
+	if slug != old {
+		if err := s.removeDef(agentfiles.SkillPath(old)); err != nil {
+			return 0, err
+		}
+	}
+	for h, a := range s.defs.files.agents { // the agents' files name their skills
+		if xs, ok := replaceName(a.Skills, was, x.Name); ok {
+			a.Skills = xs
+			if err := s.writeDef(agentfiles.AgentPath(h), agentfiles.RenderAgent(a.AgentFile)); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return x.ID, nil
+}
+
+// DeleteSkill removes a skill, its file and its name in the agents' files.
 func (s *Store) DeleteSkill(ctx context.Context, id int64) error {
+	if err := s.deleteSkill(ctx, id); err != nil {
+		return err
+	}
+	s.agentsChanged()
+	return nil
+}
+
+func (s *Store) deleteSkill(ctx context.Context, id int64) error {
+	s.defs.mu.Lock()
+	defer s.defs.mu.Unlock()
+	set, err := s.loadDefs(ctx)
+	if err != nil {
+		return err
+	}
+	slug, ok := set.slugs[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if err := s.removeDef(agentfiles.SkillPath(slug)); err != nil {
+		return err
+	}
+	for h, a := range s.defs.files.agents {
+		if xs, ok := replaceName(a.Skills, set.skills[slug].Name, ""); ok {
+			a.Skills = xs
+			if err := s.writeDef(agentfiles.AgentPath(h), agentfiles.RenderAgent(a.AgentFile)); err != nil {
+				return err
+			}
+		}
+	}
 	return affected(s.db.ExecContext(ctx, `DELETE FROM skills WHERE id = ?`, id))
 }
 

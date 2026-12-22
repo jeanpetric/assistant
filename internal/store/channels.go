@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -981,6 +982,127 @@ func (s *Store) FollowedThreads(ctx context.Context) ([]FollowedThread, error) {
 		return out[i].TaskID > out[j].TaskID
 	})
 	return out, nil
+}
+
+// ThreadCard is a thread as the Threads view shows it, as Slack's does:
+// its message in the channel, how many replies it has and the latest of
+// them, with its read state.
+type ThreadCard struct {
+	FollowedThread
+	Root       *TaskMessage  `json:"root"`        // nil in #inbox
+	Latest     []TaskMessage `json:"latest"`      // the last replies, oldest first: ThreadCardReplies, more when more are new
+	ReplyCount int           `json:"reply_count"` // all of them
+	LastReadID int64         `json:"last_read_id"`
+}
+
+// ThreadCardReplies is how many of a thread's latest replies a ThreadCard
+// carries, more when more are new (up to ThreadCardNewReplies);
+// ThreadsViewLimit how many read threads the view lists.
+const (
+	ThreadCardReplies    = 3
+	ThreadCardNewReplies = 10
+	ThreadsViewLimit     = 50
+)
+
+// ThreadsView lists the threads of the Threads view of the workspace (""
+// for all), read ones too, the latest activity first: every one with
+// something new, and read ones up to ThreadsViewLimit. They are the threads
+// (archived ones too, not those of an archived channel) the user
+// wrote in (a reply, or the message the thread was started on; not the
+// "#id title" line of a thread made for work), follows, or that have new
+// replies for them, and followed tasks of #inbox.
+func (s *Store) ThreadsView(ctx context.Context, workspace string) ([]ThreadCard, error) {
+	mine := `m.session_id IS NULL AND m.author = ''`
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.kind, `+effectiveStatus+`, t.parent_id, COALESCE(c.title, 'inbox'),
+		(SELECT p.workspace FROM projects p WHERE p.id = t.project_id),
+		COALESCE((SELECT notify FROM channel_reads cr WHERE cr.task_id = c.id), 'default'),
+		EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id AND m.question AND m.answered_at IS NULL),
+		(SELECT MAX(m.created_at) FROM task_messages m WHERE m.task_id = t.id) AS last
+		FROM tasks t LEFT JOIN channel_reads r ON r.task_id = t.id LEFT JOIN tasks c ON c.id = t.parent_id
+		WHERE t.kind != 'channel' AND (c.id IS NULL OR c.archived_at IS NULL) AND EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id)
+			AND (? = '' OR (SELECT p.workspace FROM projects p WHERE p.id = t.project_id) = ?)
+			AND (r.followed OR c.id IS NOT NULL AND (
+				EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id AND `+mine+`)
+				OR EXISTS (SELECT 1 FROM task_messages m WHERE m.thread_task_id = t.id AND m.anchored AND `+mine+`)
+				OR EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id AND m.id > COALESCE(r.last_read_id, 0) AND (m.session_id IS NOT NULL OR m.author != ''))))
+		ORDER BY last DESC, t.id DESC`, workspace, workspace)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		x      ThreadCard
+		notify string
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		var parent, last sql.NullInt64
+		if err := rows.Scan(&r.x.TaskID, &r.x.Title, &r.x.Kind, &r.x.Status, &parent, &r.x.Channel, &r.x.Workspace, &r.notify, &r.x.OpenQuestion, &last); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		r.x.ParentID, r.x.LastReplyAt = fromNullID(parent), fromNullMillis(last)
+		all = append(all, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	u, err := s.loadUnread(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []ThreadCard{}
+	read := 0
+	for _, r := range all {
+		x := r.x
+		x.Counts = u.threadCounts(x.TaskID, r.notify)
+		x.LastReadID = u.read(x.TaskID).LastReadID
+		// Every thread with something new is listed; read ones up to the limit.
+		if x.Unread == 0 && x.Hard == 0 && !x.OpenQuestion {
+			if read >= ThreadsViewLimit {
+				continue
+			}
+			read++
+		}
+		if root, err := s.ThreadRoot(ctx, x.TaskID); err == nil {
+			x.Root = &root
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_messages WHERE task_id = ?`, x.TaskID).Scan(&x.ReplyCount); err != nil {
+			return nil, err
+		}
+		// The last replies, and every new one up to ThreadCardNewReplies, so the
+		// New line sits before the first of them.
+		n := min(max(ThreadCardReplies, x.Unread), ThreadCardNewReplies)
+		latest, err := s.latestMessages(ctx, x.TaskID, n)
+		if err != nil {
+			return nil, err
+		}
+		x.Latest = latest
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+// latestMessages is the task's last n messages, oldest first.
+func (s *Store) latestMessages(ctx context.Context, taskID int64, n int) ([]TaskMessage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskMessageCols+` WHERE m.task_id = ? ORDER BY m.id DESC LIMIT ?`, taskID, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TaskMessage{}
+	for rows.Next() {
+		m, err := scanTaskMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	slices.Reverse(out)
+	return out, rows.Err()
 }
 
 // LatestUserMessage is the user's latest message at the top of the channel

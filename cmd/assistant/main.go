@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jeanpetric/assistant/internal/agent"
+	"github.com/jeanpetric/assistant/internal/agentfiles"
 	"github.com/jeanpetric/assistant/internal/app"
 	"github.com/jeanpetric/assistant/internal/config"
 	"github.com/jeanpetric/assistant/internal/server"
@@ -47,15 +48,17 @@ func main() {
 	flag.StringVar(&f.Tmux, "tmux", "", "tmux binary claude sessions on tasks run in, each in its own tmux session; \"\" (config only) runs them with claude -p (config: tmux)")
 	flag.IntVar(&f.IdleMinutes, "idle-minutes", 0, "stop a tmux session's claude after this many minutes without a turn; 0 never (config: idle_minutes, default 30)")
 	flag.StringVar(&f.Terminal, "terminal", "", "terminal app \"Open in terminal\" uses: Terminal, iTerm or Ghostty (config: terminal)")
+	flag.StringVar(&f.AgentsDir, "agents-dir", "", "directory of the agents', teams' and skills' files, committed and pushed when in a git repository; empty: agents/ next to the database (config: agents_dir)")
 	flag.StringVar(&f.PushCheck, "push-check", "", "command run after a push to the PR of a channel's thread with members, e.g. a checker taking {{.Fields.pull_request}} (config: push_check)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: assistant [flags]\n       assistant [flags] sync <command> (assistant sync for the commands)\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	// A claude hook in a tmux session: its input goes to the events file.
+	// A claude hook in a tmux session: its input goes to the events file, and
+	// after a tool call it brings the messages that came meanwhile.
 	if flag.Arg(0) == "hook" && flag.NArg() == 2 {
-		if err := agent.AppendHook(flag.Arg(1), os.Stdin); err != nil {
+		if err := agent.RunHook(flag.Arg(1), os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "assistant hook:", err)
 			os.Exit(1)
 		}
@@ -105,6 +108,8 @@ func main() {
 			cfg.Terminal = f.Terminal
 		case "push-check":
 			cfg.PushCheck = f.PushCheck
+		case "agents-dir":
+			cfg.AgentsDir = config.ExpandHome(f.AgentsDir, home)
 		}
 	})
 	if flag.Arg(0) == "sync" {
@@ -129,6 +134,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer st.Close()
+	agentsDir := cfg.AgentsDir
+	if agentsDir == "" {
+		agentsDir = filepath.Join(filepath.Dir(cfg.DB), "agents")
+	}
+	st.SetAgentsDir(agentsDir)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := st.MarkInterrupted(ctx); err != nil {
@@ -155,6 +165,7 @@ func main() {
 	a := app.New(st, runner, cfg.Workdir, cfg.Mode)
 	a.DefaultAgent = cfg.Agent
 	a.PushCheck = cfg.PushCheck
+	a.ShowPath = showPath
 	if tmux != nil {
 		a.Terminals = tmux
 		a.IdleTimeout = time.Duration(cfg.IdleMinutes) * time.Minute
@@ -167,8 +178,16 @@ func main() {
 		a.SyncRole, a.SyncServer = app.RoleClient, cfg.SyncServer
 	}
 	if a.SyncRole != app.RoleHub { // a hub is only the shared database
+		if err := st.LoadDefinitions(ctx); err != nil {
+			log.Printf("agents_dir: %v", err)
+		}
+		files := agentfiles.NewCommitter(agentsDir)
+		st.SetAgentsHook(files.Kick)
+		go files.Run(ctx, 5*time.Second)
 		// First: a workflow step whose turn is picked up goes on.
 		a.RecoverTerminals(ctx)
+		a.HoldMessages = true
+		a.RecoverHeld(ctx)
 		if err := a.RecoverWorkflows(ctx); err != nil {
 			log.Printf("workflows: %v", err)
 		}

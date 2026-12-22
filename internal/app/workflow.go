@@ -282,6 +282,7 @@ func (a *App) startWorkflow(ctx context.Context, taskID int64, first StartOpts) 
 	l.Lock()
 	defer l.Unlock()
 	a.answerWorkflow(ctx, taskID)
+	a.startsWork(ctx, task, "its workflow was started")
 	first.Prompt = strings.TrimSpace(first.Prompt)
 	{
 		a.mu.Lock()

@@ -219,6 +219,9 @@ func TestIDTablesCoverIntegerKeys(t *testing.T) {
 		"slack_connections": true, // this computer's
 		"channel_reads":     true, // keyed by its task
 		"task_limits":       true, // keyed by its task
+		"thread_gos":        true, // keyed by its task
+		"session_waits":     true, // keyed by its session
+		"held_messages":     true, // keyed by its message
 		// The search index's shadow tables, numbered by FTS5.
 		"search_index_data": true, "search_index_content": true, "search_index_docsize": true}
 	for _, name := range tables {

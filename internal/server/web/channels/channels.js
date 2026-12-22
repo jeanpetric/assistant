@@ -10,7 +10,8 @@
 // right, a channel with /m/<message id> shows that message, with /r/<message id> a reply in thread to
 // that message in the panel (nothing is made until the first reply is sent). #/task/<id> (a link in a message) opens
 // the task's thread where it lives. #/reminders lists the reminders about messages. #/agents is the Agents page: #/agents/<id> an agent,
-// #/agents/new a new one, #/agents/team/<id> or #/agents/team/new a team.
+// #/agents/new a new one, #/agents/team/<id> or #/agents/team/new a team. #/skills is the Skills
+// page: #/skills/<id> a skill, #/skills/new a new one.
 
 const chat = {
   // workspace: the one the sidebar shows (remembered); projects give every workspace.
@@ -22,6 +23,7 @@ const chat = {
   panelHidden: false, // ⌘. hid the panel of the open thread
   seenHard: null, // what notified at the last poll (hardItems); null before the first
   seq: 0,
+  agents: [], // the agents and teams that names in messages link to (loadNames)
 };
 
 // ---------- pure parts (tested under node) ----------
@@ -39,6 +41,7 @@ function parseChatHash(hash) {
     const id = parts[1] === 'team' && (parts[2] === 'new' || n(parts[2])) ? 'team/' + parts[2] : parts[1] === 'new' || n(parts[1]) ? parts[1] : '';
     return { view: 'agents', id, thread: 0 };
   }
+  else if (parts[0] === 'skills') return { view: 'skills', id: parts[1] === 'new' || n(parts[1]) ? parts[1] : '', thread: 0 };
   else if (parts[0] === 'search') {
     let q = '';
     try { q = decodeURIComponent(parts[1] || ''); } catch (_) { q = parts[1]; }
@@ -64,7 +67,7 @@ function replyHash(channelId, msgId) {
 
 // The address of a view, with a thread open in it or not.
 function chatHashOf(r, thread = r.thread) {
-  if (r.view === 'agents') return r.id ? '#/agents/' + r.id : '#/agents';
+  if (r.view === 'agents' || r.view === 'skills') return r.id ? `#/${r.view}/${r.id}` : '#/' + r.view;
   const base = r.view === 'channel' ? `#/c/${r.id}` : r.view === 'search' ? `#/search/${encodeURIComponent(r.q || '')}` : `#/${r.view}`;
   return thread ? `${base}/t/${thread}` : base;
 }
@@ -336,6 +339,107 @@ function snippetOf(body, n = 140) {
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
+// The @agents, @teams and #channels in a run of text, as links: 'ask @qa in #alpha' → ['ask ',
+// { text: '@qa', href: '#/agents/3' }, ' in ', { text: '#alpha', href: '#/c/10' }]. names maps a
+// lowercase @handle or #name to its address; an unknown one, an email or a word's middle stays text.
+function nameRefs(text, names) {
+  const out = [];
+  const re = /(^|[^\w@#/&.-])([@#][A-Za-z0-9](?:[\w-]*\w)?)/g;
+  let at = 0;
+  for (let m; (m = re.exec(text));) {
+    const href = names.get(m[2].toLowerCase());
+    if (!href) continue;
+    const start = m.index + m[1].length;
+    if (start > at) out.push(text.slice(at, start));
+    out.push({ text: m[2], href });
+    at = start + m[2].length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+// What nameRefs links: the agents and teams (to their page on Agents), every channel and #inbox.
+function namesOf(mentionables, channels) {
+  const names = new Map([['#inbox', '#/c/inbox']]);
+  for (const c of channels || []) names.set('#' + c.name.toLowerCase(), '#/c/' + c.id);
+  for (const x of mentionables || []) {
+    if (x.kind === 'agent') names.set(x.handle.toLowerCase(), '#/agents/' + x.id);
+    else if (x.kind === 'team') names.set(x.handle.toLowerCase(), '#/agents/team/' + x.id);
+  }
+  return names;
+}
+
+// The agents and teams, once loaded (loadNames), with the channels of the last poll.
+function chatNames() {
+  return namesOf(chat.agents, chat.data.channels);
+}
+
+// Loads (again) the agents and teams that names link to.
+async function loadNames() {
+  mentionablesP = null;
+  try { chat.agents = await mentionables(); } catch (_) { /* the next load tries again */ }
+}
+
+// A run of a message's text with its names as links (markdown's opts.text).
+function chatText(s) {
+  const names = chatNames();
+  return pathRefs(s).flatMap(p => typeof p !== 'string' ? pathLink(p.path, h('span', {}, p.path))
+    : nameRefs(p, names).map(x => typeof x === 'string' ? x : h('a', { href: x.href, class: 'chat-ref' }, x.text)));
+}
+
+// A message's body, rendered.
+function chatMarkdown(body) {
+  return markdown(body, { text: chatText, path: pathLink });
+}
+
+// The absolute local paths in a run of text: 'see /tmp/a.' → ['see ', { path: '/tmp/a' }, '.']. Punctuation
+// after a path isn't part of it; a slash inside a word (and/or) or an address starts none.
+function pathRefs(text) {
+  const out = [];
+  const re = /(^|[\s("'„“”‘’«[])(\/[^\s/"'„“”‘’«»<>()[\]][^\s"'„“”‘’«»<>()[\]]*)/g;
+  let at = 0;
+  for (let m; (m = re.exec(text));) {
+    const path = m[2].replace(/[.,;:!?…]+$/, '');
+    const start = m.index + m[1].length;
+    if (start > at) out.push(text.slice(at, start));
+    out.push({ path });
+    at = start + path.length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+// The paths known to exist on this computer, and those to ask the server about, with their elements.
+const localPaths = { existing: new Set(), asked: new Map() };
+
+// A local path in a message, shown as label: once the server says it exists, a link that shows it in Finder.
+function pathLink(path, label) {
+  const link = () => h('a', { href: '#', class: 'chat-path', title: 'Show in Finder: ' + path,
+    onclick: e => { e.preventDefault(); api('POST', '/api/local-paths/open', { path }).catch(() => {}); } }, label);
+  if (localPaths.existing.has(path)) return link();
+  const el = h('span', {}, label);
+  if (!localPaths.asked.size) setTimeout(checkPaths); // one request for all the paths drawn together
+  if (!localPaths.asked.has(path)) localPaths.asked.set(path, []);
+  localPaths.asked.get(path).push(() => el.replaceWith(link()));
+  return el;
+}
+
+async function checkPaths() {
+  const asked = localPaths.asked;
+  localPaths.asked = new Map();
+  const res = await api('POST', '/api/local-paths/check', { paths: [...asked.keys()] }).catch(() => null);
+  for (const path of res?.existing || []) {
+    localPaths.existing.add(path);
+    asked.get(path)?.forEach(toLink => toLink());
+  }
+}
+
+// An @agent or #channel as a link when it is known, else as text.
+function nameLink(name, attrs = {}) {
+  const href = chatNames().get(String(name).toLowerCase());
+  return href ? h('a', { href, class: 'chat-ref', ...attrs }, name) : name;
+}
+
 // ---------- drawing ----------
 
 const notifyLabels = { default: 'Every new message', all: 'Notify on every message', mentions: 'Only mentions and questions', muted: 'Muted' };
@@ -391,6 +495,7 @@ function drawSidebar() {
       h('button', { class: 'ghost small', title: 'Keyboard shortcuts (?)', onclick: shortcutsDialog }, '?')),
     h('button', { class: 'chat-jump', onclick: () => chatSwitcher() }, 'Jump to…', hint('⌘K')),
     h('a', { href: '#/agents', class: 'chat-agents-link' + (cur.view === 'agents' ? ' active' : '') }, 'Agents', hint('⌥⇧P')),
+    h('a', { href: '#/skills', class: 'chat-agents-link' + (cur.view === 'skills' ? ' active' : '') }, 'Skills'),
     h('nav', { class: 'chat-nav' }, entries.filter(e => !e.channel).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.filter(e => e.channel).map(item),
       h('button', { class: 'ghost small chat-archived-link', title: 'Channels archived when their work was done', onclick: () => archivedChannelsDialog() }, 'Archived channels…')),
     ...(perm ? [perm] : []));
@@ -478,15 +583,17 @@ function announceHard(pinged = new Set()) {
 // One message of a channel or a thread; first: it starts its author's run (name shown). onReply:
 // the message is a channel's own and gets "Reply in thread" (its thread when it has one).
 function chatMessageEl(m, { first, onThread, onReply, isNew }) {
-  const body = h('div', { class: 'md chat-text' }, markdown(m.body));
+  const body = h('div', { class: 'md chat-text' }, chatMarkdown(m.body));
   const open = m.question && !m.answered_at;
   const el = h('div', { class: 'chat-msg' + (first ? ' first' : '') + (open ? ' open' : '') + (isNew ? ' new' : ''), 'data-id': m.id || null },
     first ? avatarEl(m) : null,
-    first ? h('div', { class: 'chat-msg-head' }, h('strong', {}, authorName(m)), h('span', { class: 'muted small', title: fmtTime(m.created_at) }, clock(m.created_at)))
+    // The header: name, the thread's status, the time.
+    first ? h('div', { class: 'chat-msg-head' }, h('strong', {}, m.session_id ? nameLink(authorName(m), { title: 'Open on Agents' }) : authorName(m)),
+      m.thread ? statusBadge(m.thread.status) : null, h('span', { class: 'muted small', title: fmtTime(m.created_at) }, clock(m.created_at)))
       : h('span', { class: 'chat-msg-time muted small', title: fmtTime(m.created_at) }, clock(m.created_at)),
     body,
     m.question ? h('span', { class: 'badge' + (open ? ' needs-input' : '') }, open ? '✋ question' : 'answered') : null,
-    m.thread ? threadSummaryEl(m.thread, onThread) : null,
+    m.thread ? threadSummaryEl(m.thread, onThread, !first) : null,
     m.proposal ? proposalCard(m.proposal) : null);
   el.msgId = m.id;
   el.startEdit = () => startEdit(m, el, body);
@@ -600,12 +707,13 @@ async function toggleReaction(m, emoji, row) {
   if (res.retired || res.restored) refreshChat();
 }
 
-// A message starting a thread shows it: replies, the last one's time and its task's status.
-function threadSummaryEl(t, onThread) {
+// A message starting a thread shows it: replies, the last one's time and, unless the message's
+// header shows it (withStatus false), its task's status.
+function threadSummaryEl(t, onThread, withStatus = true) {
   return h('button', { class: 'chat-thread-sum' + (t.unread ? ' unread' : ''), onclick: () => onThread(t.task_id) },
     h('span', { class: 'chat-thread-replies' }, t.reply_count ? `${t.reply_count} ${t.reply_count === 1 ? 'reply' : 'replies'}` : 'No replies yet'),
     t.last_reply_at ? h('span', { class: 'muted small' }, 'last ' + ago(t.last_reply_at)) : null,
-    statusBadge(t.status), countBadge(t.hard));
+    withStatus ? statusBadge(t.status) : null, countBadge(t.hard));
 }
 
 // Turns a message of the user's into a box: Enter saves, Esc leaves it as it was.
@@ -622,7 +730,7 @@ function startEdit(m, el, body) {
       if (!text || text === m.body) { done(); return; }
       const saved = await api('PATCH', `/api/task-messages/${m.id}`, { body: text });
       m.body = saved.body;
-      body.replaceChildren(...markdown(saved.body));
+      body.replaceChildren(...chatMarkdown(saved.body));
       done();
     }
   });
@@ -660,9 +768,15 @@ function inboxList(msgs) {
 // could not reach, or one started for it (the router, phase 4).
 function routedToast(res) {
   const r = res && res.routed;
+  if (res && res.stop) stoppedToast(res.stopped);
   if (!r) return;
   if (r.error) toast('Not passed on: ' + r.error);
   else if (r.started) toast(`Started session #${r.session_id} for it`);
+}
+
+// stoppedToast says whom "čekaj" or the Stop button stopped.
+function stoppedToast(names) {
+  toast(names && names.length ? 'Stopped ' + names.join(', ') : 'Nobody was working here');
 }
 
 // Agents, teams and you (@jean), for @-mentions and invites: loaded once per page load.
@@ -739,7 +853,10 @@ function spliceInput(input, start, text) {
   input.focus();
 }
 
-function composer({ placeholder, send, editLast }) {
+// typingOn: the channel or thread typed in; the app passes no message on there meanwhile.
+const TYPING_EVERY = 3000; // ms between two notes that the user still types
+
+function composer({ placeholder, send, editLast, typingOn }) {
   const input = h('textarea', { rows: 1, placeholder, class: 'chat-input' });
   const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 240) + 'px'; };
   let busy = false;
@@ -748,7 +865,13 @@ function composer({ placeholder, send, editLast }) {
     query: i => mentionAt(i.value, i.selectionStart),
     insert: (x, at) => { spliceInput(input, at.start, x.handle + ' '); grow(); },
   });
-  input.addEventListener('input', () => { grow(); mention.update(); });
+  let typedAt = 0; // when the app was last told; 0: it thinks nobody types
+  const typing = on => {
+    if (!typingOn || (on ? Date.now() - typedAt < TYPING_EVERY : !typedAt)) return;
+    typedAt = on ? Date.now() : 0;
+    Promise.resolve(api('POST', `/api/tasks/${typingOn}/typing`, { typing: on })).catch(() => {});
+  };
+  input.addEventListener('input', () => { grow(); mention.update(); typing(!!input.value.trim()); });
   input.addEventListener('keydown', async e => {
     if (mention.key(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -761,6 +884,7 @@ function composer({ placeholder, send, editLast }) {
         await send(body);
         input.value = '';
         grow();
+        typing(false);
       } finally {
         busy = false;
       }
@@ -783,6 +907,12 @@ function editLastIn(list) {
   const mine = [...list.querySelectorAll('.chat-msg')].filter(el => el.querySelector('.chat-edit'));
   if (mine.length) mine[mine.length - 1].startEdit();
   else toast('No message of yours to edit here');
+}
+
+// A channel's name in a row that is itself a link: a click opens the channel, not the row's target.
+function channelRef(name, id) {
+  return h('span', { class: 'muted small chat-ref', role: 'link', title: 'Open #' + name,
+    onclick: e => { e.preventDefault(); e.stopPropagation(); location.hash = '#/c/' + (id || 'inbox'); } }, '# ' + name);
 }
 
 const onThreadOpen = taskId => { location.hash = chatHashOf(chat.cur, taskId); };
@@ -812,6 +942,7 @@ async function channelPage(id) {
   const archived = !inbox && !!task.archived_at;
   const box = inbox || archived ? null : composer({
     placeholder: `Message #${task.title}`,
+    typingOn: id,
     send: async body => {
       if (await slashCommand(id, body)) { members.reload(); await reload(true); return; }
       routedToast(await api('POST', `/api/tasks/${id}/messages`, { body }));
@@ -912,25 +1043,79 @@ async function unreadsPage() {
   };
 }
 
+// The Threads view, as Slack's: the threads you wrote in, follow or that have new replies for you,
+// read ones too (new ones bold, with their count). Each shows the message it started on and its
+// latest replies; "Show N more replies" opens the whole conversation in place, and its reply box
+// answers in the thread.
 async function threadsPage() {
-  const list = h('div', { class: 'chat-list' });
-  let shown = '';
-  const reload = async force => {
-    const xs = scoped(chat.data).threads;
-    const j = JSON.stringify(xs);
+  const list = h('div', { class: 'chat-list chat-thread-cards' });
+  const full = new Map(); // task id → all its replies, once shown
+  const boxes = new Map(); // task id → its reply box, kept across redraws so a draft survives them
+  let shown = '', cards = [];
+  // A thread's reply box, as Slack's: Enter posts on the thread, as the thread panel does.
+  const boxOf = t => {
+    if (!boxes.has(t.task_id)) {
+      const box = composer({
+        placeholder: 'Reply…',
+        typingOn: t.task_id,
+        send: async body => {
+          if (!(await slashCommand(t.task_id, body))) {
+            const res = await api('POST', `/api/tasks/${t.task_id}/messages`, { body });
+            if (res.answered_id) toast(res.queued ? 'Answer queued: the session is still working' : 'Answer sent: the session continues');
+            else routedToast(res);
+          }
+          if (full.has(t.task_id)) full.set(t.task_id, (await api('GET', `/api/threads/${t.task_id}`)).replies);
+          await reload(true);
+          box.input.focus();
+        },
+      });
+      box.el.classList.add('chat-card-composer');
+      boxes.set(t.task_id, box);
+    }
+    return boxes.get(t.task_id).el;
+  };
+  const open = t => { location.hash = '#/threads/t/' + t.task_id; };
+  const expand = async t => {
+    const th = await api('GET', `/api/threads/${t.task_id}`);
+    full.set(t.task_id, th.replies);
+    draw(true);
+  };
+  const cardEl = t => {
+    const replies = full.get(t.task_id) || t.latest || [];
+    const more = t.reply_count - replies.length;
+    return h('div', { class: 'chat-thread-card' + (t.unread ? ' unread' : '') + (chat.cur.thread === t.task_id ? ' active' : ''), 'data-id': t.task_id },
+      h('div', { class: 'chat-thread-line' }, channelRef(t.channel, t.parent_id),
+        h('a', { class: 'chat-thread-title', href: '#/threads/t/' + t.task_id, title: 'Open the thread' }, `#${t.task_id} ${t.title}`),
+        t.open_question ? h('span', { class: 'badge needs-input' }, '✋ question') : null, statusBadge(t.status),
+        t.last_reply_at ? h('span', { class: 'muted small' }, ago(t.last_reply_at)) : null, countBadge(t.unread ? t.hard || t.unread : 0)),
+      h('div', { class: 'chat-thread-body' },
+        t.root ? messageList([{ ...t.root, thread: null }], { lastRead: Infinity, onThread: () => open(t) }) : null,
+        more > 0 ? h('button', { class: 'chat-more-replies', onclick: () => expand(t) }, `Show ${more} more ${more === 1 ? 'reply' : 'replies'}`) : null,
+        replies.length ? messageList(replies, { lastRead: t.last_read_id, onThread: () => open(t) }) : null,
+        boxOf(t)));
+  };
+  const draw = force => {
+    const j = JSON.stringify([cards, [...full.keys()]]);
     if (j === shown && !force) return;
+    // Not under the user's typing: a poll's redraw waits while a reply box has the focus.
+    if (!force && [...boxes.values()].some(b => b.input === document.activeElement)) return;
     shown = j;
-    list.replaceChildren(...(xs.length ? xs.map(t => h('a', {
-      href: '#/threads/t/' + t.task_id, class: 'chat-thread-row' + (t.unread ? ' unread' : '') + (chat.cur.thread === t.task_id ? ' active' : ''),
-    }, h('span', { class: 'muted small' }, '# ' + t.channel), h('span', { class: 'chat-thread-title' }, `#${t.task_id} ${t.title}`),
-    t.open_question ? h('span', { class: 'badge needs-input' }, '✋ question') : null, statusBadge(t.status),
-    t.last_reply_at ? h('span', { class: 'muted small' }, ago(t.last_reply_at)) : null, countBadge(t.hard)))
-      : [h('p', { class: 'muted chat-empty' }, 'No thread waits for you: threads you follow show here when they get replies, and any thread with a question or @jean.')]));
+    list.replaceChildren(...(cards.length ? cards.map(cardEl)
+      : [h('p', { class: 'muted chat-empty' }, 'No threads yet: the threads you write in or follow show here, and any thread with new replies for you.')]));
+  };
+  const reload = async force => {
+    const ws = chat.data.workspace;
+    cards = await api('GET', '/api/threads?view=1' + (ws ? '&workspace=' + encodeURIComponent(ws) : '')) || [];
+    // An opened conversation stays open and follows new replies.
+    for (const t of cards) {
+      if (full.has(t.task_id) && full.get(t.task_id).length !== t.reply_count) full.set(t.task_id, (await api('GET', `/api/threads/${t.task_id}`)).replies);
+    }
+    draw(force);
   };
   await reload();
   return {
     el: h('div', { class: 'chat-page' }, h('header', { class: 'chat-head' }, h('div', { class: 'chat-head-title' }, h('h2', {}, 'Threads'),
-      h('span', { class: 'muted small chat-topic' }, 'Followed threads with new replies or an open question, and threads that mention you.'))), list),
+      h('span', { class: 'muted small chat-topic' }, 'Threads you wrote in or follow, and those with new replies for you; the newest on top.'))), list),
     reload, markRead: async () => {},
   };
 }
@@ -986,7 +1171,7 @@ async function threadPanel(taskId) {
     const latest = sessions.reduce((a, s) => !a || s.id > a.id ? s : a, null);
     // Without members or limits: nothing (replaceChildren would write "null").
     head.replaceChildren(...[
-      h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), where ? h('span', { class: 'muted small' }, '# ' + where) : null,
+      h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), where ? h('a', { class: 'muted small chat-ref', href: '#/c/' + (t.parent_id || 'inbox') }, '# ' + where) : null,
         moreMenu([
           h('button', { onclick: async () => { await api('PUT', `/api/tasks/${t.id}/follow`, { followed: !data.followed }); reload(true); refreshChat(); } }, data.followed ? 'Unfollow' : 'Follow'),
           h('button', { title: '⌥⇧U', onclick: () => toggleMute() }, data.notify === 'muted' ? 'Unmute' : 'Mute'),
@@ -995,8 +1180,15 @@ async function threadPanel(taskId) {
           latest ? h('button', { title: `Open session #${latest.id} in the terminal`, onclick: () => openTerminal(latest) }, 'Terminal') : null]),
         h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
       h('div', { class: 'chat-thread-name' }, `#${t.id} ${t.title}`),
-      h('div', { class: 'chat-thread-meta' }, statusBadge(t.status), kindBadge(t.kind)),
-      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', [JEAN, ...members].map(m => m.handle).join(', ')) : null,
+      h('div', { class: 'chat-thread-meta' }, statusBadge(t.status), kindBadge(t.kind),
+        data.working?.length ? h('span', { class: 'muted small chat-working' }, data.working.join(', ') + (data.working.length > 1 ? ' are working' : ' is working')) : null,
+        data.working?.length ? h('button', { class: 'ghost small chat-stop', title: 'Stop them until the next go (as writing "čekaj" does)', onclick: async () => {
+          stoppedToast((await api('POST', `/api/tasks/${t.id}/stop`)).stopped);
+          await reload(true);
+        } }, '✋ Stop') : null,
+        members.length && data.go === null ? h('span', { class: 'badge', title: 'The agents only read and discuss until @lead (or an agent you address yourself) gives the go' }, 'no go yet') : null),
+      members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', JEAN.handle,
+        members.flatMap(m => [', ', h('a', { href: '#/agents/' + m.agent_id, class: 'chat-ref', title: m.role || null }, m.handle)])) : null,
       limitsEl(t.id, limits, () => reload(true))].filter(Boolean));
   };
   const reload = async force => {
@@ -1025,6 +1217,7 @@ async function threadPanel(taskId) {
   const hintEl = h('div', { class: 'muted small chat-composer-hint' });
   const box = composer({
     placeholder: 'Reply…',
+    typingOn: taskId,
     send: async body => {
       if (await slashCommand(taskId, body)) { await reload(true); return; }
       const res = await api('POST', `/api/tasks/${taskId}/messages`, { body });
@@ -1081,12 +1274,13 @@ async function replyPanel(channelId, msgId) {
   const where = chat.data.channels.find(c => c.id === channelId)?.name || 'channel';
   const open = m.question && !m.answered_at;
   const head = h('div', { class: 'chat-thread-head' },
-    h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), h('span', { class: 'muted small' }, '# ' + where),
+    h('div', { class: 'chat-thread-top' }, h('strong', {}, 'Thread'), h('a', { class: 'muted small chat-ref', href: '#/c/' + channelId }, '# ' + where),
       h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
     h('div', { class: 'chat-thread-name muted' }, 'Reply in thread'));
   const list = h('div', { class: 'chat-list' }, ...messageList([{ ...m, thread: null }], { lastRead: m.id, onThread: () => {} }));
   const box = composer({
     placeholder: 'Reply…',
+    typingOn: channelId,
     send: async body => {
       const res = await api('POST', `/api/task-messages/${msgId}/thread`, { body });
       const x = res.message || {};
@@ -1240,7 +1434,7 @@ function proposalCard(p) {
     chat.panel?.reload(true);
   };
   return h('div', { class: 'chat-proposal' + (p.status !== 'pending' ? ' decided' : '') },
-    h('div', { class: 'chat-proposal-head' }, h('strong', {}, cur ? `Change ${cur.handle}` : `New agent ${a.handle}`),
+    h('div', { class: 'chat-proposal-head' }, h('strong', {}, cur ? ['Change ', nameLink(cur.handle)] : `New agent ${a.handle}`),
       p.status !== 'pending' ? h('span', { class: 'badge' }, p.status === 'applied' ? (cur ? 'applied' : 'created') : 'dismissed') : null),
     p.reason ? h('div', { class: 'muted small' }, p.reason) : null,
     ...changed.map(([k, label]) => h('div', { class: 'small' }, h('span', { class: 'muted' }, label + ': '), String(a[k]),
@@ -1316,7 +1510,7 @@ async function agentsPage(id) {
     chat.pageKey = '';
     chatRoute();
   };
-  const reopen = hash => { chat.pageKey = ''; if (location.hash === hash) chatRoute(); else location.hash = hash; };
+  const reopen = hash => { loadNames(); chat.pageKey = ''; if (location.hash === hash) chatRoute(); else location.hash = hash; };
   const list = h('nav', { class: 'chat-agents-list' },
     h('div', { class: 'chat-sep' }, 'Agents'),
     ...(agents || []).map(a => h('a', { href: '#/agents/' + a.id, class: 'chat-item' + (String(a.id) === id ? ' active' : '') + (a.paused ? ' muted' : '') },
@@ -1339,19 +1533,13 @@ async function agentsPage(id) {
   } else if (/^\d+$/.test(id)) {
     const a = byId.get(Number(id)) || await api('GET', '/api/agents/' + id);
     const form = agentForm(a, skills);
-    const revs = await api('GET', `/api/agents/${a.id}/revisions`) || [];
     detail = h('div', { class: 'chat-agent-detail' },
       h('h2', {}, a.handle, ' ', h('span', { class: 'muted small' }, a.role)),
       h('div', { class: 'muted small' }, `In ${a.channels} channel${a.channels === 1 ? '' : 's'} or threads · ${a.sessions} session${a.sessions === 1 ? '' : 's'} · $${(a.cost_usd || 0).toFixed(2)}`),
       form.el,
       h('div', { class: 'dialog-actions' },
         a.id === 1 ? null : h('button', { class: 'ghost danger', onclick: async () => { if (!confirm(`Delete ${a.handle}? It leaves every channel.`)) return; await api('DELETE', '/api/agents/' + a.id); reopen('#/agents'); } }, 'Delete'),
-        h('button', { onclick: async () => { await api('PATCH', '/api/agents/' + a.id, form.value()); toast('Saved'); reopen('#/agents/' + a.id); } }, 'Save')),
-      h('h3', {}, 'Revisions'),
-      h('div', { class: 'chat-revisions' }, ...revs.map((r, i) => h('div', { class: 'chat-revision' },
-        h('span', { class: 'small' }, fmtTime(r.created_at) || r.created_at), h('span', { class: 'muted small' }, r.source),
-        h('span', { class: 'small' }, trunc((r.agent.instructions || '').replace(/\s+/g, ' '), 80)),
-        i === 0 ? h('span', { class: 'muted small' }, 'current') : h('button', { class: 'ghost small', onclick: async () => { await api('POST', `/api/agents/${a.id}/revisions/${r.id}/restore`); toast('Restored'); reopen('#/agents/' + a.id); } }, 'Restore')))));
+        h('button', { onclick: async () => { await api('PATCH', '/api/agents/' + a.id, form.value()); toast('Saved'); reopen('#/agents/' + a.id); } }, 'Save')));
   } else if (id.startsWith('team/')) {
     const tid = id.slice(5);
     const t = tid === 'new' ? { handle: '', name: '', playbook: '', max_rounds: 0, agents: [] } : (teams || []).find(x => String(x.id) === tid);
@@ -1386,7 +1574,67 @@ async function agentsPage(id) {
     detail = h('div', { class: 'chat-agent-detail' }, h('h2', {}, 'Agents'),
       h('p', {}, 'Agents are members of channels and threads, described like employees: a role, instructions saying how they work and when they step in, and the skills they run. ' +
         'Invite one with /invite @handle in a channel, or a team with /invite @coding: each of its agents joins on its own and can be removed alone.'),
-      h('p', { class: 'muted' }, 'Ask @lead in a channel for a new agent, or for a change to one ("@reviewer, from now on…"): it proposes a card, and nothing changes until you confirm. Every change is a revision you can restore.'));
+      h('p', { class: 'muted' }, 'Ask @lead in a channel for a new agent, or for a change to one ("@reviewer, from now on…"): it proposes a card, and nothing changes until you confirm. Every agent is a file; its history is in git.'));
+  }
+  return {
+    el: h('div', { class: 'chat-page chat-agents' }, list, detail),
+    reload: async () => {}, markRead: async () => {},
+  };
+}
+
+// The fields of a skill as a form, like an agent's; value() gives them back.
+function skillForm(sk) {
+  const name = h('input', { type: 'text', value: sk.name || '', placeholder: 'e.g. Research summary', autocomplete: 'off' });
+  const description = h('input', { type: 'text', value: sk.description || '', placeholder: 'One line: what it is for' });
+  const body = h('textarea', { rows: 20, class: 'mono', placeholder: 'Markdown: what the agent does when it runs the skill' });
+  body.value = sk.body || '';
+  const model = h('input', { type: 'text', value: sk.model || '', placeholder: 'Model — the session\'s when empty' });
+  const artifact = h('input', { type: 'checkbox' });
+  artifact.checked = !!sk.artifact;
+  const el = h('div', { class: 'chat-agent-form' },
+    h('label', {}, 'Name', name), h('label', {}, 'Description', description),
+    h('label', {}, 'Instructions', body),
+    h('div', { class: 'muted small' }, 'Template vars: {{.Task.Title}}, {{.Task.ID}}, {{.Fields.pull_request}}, {{.Context}}'),
+    h('label', {}, 'Model', model),
+    h('label', { class: 'chat-check' }, artifact, ' Keep the agent\'s reply as an artifact on the task'));
+  const value = () => ({ name: name.value.trim(), description: description.value.trim(), body: body.value, model: model.value.trim(), artifact: artifact.checked });
+  return { el, value };
+}
+
+// The Skills page, laid out like Agents: the skills on the left, the chosen one's form on the right.
+// They are the same skills as in the board's Settings.
+async function skillsPage(id) {
+  const skills = await api('GET', '/api/skills') || [];
+  const reopen = hash => { chat.pageKey = ''; if (location.hash === hash) chatRoute(); else location.hash = hash; };
+  const list = h('nav', { class: 'chat-agents-list' },
+    h('div', { class: 'chat-sep' }, 'Skills'),
+    ...skills.map(sk => h('a', { href: '#/skills/' + sk.id, class: 'chat-item' + (String(sk.id) === id ? ' active' : ''), title: sk.description || null },
+      h('span', { class: 'chat-item-name' }, sk.name))),
+    h('a', { href: '#/skills/new', class: 'chat-item' + (id === 'new' ? ' active' : '') }, '+ New skill'));
+
+  let detail;
+  const sk = id === 'new' ? { artifact: true } : skills.find(x => String(x.id) === id);
+  if (sk) {
+    const form = skillForm(sk);
+    const save = async () => {
+      const saved = sk.id ? await api('PATCH', '/api/skills/' + sk.id, form.value()) : await api('POST', '/api/skills', form.value());
+      toast('Saved');
+      reopen('#/skills/' + saved.id);
+    };
+    const remove = async () => {
+      if (!confirm(`Delete skill ${sk.name}? Agents and workflows can no longer run it; artifacts it made stay.`)) return;
+      await api('DELETE', '/api/skills/' + sk.id);
+      reopen('#/skills');
+    };
+    detail = h('div', { class: 'chat-agent-detail' }, h('h2', {}, sk.id ? sk.name : 'New skill'), form.el,
+      h('div', { class: 'dialog-actions' },
+        sk.id ? h('button', { class: 'ghost danger', onclick: remove }, 'Delete') : null,
+        h('button', { onclick: save }, sk.id ? 'Save' : 'Create')));
+  } else {
+    detail = h('div', { class: 'chat-agent-detail' }, h('h2', {}, 'Skills'),
+      id ? h('p', { class: 'muted' }, 'No such skill.') : null,
+      h('p', {}, 'Skills are instructions an agent applies to its work, such as how to review a PR or write a summary. ' +
+        'Tick the ones an agent runs in its form on Agents; workflows run them as steps.'));
   }
   return {
     el: h('div', { class: 'chat-page chat-agents' }, list, detail),
@@ -1437,7 +1685,7 @@ async function chatRoute() {
       chat.page = null;
       chat.closePopover = null; // the old page's popover goes with it
       const page = await (r.view === 'unreads' ? unreadsPage() : r.view === 'threads' ? threadsPage() : r.view === 'reminders' ? remindersPage() : r.view === 'search' ? searchPage(r.q)
-        : r.view === 'agents' ? agentsPage(r.id) : channelPage(r.id));
+        : r.view === 'agents' ? agentsPage(r.id) : r.view === 'skills' ? skillsPage(r.id) : channelPage(r.id));
       if (seq !== chat.seq) return;
       chat.page = page;
       main.replaceChildren(page.el);
@@ -1657,7 +1905,7 @@ if (appName() === 'channels') (async function bootChannels() {
   // Coming back to the window marks the channel in view read, as Slack does.
   window.addEventListener('focus', () => chat.page?.reload());
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/channels-sw.js', { scope: '/channels' }).catch(() => {});
-  await refreshChat();
+  await Promise.all([refreshChat(), loadNames()]);
   await chatRoute();
   setInterval(async () => {
     await refreshChat();

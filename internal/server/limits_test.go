@@ -32,8 +32,8 @@ func TestLimitsMCP(t *testing.T) {
 	}
 	st := c.app.Store
 	th, _ := st.CreateTask(ctx, store.Task{Title: "T", ParentID: &ch.ID})
-	rev, _ := st.CreateAgent(ctx, store.Agent{Handle: "@rev"}, store.AgentByUser, nil)
-	dev, _ := st.CreateAgent(ctx, store.Agent{Handle: "@dev"}, store.AgentByUser, nil)
+	rev, _ := st.CreateAgent(ctx, store.Agent{Handle: "@rev"})
+	dev, _ := st.CreateAgent(ctx, store.Agent{Handle: "@dev"})
 	st.OpenFinding(ctx, th.ID, rev.ID, dev.ID, 1)
 	st.CloseRound(ctx, th.ID, rev.ID, dev.ID, 2)
 	json.Unmarshal([]byte(call("get_limits", map[string]any{"task_id": th.ID})), &v)

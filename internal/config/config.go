@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type Config struct {
@@ -48,6 +49,11 @@ type Config struct {
 	// thread with members, its result posted there (a template: {{.Task.ID}},
 	// {{.Fields.pull_request}}); empty: off.
 	PushCheck string `json:"push_check"`
+	// AgentsDir is where the agents, teams and skills are defined, a file
+	// each; their changes are committed and pushed when it is in a git
+	// repository (docs/channels.md). Empty: agents/ next to the database. A
+	// leading ~/ is the home directory.
+	AgentsDir string `json:"agents_dir"`
 }
 
 func Defaults(home string) Config {
@@ -85,6 +91,7 @@ func Load(path, home string) (Config, error) {
 	if c.Port < 1 || c.Port > 65535 {
 		return c, fmt.Errorf("%s: port %d out of range", path, c.Port)
 	}
+	c.AgentsDir = ExpandHome(c.AgentsDir, home)
 	return c, nil
 }
 
@@ -119,4 +126,12 @@ func Set(path, key string, value any) error {
 	}
 	out, _ := json.MarshalIndent(m, "", "  ")
 	return os.WriteFile(path, append(out, '\n'), 0o600)
+}
+
+// ExpandHome makes a leading ~/ of p the home directory.
+func ExpandHome(p, home string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		return filepath.Join(home, rest)
+	}
+	return p
 }

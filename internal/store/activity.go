@@ -121,6 +121,26 @@ func (s *Store) TaskMessages(ctx context.Context, taskID int64) ([]TaskMessage, 
 	return out, rows.Err()
 }
 
+// ThreadMessagesBy lists the session's messages in the channel's threads
+// after message afterID, oldest first.
+func (s *Store) ThreadMessagesBy(ctx context.Context, channelID, sessionID, afterID int64) ([]TaskMessage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskMessageCols+` JOIN tasks t ON t.id = m.task_id
+		WHERE t.parent_id = ? AND m.session_id = ? AND m.id > ? ORDER BY m.id`, channelID, sessionID, afterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TaskMessage{}
+	for rows.Next() {
+		x, err := scanTaskMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
 // OpenQuestion is the task's latest question not answered yet that a session
 // asked, the one a reply goes to; ErrNotFound if none waits. A question
 // without a session (the workflow's, before task #566) has no one to take

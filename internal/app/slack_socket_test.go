@@ -350,7 +350,7 @@ func TestSlackMemberReplies(t *testing.T) {
 	ctx := context.Background()
 	handle(t, a, slack.Event{Type: "member_joined_channel", User: botUser, Channel: "C1"})
 	ch, _, _ := slackChannelOf(t, a, "C1")
-	ag, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@reviewer", Role: "reviews", Instructions: "x"}, store.AgentByUser, nil)
+	ag, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@reviewer", Role: "reviews", Instructions: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jeanpetric/assistant/internal/agentfiles"
 )
 
 // Agents as channel members (channels phase 5, docs/channels.md): agents
@@ -94,7 +96,7 @@ type Agent struct {
 	DailyTurns   int       `json:"daily_turns"` // full turns a day; 0: the default
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
-	// Revision is the id of the latest revision.
+	// Revision changes with the agent's file.
 	Revision int64 `json:"revision"`
 	// Stats, in lists: channels and threads it is in, its sessions, their
 	// cost (attention calls included).
@@ -103,79 +105,67 @@ type Agent struct {
 	CostUSD  float64 `json:"cost_usd"`
 }
 
-// AgentRevision is one version of an agent: its fields when it was saved.
-type AgentRevision struct {
-	ID        int64     `json:"id"`
-	AgentID   int64     `json:"agent_id"`
-	Agent     Agent     `json:"agent"`
-	Source    string    `json:"source"` // user, agent (a confirmed proposal), restore
-	SessionID *int64    `json:"session_id"`
-	CreatedAt time.Time `json:"created_at"`
+// agentRow is what the database knows of an agent.
+type agentRow struct {
+	id, created        int64
+	channels, sessions int
+	cost               float64
 }
 
-// Sources of an agent revision.
-const (
-	AgentByUser     = "user"
-	AgentByProposal = "proposal"
-	AgentByRestore  = "restore"
-)
-
-const agentCols = `a.id, a.handle, a.name, a.role, a.instructions, a.model, a.skills, a.can_start_work, a.paused, a.max_rounds,
-	a.daily_turns, a.created_at, a.updated_at, COALESCE((SELECT MAX(r.id) FROM agent_revisions r WHERE r.agent_id = a.id), 0),
-	(SELECT COUNT(*) FROM channel_members m WHERE m.agent_id = a.id),
-	(SELECT COUNT(*) FROM sessions x WHERE x.trigger = 'agent:' || a.id),
-	COALESCE((SELECT SUM(x.cost_usd) FROM sessions x WHERE x.trigger = 'agent:' || a.id), 0) +
-		COALESCE((SELECT SUM(w.cost_usd) FROM member_wakes w WHERE w.agent_id = a.id), 0)`
-
-func scanAgent(sc interface{ Scan(...any) error }) (Agent, error) {
-	var x Agent
-	var skills string
-	var created, updated int64
-	err := sc.Scan(&x.ID, &x.Handle, &x.Name, &x.Role, &x.Instructions, &x.Model, &skills, &x.CanStartWork, &x.Paused, &x.MaxRounds,
-		&x.DailyTurns, &created, &updated, &x.Revision, &x.Channels, &x.Sessions, &x.CostUSD)
+func (s *Store) queryAgents(ctx context.Context, where string, args ...any) ([]Agent, error) {
+	set, err := s.definitions(ctx)
 	if err != nil {
-		return x, err
+		return nil, err
 	}
-	x.Skills = []int64{}
-	if skills != "" {
-		_ = json.Unmarshal([]byte(skills), &x.Skills)
-	}
-	x.CreatedAt, x.UpdatedAt = fromMillis(created), fromMillis(updated)
-	return x, nil
-}
-
-func (s *Store) queryAgents(ctx context.Context, q *sql.Tx, where string, args ...any) ([]Agent, error) {
-	query := `SELECT ` + agentCols + ` FROM agents a ` + where
-	var rows *sql.Rows
-	var err error
-	if q != nil {
-		rows, err = q.QueryContext(ctx, query, args...)
-	} else {
-		rows, err = s.db.QueryContext(ctx, query, args...)
-	}
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.created_at,
+		(SELECT COUNT(*) FROM channel_members m WHERE m.agent_id = a.id),
+		(SELECT COUNT(*) FROM sessions x WHERE x.trigger = 'agent:' || a.id),
+		COALESCE((SELECT SUM(x.cost_usd) FROM sessions x WHERE x.trigger = 'agent:' || a.id), 0) +
+			COALESCE((SELECT SUM(w.cost_usd) FROM member_wakes w WHERE w.agent_id = a.id), 0)
+		FROM agents a `+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Agent{}
 	for rows.Next() {
-		x, err := scanAgent(rows)
-		if err != nil {
+		var r agentRow
+		if err := rows.Scan(&r.id, &r.created, &r.channels, &r.sessions, &r.cost); err != nil {
 			return nil, err
 		}
-		out = append(out, x)
+		if a, ok := set.agent(r.id); ok {
+			a.CreatedAt, a.Channels, a.Sessions, a.CostUSD = fromMillis(r.created), r.channels, r.sessions, r.cost
+			out = append(out, a)
+		}
 	}
 	return out, rows.Err()
 }
 
+// agent is the agent with the id as its file defines it.
+func (d *defSet) agent(id int64) (Agent, bool) {
+	h, ok := d.handles[id]
+	if !ok {
+		return Agent{}, false
+	}
+	f := d.agents[h]
+	a := Agent{ID: id, Handle: h, Name: f.Name, Role: f.Role, Instructions: f.Instructions, Model: f.Model, Skills: []int64{},
+		CanStartWork: f.CanStartWork, Paused: f.Paused, MaxRounds: f.MaxRounds, DailyTurns: f.DailyTurns, UpdatedAt: f.mod, Revision: f.rev}
+	for _, n := range f.Skills {
+		if sk, ok := d.skillIDs[n]; ok { // else a skill only another computer has
+			a.Skills = append(a.Skills, sk)
+		}
+	}
+	return a, true
+}
+
 // Agents lists the agents by handle, @lead first.
 func (s *Store) Agents(ctx context.Context) ([]Agent, error) {
-	return s.queryAgents(ctx, nil, `ORDER BY a.id != 1, a.handle`)
+	return s.queryAgents(ctx, `ORDER BY a.id != 1, a.handle`)
 }
 
 // Agent is one agent.
 func (s *Store) Agent(ctx context.Context, id int64) (Agent, error) {
-	return s.agentTx(ctx, nil, `WHERE a.id = ?`, id)
+	return s.agentWhere(ctx, `WHERE a.id = ?`, id)
 }
 
 // AgentByHandle is the agent with the handle (normalized).
@@ -184,11 +174,11 @@ func (s *Store) AgentByHandle(ctx context.Context, handle string) (Agent, error)
 	if err != nil {
 		return Agent{}, err
 	}
-	return s.agentTx(ctx, nil, `WHERE a.handle = ?`, h)
+	return s.agentWhere(ctx, `WHERE a.handle = ?`, h)
 }
 
-func (s *Store) agentTx(ctx context.Context, tx *sql.Tx, where string, args ...any) (Agent, error) {
-	xs, err := s.queryAgents(ctx, tx, where, args...)
+func (s *Store) agentWhere(ctx context.Context, where string, args ...any) (Agent, error) {
+	xs, err := s.queryAgents(ctx, where, args...)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -223,106 +213,104 @@ func checkAgent(a *Agent) error {
 	return nil
 }
 
-// handleFree fails with ErrHandleTaken if an agent (other than agentID) or
-// a team (other than teamID) has the handle.
-func handleFree(ctx context.Context, tx *sql.Tx, handle string, agentID, teamID int64) error {
-	var n int
-	err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM agents WHERE handle = ?1 AND id != ?2) +
-		(SELECT COUNT(*) FROM teams WHERE handle = ?1 AND id != ?3)`, handle, agentID, teamID).Scan(&n)
-	if err == nil && n > 0 {
-		err = fmt.Errorf("%s: %w", handle, ErrHandleTaken)
-	}
-	return err
-}
-
-func checkSkills(ctx context.Context, tx *sql.Tx, ids []int64) error {
-	for _, id := range ids {
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM skills WHERE id = ?`, id).Scan(&n); err != nil {
-			return err
-		}
-		if n == 0 {
-			return AgentError{fmt.Sprintf("unknown skill %d", id)}
-		}
-	}
-	return nil
-}
-
-// CreateAgent adds an agent and its first revision.
-func (s *Store) CreateAgent(ctx context.Context, a Agent, source string, sessionID *int64) (Agent, error) {
+// CreateAgent adds an agent: its file.
+func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.ID = 0
 	if err := checkAgent(&a); err != nil {
 		return Agent{}, err
 	}
-	var id int64
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if err := handleFree(ctx, tx, a.Handle, 0, 0); err != nil {
-			return err
-		}
-		if err := checkSkills(ctx, tx, a.Skills); err != nil {
-			return err
-		}
-		skills, _ := json.Marshal(a.Skills)
-		now := s.ts()
-		var err error
-		id, err = s.insertTx(ctx, tx, "agents", `INSERT INTO agents (id, handle, name, role, instructions, model, skills, can_start_work,
-			paused, max_rounds, daily_turns, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			a.Handle, a.Name, a.Role, a.Instructions, a.Model, string(skills), boolInt(a.CanStartWork), boolInt(a.Paused),
-			a.MaxRounds, a.DailyTurns, now, now)
-		if err != nil {
-			return err
-		}
-		return s.addAgentRevision(ctx, tx, id, source, sessionID)
-	})
+	if err := s.createAgent(ctx, a); err != nil {
+		return Agent{}, err
+	}
+	s.agentsChanged()
+	return s.AgentByHandle(ctx, a.Handle)
+}
+
+func (s *Store) createAgent(ctx context.Context, a Agent) error {
+	s.defs.mu.Lock()
+	defer s.defs.mu.Unlock()
+	set, err := s.loadDefs(ctx)
+	if err != nil {
+		return err
+	}
+	if err := set.handleFree(a.Handle, ""); err != nil {
+		return err
+	}
+	f, err := set.agentFile(a, agentDef{})
+	if err != nil {
+		return err
+	}
+	return s.writeDef(agentfiles.AgentPath(a.Handle), agentfiles.RenderAgent(f))
+}
+
+// UpdateAgent saves all of an agent's fields to its file; nothing changes
+// when they are the same. @lead keeps its handle.
+func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
+	changed, err := s.updateAgent(ctx, a)
 	if err != nil {
 		return Agent{}, err
 	}
-	return s.Agent(ctx, id)
-}
-
-// UpdateAgent saves all of an agent's fields as a new revision; nothing
-// changes (and no revision is made) when they are the same. @lead keeps its
-// handle.
-func (s *Store) UpdateAgent(ctx context.Context, a Agent, source string, sessionID *int64) (Agent, error) {
-	err := s.tx(ctx, func(tx *sql.Tx) error { return s.updateAgentTx(ctx, tx, a, source, sessionID) })
-	if err != nil {
-		return Agent{}, err
+	if changed {
+		s.agentsChanged()
 	}
 	return s.Agent(ctx, a.ID)
 }
 
-func (s *Store) updateAgentTx(ctx context.Context, tx *sql.Tx, a Agent, source string, sessionID *int64) error {
-	old, err := s.agentTx(ctx, tx, `WHERE a.id = ?`, a.ID)
+func (s *Store) updateAgent(ctx context.Context, a Agent) (changed bool, err error) {
+	s.defs.mu.Lock()
+	defer s.defs.mu.Unlock()
+	set, err := s.loadDefs(ctx)
 	if err != nil {
-		return err
+		return false, err
+	}
+	old, ok := set.agent(a.ID)
+	if !ok {
+		return false, ErrNotFound
 	}
 	if a.ID == LeadAgentID {
 		if h, _ := NormalizeHandle(a.Handle); a.Handle != LeadHandle && h != LeadHandle {
-			return AgentError{"@lead keeps its handle"}
+			return false, AgentError{"@lead keeps its handle"}
 		}
 		a.Handle = LeadHandle
 	}
 	if err := checkAgent(&a); err != nil {
-		return err
+		return false, err
 	}
 	if sameAgent(old, a) {
-		return nil
+		return false, nil
 	}
-	if err := handleFree(ctx, tx, a.Handle, a.ID, 0); err != nil {
-		return err
+	if err := set.handleFree(a.Handle, old.Handle); err != nil {
+		return false, err
 	}
-	if err := checkSkills(ctx, tx, a.Skills); err != nil {
-		return err
-	}
-	skills, _ := json.Marshal(a.Skills)
-	_, err = tx.ExecContext(ctx, `UPDATE agents SET handle = ?, name = ?, role = ?, instructions = ?, model = ?, skills = ?,
-		can_start_work = ?, paused = ?, max_rounds = ?, daily_turns = ?, updated_at = ? WHERE id = ?`,
-		a.Handle, a.Name, a.Role, a.Instructions, a.Model, string(skills), boolInt(a.CanStartWork), boolInt(a.Paused),
-		a.MaxRounds, a.DailyTurns, s.ts(), a.ID)
+	f, err := set.agentFile(a, set.agents[old.Handle])
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.addAgentRevision(ctx, tx, a.ID, source, sessionID)
+	rel := agentfiles.AgentPath(a.Handle)
+	if err := s.writeDef(rel, agentfiles.RenderAgent(f)); err != nil {
+		return false, err
+	}
+	if a.Handle == old.Handle {
+		return true, nil
+	}
+	if err := s.renameRow(ctx, "agents", "handle", a.ID, a.Handle, rel); err != nil {
+		return false, errors.Join(err, s.removeDef(rel))
+	}
+	return true, errors.Join(s.removeDef(agentfiles.AgentPath(old.Handle)), s.renameInTeams(set, old.Handle, a.Handle))
+}
+
+// renameInTeams follows an agent's new handle (none: it is deleted) in the
+// files of its teams.
+func (s *Store) renameInTeams(set *defSet, from, to string) error {
+	for h, t := range set.teams {
+		if xs, ok := replaceName(t.Agents, from, to); ok {
+			t.Agents = xs
+			if err := s.writeDef(agentfiles.TeamPath(h), agentfiles.RenderTeam(t.TeamFile)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // sameAgent tells whether saving b over a changes nothing.
@@ -332,84 +320,40 @@ func sameAgent(a, b Agent) bool {
 		a.MaxRounds == b.MaxRounds && a.DailyTurns == b.DailyTurns
 }
 
-// agentSnapshot is what a revision keeps of an agent.
+// agentSnapshot is what a proposal keeps of an agent.
 func agentSnapshot(a Agent) Agent {
 	return Agent{ID: a.ID, Handle: a.Handle, Name: a.Name, Role: a.Role, Instructions: a.Instructions, Model: a.Model, Skills: a.Skills,
 		CanStartWork: a.CanStartWork, Paused: a.Paused, MaxRounds: a.MaxRounds, DailyTurns: a.DailyTurns}
 }
 
-func (s *Store) addAgentRevision(ctx context.Context, tx *sql.Tx, id int64, source string, sessionID *int64) error {
-	a, err := s.agentTx(ctx, tx, `WHERE a.id = ?`, id)
-	if err != nil {
-		return err
-	}
-	snap, _ := json.Marshal(agentSnapshot(a))
-	if source == "" {
-		source = AgentByUser
-	}
-	_, err = s.insertTx(ctx, tx, "agent_revisions", `INSERT INTO agent_revisions (id, agent_id, snapshot, source, session_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, id, string(snap), source, sessionID, s.ts())
-	return err
-}
-
-// AgentRevisions lists an agent's revisions, newest first.
-func (s *Store) AgentRevisions(ctx context.Context, agentID int64) ([]AgentRevision, error) {
-	if _, err := s.Agent(ctx, agentID); err != nil {
-		return nil, err
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, agent_id, snapshot, source, session_id, created_at FROM agent_revisions
-		WHERE agent_id = ? ORDER BY id DESC`, agentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []AgentRevision{}
-	for rows.Next() {
-		var r AgentRevision
-		var snap string
-		var sess sql.NullInt64
-		var created int64
-		if err := rows.Scan(&r.ID, &r.AgentID, &snap, &r.Source, &sess, &created); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal([]byte(snap), &r.Agent)
-		if r.Agent.Skills == nil {
-			r.Agent.Skills = []int64{}
-		}
-		r.SessionID, r.CreatedAt = fromNullID(sess), fromMillis(created)
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-// RestoreAgentRevision makes the agent what the revision kept, as a new
-// revision.
-func (s *Store) RestoreAgentRevision(ctx context.Context, agentID, revisionID int64) (Agent, error) {
-	var snap string
-	err := s.db.QueryRowContext(ctx, `SELECT snapshot FROM agent_revisions WHERE id = ? AND agent_id = ?`, revisionID, agentID).Scan(&snap)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Agent{}, ErrNotFound
-	}
-	if err != nil {
-		return Agent{}, err
-	}
-	var a Agent
-	if err := json.Unmarshal([]byte(snap), &a); err != nil {
-		return Agent{}, err
-	}
-	a.ID = agentID
-	// Skills deleted since are left out.
-	a.Skills = slices.DeleteFunc(a.Skills, func(id int64) bool {
-		_, err := s.Skill(ctx, id)
-		return err != nil
-	})
-	return s.UpdateAgent(ctx, a, AgentByRestore, nil)
-}
-
-// DeleteAgent removes an agent from everywhere; @lead stays.
+// DeleteAgent removes an agent from everywhere, its file too; @lead stays.
 func (s *Store) DeleteAgent(ctx context.Context, id int64) error {
 	if id == LeadAgentID {
 		return AgentError{"@lead can't be deleted"}
+	}
+	if err := s.deleteAgent(ctx, id); err != nil {
+		return err
+	}
+	s.agentsChanged()
+	return nil
+}
+
+func (s *Store) deleteAgent(ctx context.Context, id int64) error {
+	s.defs.mu.Lock()
+	defer s.defs.mu.Unlock()
+	set, err := s.loadDefs(ctx)
+	if err != nil {
+		return err
+	}
+	h, ok := set.handles[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if err := s.removeDef(agentfiles.AgentPath(h)); err != nil {
+		return err
+	}
+	if err := s.renameInTeams(set, h, ""); err != nil {
+		return err
 	}
 	return affected(s.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id))
 }
@@ -428,66 +372,60 @@ type Team struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func (s *Store) queryTeams(ctx context.Context, where string, args ...any) ([]Team, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, handle, name, playbook, max_rounds, created_at, updated_at FROM teams `+where, args...)
-	if err != nil {
-		return nil, err
-	}
-	out := []Team{}
-	for rows.Next() {
-		var t Team
-		var created, updated int64
-		if err := rows.Scan(&t.ID, &t.Handle, &t.Name, &t.Playbook, &t.MaxRounds, &created, &updated); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		t.CreatedAt, t.UpdatedAt = fromMillis(created), fromMillis(updated)
-		out = append(out, t)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for i := range out {
-		if out[i].Agents, err = s.int64s(ctx, `SELECT agent_id FROM team_members WHERE team_id = ? ORDER BY position, agent_id`, out[i].ID); err != nil {
-			return nil, err
+// team is the team with the handle as its file defines it.
+func (d *defSet) team(h string) Team {
+	f := d.teams[h]
+	t := Team{ID: d.teamIDs[h], Handle: h, Name: f.Name, Playbook: f.Playbook, MaxRounds: f.MaxRounds, Agents: []int64{}, UpdatedAt: f.mod}
+	for _, ah := range f.Agents {
+		// An agent only another computer has is left out here.
+		if id, ok := d.agentIDs[ah]; ok && id != LeadAgentID && !slices.Contains(t.Agents, id) {
+			t.Agents = append(t.Agents, id)
 		}
 	}
-	return out, nil
-}
-
-func (s *Store) int64s(ctx context.Context, q string, args ...any) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return t
 }
 
 // Teams lists the teams by handle.
 func (s *Store) Teams(ctx context.Context) ([]Team, error) {
-	return s.queryTeams(ctx, `ORDER BY handle`)
+	set, err := s.definitions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT handle, created_at FROM teams ORDER BY handle`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Team{}
+	for rows.Next() {
+		var h string
+		var created int64
+		if err := rows.Scan(&h, &created); err != nil {
+			return nil, err
+		}
+		if _, ok := set.teams[h]; ok {
+			t := set.team(h)
+			t.CreatedAt = fromMillis(created)
+			out = append(out, t)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) teamWhere(ctx context.Context, is func(Team) bool) (Team, error) {
+	ts, err := s.Teams(ctx)
+	if err != nil {
+		return Team{}, err
+	}
+	if i := slices.IndexFunc(ts, is); i >= 0 {
+		return ts[i], nil
+	}
+	return Team{}, ErrNotFound
 }
 
 // Team is one team.
 func (s *Store) Team(ctx context.Context, id int64) (Team, error) {
-	ts, err := s.queryTeams(ctx, `WHERE id = ?`, id)
-	if err == nil && len(ts) == 0 {
-		err = ErrNotFound
-	}
-	if err != nil {
-		return Team{}, err
-	}
-	return ts[0], nil
+	return s.teamWhere(ctx, func(t Team) bool { return t.ID == id })
 }
 
 // TeamByHandle is the team with the handle (normalized).
@@ -496,14 +434,7 @@ func (s *Store) TeamByHandle(ctx context.Context, handle string) (Team, error) {
 	if err != nil {
 		return Team{}, err
 	}
-	ts, err := s.queryTeams(ctx, `WHERE handle = ?`, h)
-	if err == nil && len(ts) == 0 {
-		err = ErrNotFound
-	}
-	if err != nil {
-		return Team{}, err
-	}
-	return ts[0], nil
+	return s.teamWhere(ctx, func(t Team) bool { return t.Handle == h })
 }
 
 // SaveTeam creates a team (ID 0) or replaces one's fields and agents.
@@ -523,52 +454,85 @@ func (s *Store) SaveTeam(ctx context.Context, t Team) (Team, error) {
 	if t.MaxRounds < 0 {
 		return Team{}, AgentError{"max_rounds is 0 (the default) or more"}
 	}
-	err = s.tx(ctx, func(tx *sql.Tx) error {
-		if err := handleFree(ctx, tx, t.Handle, 0, t.ID); err != nil {
-			return err
-		}
-		now := s.ts()
-		if t.ID == 0 {
-			var err error
-			t.ID, err = s.insertTx(ctx, tx, "teams", `INSERT INTO teams (id, handle, name, playbook, max_rounds, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?)`, t.Handle, t.Name, t.Playbook, t.MaxRounds, now, now)
-			if err != nil {
-				return err
-			}
-		} else if err := affected(tx.ExecContext(ctx, `UPDATE teams SET handle = ?, name = ?, playbook = ?, max_rounds = ?, updated_at = ? WHERE id = ?`,
-			t.Handle, t.Name, t.Playbook, t.MaxRounds, now, t.ID)); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM team_members WHERE team_id = ?`, t.ID); err != nil {
-			return err
-		}
-		seen := map[int64]bool{}
-		for i, id := range t.Agents {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			if id == LeadAgentID {
-				return AgentError{"@lead is in every channel; it is in no team"}
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO team_members (team_id, agent_id, position) VALUES (?, ?, ?)`, t.ID, id, i); err != nil {
-				if strings.Contains(err.Error(), "FOREIGN KEY") {
-					return AgentError{fmt.Sprintf("unknown agent %d", id)}
-				}
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	if err := s.saveTeam(ctx, t); err != nil {
 		return Team{}, err
 	}
-	return s.Team(ctx, t.ID)
+	s.agentsChanged()
+	return s.TeamByHandle(ctx, t.Handle)
 }
 
-// DeleteTeam removes a team; its agents stay, and so do their memberships
-// (no longer noted as the team's).
+func (s *Store) saveTeam(ctx context.Context, t Team) error {
+	s.defs.mu.Lock()
+	defer s.defs.mu.Unlock()
+	set, err := s.loadDefs(ctx)
+	if err != nil {
+		return err
+	}
+	old := ""
+	if t.ID != 0 {
+		var ok bool
+		if old, ok = set.teamsBy[t.ID]; !ok {
+			return ErrNotFound
+		}
+	}
+	if err := set.handleFree(t.Handle, old); err != nil {
+		return err
+	}
+	f := agentfiles.TeamFile{Handle: t.Handle, Name: t.Name, MaxRounds: t.MaxRounds, Agents: []string{}, Playbook: t.Playbook}
+	for _, id := range t.Agents {
+		if id == LeadAgentID {
+			return AgentError{"@lead is in every channel; it is in no team"}
+		}
+		h, ok := set.handles[id]
+		if !ok {
+			return AgentError{fmt.Sprintf("unknown agent %d", id)}
+		}
+		if !slices.Contains(f.Agents, h) {
+			f.Agents = append(f.Agents, h)
+		}
+	}
+	for _, h := range set.teams[old].Agents { // agents only another computer has stay in the file
+		if _, ok := set.agentIDs[h]; !ok && !slices.Contains(f.Agents, h) {
+			f.Agents = append(f.Agents, h)
+		}
+	}
+	rel := agentfiles.TeamPath(t.Handle)
+	if err := s.writeDef(rel, agentfiles.RenderTeam(f)); err != nil {
+		return err
+	}
+	if old == "" || old == t.Handle {
+		return nil
+	}
+	if err := s.renameRow(ctx, "teams", "handle", t.ID, t.Handle, rel); err != nil {
+		return errors.Join(err, s.removeDef(rel))
+	}
+	return s.removeDef(agentfiles.TeamPath(old))
+}
+
+// DeleteTeam removes a team and its file; its agents stay, and so do their
+// memberships (no longer noted as the team's).
 func (s *Store) DeleteTeam(ctx context.Context, id int64) error {
+	if err := s.deleteTeam(ctx, id); err != nil {
+		return err
+	}
+	s.agentsChanged()
+	return nil
+}
+
+func (s *Store) deleteTeam(ctx context.Context, id int64) error {
+	s.defs.mu.Lock()
+	defer s.defs.mu.Unlock()
+	set, err := s.loadDefs(ctx)
+	if err != nil {
+		return err
+	}
+	h, ok := set.teamsBy[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if err := s.removeDef(agentfiles.TeamPath(h)); err != nil {
+		return err
+	}
 	return affected(s.db.ExecContext(ctx, `DELETE FROM teams WHERE id = ?`, id))
 }
 
@@ -603,8 +567,12 @@ func (s *Store) memberTarget(ctx context.Context, taskID int64) (Task, error) {
 // ChannelMembers are the agents in a channel or thread, by when they joined;
 // @lead, in every channel, is not listed.
 func (s *Store) ChannelMembers(ctx context.Context, channelID int64) ([]ChannelMember, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.channel_id, m.agent_id, a.handle, a.name, a.role, a.paused, m.team_id, COALESCE(t.handle, ''),
-		m.session_id, m.joined_at FROM channel_members m JOIN agents a ON a.id = m.agent_id LEFT JOIN teams t ON t.id = m.team_id
+	set, err := s.definitions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT m.channel_id, m.agent_id, m.team_id, m.session_id, m.joined_at
+		FROM channel_members m JOIN agents a ON a.id = m.agent_id
 		WHERE m.channel_id = ? ORDER BY m.joined_at, a.handle`, channelID)
 	if err != nil {
 		return nil, err
@@ -615,8 +583,16 @@ func (s *Store) ChannelMembers(ctx context.Context, channelID int64) ([]ChannelM
 		var m ChannelMember
 		var team, sess sql.NullInt64
 		var joined int64
-		if err := rows.Scan(&m.ChannelID, &m.AgentID, &m.Handle, &m.Name, &m.Role, &m.Paused, &team, &m.TeamHandle, &sess, &joined); err != nil {
+		if err := rows.Scan(&m.ChannelID, &m.AgentID, &team, &sess, &joined); err != nil {
 			return nil, err
+		}
+		a, ok := set.agent(m.AgentID)
+		if !ok {
+			continue // its file is gone
+		}
+		m.Handle, m.Name, m.Role, m.Paused = a.Handle, a.Name, a.Role, a.Paused
+		if team.Valid {
+			m.TeamHandle = set.teamsBy[team.Int64]
 		}
 		m.TeamID, m.SessionID, m.JoinedAt = fromNullID(team), fromNullID(sess), fromMillis(joined)
 		out = append(out, m)
@@ -675,6 +651,7 @@ func (s *Store) Invite(ctx context.Context, channelID int64, handle string) (Inv
 		}
 		out.Team, ids, teamID = &t, t.Agents, &t.ID
 	}
+	var added []int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		for _, id := range ids {
 			res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO channel_members (channel_id, agent_id, team_id, joined_at) VALUES (?, ?, ?, ?)`,
@@ -683,19 +660,23 @@ func (s *Store) Invite(ctx context.Context, channelID int64, handle string) (Inv
 				return err
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
-				a, err := s.agentTx(ctx, tx, `WHERE a.id = ?`, id)
-				if err != nil {
-					return err
-				}
-				out.Agents = append(out.Agents, a)
+				added = append(added, id)
 			}
 		}
 		return nil
 	})
-	if out.Agents == nil {
-		out.Agents = []Agent{}
+	out.Agents = []Agent{}
+	if err != nil {
+		return out, err
 	}
-	return out, err
+	for _, id := range added {
+		a, err := s.Agent(ctx, id)
+		if err != nil {
+			return out, err
+		}
+		out.Agents = append(out.Agents, a)
+	}
+	return out, nil
 }
 
 // Kick removes the agent with the handle from a channel or thread, or every
@@ -854,21 +835,18 @@ func (s *Store) ProposeAgent(ctx context.Context, m TaskMessage, agentID *int64,
 	if err := checkAgent(&a); err != nil {
 		return AgentProposal{}, TaskMessage{}, err
 	}
-	var msg TaskMessage
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var self int64
-		if agentID != nil {
-			self = *agentID
-		}
-		if err := handleFree(ctx, tx, a.Handle, self, 0); err != nil {
-			return err
-		}
-		return checkSkills(ctx, tx, a.Skills)
-	})
+	set, err := s.definitions(ctx)
 	if err != nil {
 		return AgentProposal{}, TaskMessage{}, err
 	}
-	if msg, err = s.AddTaskMessage(ctx, m); err != nil {
+	if err := set.handleFree(a.Handle, set.handles[a.ID]); err != nil {
+		return AgentProposal{}, TaskMessage{}, err
+	}
+	if _, err := set.skillNames(a.Skills); err != nil {
+		return AgentProposal{}, TaskMessage{}, err
+	}
+	msg, err := s.AddTaskMessage(ctx, m)
+	if err != nil {
 		return AgentProposal{}, TaskMessage{}, err
 	}
 	payload, _ := json.Marshal(agentSnapshot(a))
@@ -899,14 +877,14 @@ func (s *Store) DecideProposal(ctx context.Context, id int64, apply bool, edited
 		}
 		var agentID int64
 		if p.AgentID == nil {
-			created, err := s.CreateAgent(ctx, a, AgentByProposal, p.SessionID)
+			created, err := s.CreateAgent(ctx, a)
 			if err != nil {
 				return p, err
 			}
 			agentID = created.ID
 		} else {
 			a.ID = *p.AgentID
-			if _, err := s.UpdateAgent(ctx, a, AgentByProposal, p.SessionID); err != nil {
+			if _, err := s.UpdateAgent(ctx, a); err != nil {
 				return p, err
 			}
 			agentID = a.ID

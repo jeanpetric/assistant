@@ -163,7 +163,7 @@ func TestLeadStartsThread(t *testing.T) {
 	}
 	a.Wait()
 	sys := prompts(r, a, work.ID)
-	if len(sys) != 1 || !strings.HasSuffix(sys[0].SystemPrompt, fmt.Sprintf(ThreadNote, "budget-forecast", ch.ID)) {
+	if len(sys) != 1 || !strings.HasSuffix(sys[0].SystemPrompt, fmt.Sprintf(ThreadNote, "budget-forecast", ch.ID)+ReadyRule+threadGo) {
 		t.Fatalf("thread session requests = %+v", sys)
 	}
 	if rs := reports(r); len(rs) != 1 || !strings.Contains(rs[0], fmt.Sprintf("Session #%d", work.ID)) || !strings.Contains(rs[0], "finished") {

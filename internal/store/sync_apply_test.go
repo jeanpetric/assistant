@@ -459,7 +459,7 @@ func TestApplyMovesTasksOutOfDeletedLanes(t *testing.T) {
 	}
 }
 
-// Skills made with the same name on two nodes both stay, one renamed.
+// Rows made with the same name on two nodes both stay, one renamed.
 func TestApplyRenamesClashingNames(t *testing.T) {
 	ctx := context.Background()
 	ns := nodes(t, 2)
@@ -472,15 +472,11 @@ func TestApplyRenamesClashingNames(t *testing.T) {
 	}
 	exchange(t, a, b)
 	same(t, a, b)
-	skills, err := a.Skills(ctx)
+	names, err := a.idsByName(ctx, `SELECT id, name FROM skills`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, s := range skills {
-		names = append(names, s.Name+"="+s.Body)
-	}
-	if !slices.Contains(names, "Review=a") || !slices.Contains(names, "review (2)=b") {
+	if names["Review"] == 0 || names["review (2)"] == 0 {
 		t.Fatalf("skills %v", names)
 	}
 }

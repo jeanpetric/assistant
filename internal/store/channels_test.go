@@ -800,3 +800,117 @@ func TestArchiveChannel(t *testing.T) {
 		t.Fatalf("messages = %v %v", msgs, err)
 	}
 }
+
+// The Threads view lists read threads too: channel threads the user wrote
+// in, followed ones and ones that notify; each with its root, reply count
+// and latest replies.
+func TestThreadsView(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	c := mustChannel(t, s, "c")
+	root := say(t, s, c.ID, nil, "", "can you split it?", false)
+	rt, err := s.StartReplyThread(ctx, root.ID, TaskMessage{Body: "please"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.CreateSession(ctx, Session{TaskID: rt.TaskID, Status: StatusIdle, Mode: "plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := sess.ID
+	for _, b := range []string{"on it", "half done", "done"} {
+		say(t, s, rt.TaskID, &sid, "", b, false)
+	}
+	agents := mustTask(t, s, Task{Title: "agents only", ParentID: &c.ID})
+	say(t, s, agents.ID, &sid, "", "nobody asked", false)
+	s.MarkAllRead(ctx)
+	quiet := mustTask(t, s, Task{Title: "quiet", ParentID: &c.ID})
+	say(t, s, quiet.ID, &sid, "", "fyi", false)
+	followed := mustTask(t, s, Task{Title: "inbox task"})
+	say(t, s, followed.ID, &sid, "", "x", false)
+	if _, err := s.SetFollowed(ctx, followed.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ThreadsView(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []int64{}
+	for _, x := range got {
+		ids = append(ids, x.TaskID)
+	}
+	// Latest first: the followed inbox task, the unread agents' thread, then the read one the user wrote in.
+	if want := []int64{followed.ID, quiet.ID, rt.TaskID}; fmt.Sprint(ids) != fmt.Sprint(want) {
+		t.Fatalf("ids = %v, want %v", ids, want)
+	}
+	th := got[2]
+	if th.Root == nil || th.Root.ID != root.ID || th.ReplyCount != 4 || len(th.Latest) != ThreadCardReplies || th.Latest[0].Body != "on it" ||
+		th.Latest[2].Body != "done" || th.Unread != 0 || th.LastReadID != th.Latest[2].ID {
+		t.Fatalf("read thread = %+v", th)
+	}
+	if got[1].Unread != 1 || got[1].Root == nil || got[1].Root.Anchored || got[0].Channel != "inbox" || got[0].Root != nil {
+		t.Fatalf("others = %+v / %+v", got[1], got[0])
+	}
+
+	// An archived thread (✅) stays; a thread of an archived channel goes.
+	if err := s.ArchiveTask(ctx, rt.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.ThreadsView(ctx, ""); len(got) != 3 || got[2].TaskID != rt.TaskID {
+		t.Fatalf("archived thread = %+v", got)
+	}
+	c2 := mustChannel(t, s, "old")
+	gone := mustTask(t, s, Task{Title: "gone", ParentID: &c2.ID})
+	say(t, s, gone.ID, nil, "", "mine", false)
+	if err := s.ArchiveTask(ctx, c2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.ThreadsView(ctx, ""); len(got) != 3 {
+		t.Fatalf("thread of an archived channel listed: %+v", got)
+	}
+	// More new replies than ThreadCardReplies: every new one, up to ThreadCardNewReplies.
+	for i := range 5 {
+		say(t, s, quiet.ID, &sid, "", fmt.Sprint("new ", i), false)
+	}
+	got, _ = s.ThreadsView(ctx, "")
+	if got[0].TaskID != quiet.ID || got[0].Unread != 6 || len(got[0].Latest) != 6 || got[0].Latest[0].Body != "fyi" {
+		t.Fatalf("new replies = %+v", got[0])
+	}
+	for i := range ThreadCardNewReplies {
+		say(t, s, quiet.ID, &sid, "", fmt.Sprint("more ", i), false)
+	}
+	if got, _ = s.ThreadsView(ctx, ""); len(got[0].Latest) != ThreadCardNewReplies {
+		t.Fatalf("capped = %d", len(got[0].Latest))
+	}
+	// A workspace's view has only its threads.
+	if got, _ := s.ThreadsView(ctx, "Elsewhere"); len(got) != 0 {
+		t.Fatalf("other workspace = %+v", got)
+	}
+	if got, _ := s.ThreadsView(ctx, got[0].Workspace); len(got) != 3 {
+		t.Fatalf("own workspace = %+v", got)
+	}
+}
+
+// Read threads stop at ThreadsViewLimit; one with something new is listed
+// past it.
+func TestThreadsViewLimit(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	c := mustChannel(t, s, "c")
+	old := mustTask(t, s, Task{Title: "old but new", ParentID: &c.ID})
+	say(t, s, old.ID, nil, "", "mine", false)
+	s.MarkAllRead(ctx)
+	sess, err := s.CreateSession(ctx, Session{TaskID: old.ID, Status: StatusIdle, Mode: "plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	say(t, s, old.ID, &sess.ID, "", "an answer", false)
+	for i := range ThreadsViewLimit + 2 {
+		x := mustTask(t, s, Task{Title: fmt.Sprint("t", i), ParentID: &c.ID})
+		say(t, s, x.ID, nil, "", "mine", false)
+	}
+	got, err := s.ThreadsView(ctx, "")
+	if err != nil || len(got) != ThreadsViewLimit+1 || got[len(got)-1].TaskID != old.ID {
+		t.Fatalf("got %d threads, last %+v, %v", len(got), got[len(got)-1].FollowedThread, err)
+	}
+}

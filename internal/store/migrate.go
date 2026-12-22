@@ -1154,6 +1154,41 @@ UPDATE sessions SET needs_input = ''
 	WHERE needs_input IN ('asked a question on the task', 'asked a question')
 	AND task_id IN (SELECT id FROM tasks WHERE kind = 'channel' OR parent_id IS NOT NULL);
 `,
+	// Agents kept as files in a git repository (task #48, docs/channels.md):
+	// what this computer last read from or wrote to each file (path
+	// relative to agents_dir), as hashes of the file and of the agent or
+	// team it matched, so either side's changes are told apart. Local; only
+	// adds.
+	`
+CREATE TABLE agent_files (
+	path TEXT PRIMARY KEY,
+	file_hash TEXT NOT NULL,
+	db_hash TEXT NOT NULL
+);
+`,
+	// Work in a channel's thread starts on a go (task #607): thread_gos holds
+	// it, session_waits the sessions waiting for the user to finish writing,
+	// held_messages the user's messages not passed on yet. Local, as agents
+	// run on this computer. The threads so far had none to wait for: they
+	// have their go. Only adds.
+	`
+CREATE TABLE thread_gos (
+	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+	session_id INTEGER,
+	message TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE TABLE session_waits (
+	session_id INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+	task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	created_at INTEGER NOT NULL
+);
+CREATE TABLE held_messages (
+	message_id INTEGER PRIMARY KEY REFERENCES task_messages(id) ON DELETE CASCADE
+);
+INSERT INTO thread_gos (task_id, created_at)
+	SELECT t.id, t.created_at FROM tasks t JOIN tasks p ON p.id = t.parent_id WHERE p.kind = 'channel';
+`,
 	// Reminders about a message, as in Slack (task #593): at remind_at the
 	// node that made one notifies the user (fired_at); done_at once he has
 	// dealt with it. A reminder goes with its message. Nothing to carry over.

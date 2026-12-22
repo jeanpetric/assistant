@@ -231,12 +231,49 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, t)
+	task, err := s.app.Store.Task(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := struct {
+		store.Thread
+		Working []string  `json:"working"` // whose turns run for it (see app.Working)
+		Go      *store.Go `json:"go"`      // null while its members only read and discuss
+	}{Thread: t, Working: s.app.WorkingNames(r.Context(), task)}
+	if g, err := s.app.Store.Go(r.Context(), id); err == nil {
+		out.Go = &g
+	} else if !errors.Is(err, store.ErrNotFound) {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
 }
 
-// listThreads is the Threads view: followed threads with new replies or an
-// open question, the latest first.
+// listThreads lists followed threads with new replies or an open question,
+// the latest first (the sidebar's and the badge's counts); with ?view=1 the
+// Threads view's cards instead (of ?workspace= if given), read threads too, each with its root and
+// latest replies (see store.ThreadsView).
 func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "1" {
+		cards, err := s.app.Store.ThreadsView(r.Context(), r.URL.Query().Get("workspace"))
+		if err == nil {
+			var ptrs []*store.TaskMessage
+			for i := range cards {
+				ptrs = append(ptrs, cards[i].Root)
+				for j := range cards[i].Latest {
+					ptrs = append(ptrs, &cards[i].Latest[j])
+				}
+			}
+			err = s.withProposals(r, ptrs...)
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, cards)
+		return
+	}
 	xs, err := s.app.Store.FollowedThreads(r.Context())
 	if err != nil {
 		writeErr(w, err)

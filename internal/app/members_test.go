@@ -46,7 +46,7 @@ func memberApp(t *testing.T) (*App, *fakeRunner, store.Task, store.Agent) {
 	a.AttentionDelay = 10 * time.Millisecond
 	ctx := context.Background()
 	ch := newChannel(t, a, "feature")
-	ag, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@reviewer", Role: "reviews PRs", Instructions: "Step in when a PR is opened."}, store.AgentByUser, nil)
+	ag, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@reviewer", Role: "reviews PRs", Instructions: "Step in when a PR is opened."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestMemberCapsAndPause(t *testing.T) {
 
 	a.MemberDailyTurns = 0
 	ag.Paused = true
-	a.Store.UpdateAgent(ctx, ag, store.AgentByUser, nil)
+	a.Store.UpdateAgent(ctx, ag)
 	n := len(wakes(t, a, ch.ID))
 	say(t, a, ch.ID, "@reviewer three")
 	a.Wait()
@@ -201,8 +201,8 @@ func TestMemberCapsAndPause(t *testing.T) {
 
 	// A team's handle wakes its agents.
 	ag.Paused, ag.CanStartWork = false, true
-	a.Store.UpdateAgent(ctx, ag, store.AgentByUser, nil)
-	dev, _ := a.Store.CreateAgent(ctx, store.Agent{Handle: "@dev"}, store.AgentByUser, nil)
+	a.Store.UpdateAgent(ctx, ag)
+	dev, _ := a.Store.CreateAgent(ctx, store.Agent{Handle: "@dev"})
 	if _, err := a.Store.SaveTeam(ctx, store.Team{Handle: "@coding", Agents: []int64{dev.ID}, Playbook: "dev builds"}); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestThreadMessageGoesToMembers(t *testing.T) {
 
 	paused := ag
 	paused.Paused = true
-	if _, err := a.Store.UpdateAgent(ctx, paused, store.AgentByUser, nil); err != nil {
+	if _, err := a.Store.UpdateAgent(ctx, paused); err != nil {
 		t.Fatal(err)
 	}
 	x = say(t, a, th.ID, "nobody's here, then")
@@ -348,12 +348,217 @@ func TestThreadMessageGoesToMembers(t *testing.T) {
 	work := x.Routed.SessionID
 
 	paused.Paused = false
-	if _, err := a.Store.UpdateAgent(ctx, paused, store.AgentByUser, nil); err != nil {
+	if _, err := a.Store.UpdateAgent(ctx, paused); err != nil {
 		t.Fatal(err)
 	}
 	x = say(t, a, th.ID, "and the CSV")
 	a.Wait()
 	if x.Routed == nil || x.Routed.SessionID != work || x.Routed.Members {
 		t.Fatalf("routed to the thread's session = %+v", x.Routed)
+	}
+}
+
+// A member's session on the channel answers in the thread of the message it
+// was woken for. The user's replies there go on in that session, each once,
+// whether its message named @jean or not: no second session of the agent
+// starts on the thread, and @lead isn't given the answer (task #602).
+func TestThreadStaysWithChannelSession(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+	idea := say(t, a, ch.ID, "@reviewer look at the importer")
+	a.Wait()
+	sess, err := a.Store.MemberSession(ctx, ag.ID, ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(body string) int64 {
+		t.Helper()
+		x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &sess.ID, Body: body}, PostOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Wait()
+		return x.TaskID
+	}
+	th := post("Done, @jean: is the CSV in scope?")
+	if root, _ := a.Store.TaskMessage(ctx, idea.ID); root.ThreadTaskID == nil || *root.ThreadTaskID != th {
+		t.Fatalf("answered in %d, root %+v", th, root)
+	}
+	lead := len(prompts(r, a, idea.Routed.SessionID))
+	a.MemberDailyTurns = 1 // reached: an answer to its question still gets through
+	reply := func(body string) {
+		t.Helper()
+		n := len(prompts(r, a, sess.ID))
+		x := say(t, a, th, body)
+		a.Wait()
+		got := prompts(r, a, sess.ID)
+		if len(got) != n+1 || strings.Count(got[n].Prompt, body) != 1 ||
+			!strings.Contains(got[n].Prompt, fmt.Sprintf(MemberInThread, th, sess.ID)) {
+			t.Fatalf("%q: the session got %d prompts, want 1 more than %d", body, len(got), n)
+		}
+		if ss, _ := a.Store.Sessions(ctx, th, ""); len(ss) != 0 {
+			t.Fatalf("%q started sessions on the thread: %+v", body, ss)
+		}
+		ws := wakes(t, a, th)
+		if last := ws[len(ws)-1]; !last.Engage || last.UptoMessageID != x.ID || *last.SessionID != sess.ID {
+			t.Fatalf("%q: wake = %+v", body, last)
+		}
+	}
+	reply("yes, the CSV too")
+	if got := len(prompts(r, a, idea.Routed.SessionID)); got != lead {
+		t.Fatalf("@lead got the answer: %d prompts, had %d", got, lead)
+	}
+	a.MemberDailyTurns = 0
+	post("Started on the CSV.")
+	reply("and the XLSX") // names no one: it follows the thread
+	reply("@reviewer and the PDF")
+
+	// Paused, it isn't woken: the answer to its question goes to it directly.
+	post("PDF done, @jean?")
+	ag.Paused = true
+	if _, err := a.Store.UpdateAgent(ctx, ag); err != nil {
+		t.Fatal(err)
+	}
+	if x := say(t, a, th, "great"); x.Routed == nil || x.Routed.SessionID != sess.ID {
+		t.Fatalf("paused: routed %+v", x.Routed)
+	}
+}
+
+// Each member that wrote in a thread gets the user's reply once, in its own
+// session there, and a session on the thread keeps it.
+func TestThreadReplyWakesEachAgentOnce(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+	th, _ := a.Store.CreateTask(ctx, store.Task{Title: "Importer", ParentID: &ch.ID})
+	say(t, a, th.ID, "@reviewer look")
+	a.Wait()
+	sess, err := a.Store.MemberSession(ctx, ag.ID, th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: th.ID, SessionID: &sess.ID, Body: "@jean merge it?"}, PostOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	say(t, a, th.ID, "yes, merge")
+	a.Wait()
+	got := prompts(r, a, sess.ID)
+	if len(got) != 2 || !strings.Contains(got[1].Prompt, "yes, merge") || strings.Contains(got[1].Prompt, "Answer in that thread") {
+		t.Fatalf("prompts = %+v", got)
+	}
+	if ss, _ := a.Store.Sessions(ctx, th.ID, ""); len(ss) != 1 {
+		t.Fatalf("sessions = %+v", ss)
+	}
+}
+
+// The user's reply in a reply thread with a go but no session goes to its members;
+// @lead gets it only when none of them takes it, or when it names @lead, so
+// the two never start on the same thing (task #602).
+func TestReplyThreadMembersBeforeLead(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r, "importer")
+	lead := say(t, a, ch.ID, "hello").Routed.SessionID
+	a.Wait()
+	root, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "Deploy is done."}, PostOpts{TopLevel: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	leadGot := func(body string) int {
+		n := 0
+		for _, q := range prompts(r, a, lead) {
+			n += strings.Count(q.Prompt, body)
+		}
+		return n
+	}
+
+	// Without a go @lead conducts: it gets it at once.
+	first := replyInThread(t, a, root.ID, "well done")
+	if rt := first.Message.Routed; rt == nil || rt.SessionID != lead || leadGot("well done") != 1 {
+		t.Fatalf("without a go routed = %+v", rt)
+	}
+	if err := a.Store.SetGo(ctx, store.Go{TaskID: first.TaskID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// No member's job: @lead gets it, once, and its 👀 is on it.
+	x := replyInThread(t, a, root.ID, "did it take long?")
+	if x.Message.Routed == nil || !x.Message.Routed.Members {
+		t.Fatalf("routed = %+v", x.Message.Routed)
+	}
+	if n := leadGot("did it take long?"); n != 1 {
+		t.Fatalf("@lead got it %d times", n)
+	}
+	if m, _ := a.Store.TaskMessage(ctx, x.Message.ID); len(m.Reactions) != 1 || !slices.Contains(m.Reactions[0].By, LeadTitle) {
+		t.Fatalf("reactions = %+v", m.Reactions)
+	}
+
+	// A member's job, by attention, then because it follows: @lead isn't given it.
+	for _, body := range []string{"fix the importer", "and the CSV"} {
+		say(t, a, x.TaskID, body)
+		a.Wait()
+		if n := leadGot(body); n != 0 {
+			t.Fatalf("@lead got %q too", body)
+		}
+		sess, err := a.Store.MemberSession(ctx, ag.ID, x.TaskID)
+		if err != nil || !strings.Contains(lastPrompt(t, r, a, sess.ID), body) {
+			t.Fatalf("%q: member session %+v, %v", body, sess, err)
+		}
+	}
+
+	// Named, @lead gets it at once.
+	if y := say(t, a, x.TaskID, "@lead what is left?"); y.Routed == nil || y.Routed.SessionID != lead {
+		t.Fatalf("@lead named: %+v", y.Routed)
+	}
+	a.Wait()
+	if n := leadGot("what is left?"); n != 1 {
+		t.Fatalf("@lead, named, got it %d times", n)
+	}
+
+	// A member past its cap doesn't take it: @lead does.
+	a.MemberDailyTurns = 1
+	say(t, a, x.TaskID, "the XLSX importer as well")
+	a.Wait()
+	if n := leadGot("the XLSX importer as well"); n != 1 {
+		t.Fatalf("with the member capped @lead got it %d times", n)
+	}
+}
+
+// A member woken on a channel's message after @lead handed it work in a
+// thread is told of that thread; work handed before the message isn't named.
+func TestMemberKnowsWhatLeadHanded(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+	lead := say(t, a, ch.ID, "hello").Routed.SessionID
+	a.Wait()
+	th, _ := a.Store.CreateTask(ctx, store.Task{Title: "Clickable names", ParentID: &ch.ID})
+	ask, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, Body: "make names clickable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.handedByLead(ctx, ag, ch, ask.ID); got != "" {
+		t.Fatalf("nothing handed: %q", got)
+	}
+	handed, err := a.Store.AddTaskMessage(ctx, store.TaskMessage{TaskID: th.ID, SessionID: &lead, Body: "@reviewer build this"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	want := fmt.Sprintf(HandedByLead, fmt.Sprintf("thread #%d %q", th.ID, th.Title))
+	if got := a.handedByLead(ctx, ag, ch, ask.ID); got != want {
+		t.Fatalf("handed = %q, want %q", got, want)
+	}
+	if got := a.handedByLead(ctx, ag, ch, handed.ID); got != "" {
+		t.Fatalf("handed before the message: %q", got)
+	}
+	a.work(ctx, ag, ch, "#feature", store.MemberWake{AgentID: ag.ID, TaskID: ch.ID, ChannelID: ch.ID, UptoMessageID: ask.ID, Reason: store.WakeAttention, Why: "mine"}, ask.ID)
+	a.Wait()
+	sess, err := a.Store.MemberSession(ctx, ag.ID, ch.ID)
+	if err != nil || !strings.Contains(lastPrompt(t, r, a, sess.ID), want) {
+		t.Fatalf("prompt lacks the thread: %v", err)
 	}
 }

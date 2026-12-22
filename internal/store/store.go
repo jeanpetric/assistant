@@ -21,11 +21,26 @@ type Store struct {
 	// onMessage is told of each message added to a task's thread here (see
 	// SetMessageHook); not of those sync brings.
 	onMessage func(TaskMessage)
+	// onAgents is told when an agent, team or skill is saved or deleted
+	// here (see SetAgentsHook).
+	onAgents func()
+	defs     definitions // the agents', teams' and skills' files
 }
 
 // SetMessageHook makes fn hear of every message added to a task's thread on
 // this node, after it is saved; fn must not block.
 func (s *Store) SetMessageHook(fn func(TaskMessage)) { s.onMessage = fn }
+
+// SetAgentsHook makes fn hear of every agent, team or skill created, saved
+// or deleted on this node, after it is saved; not of those sync brings. fn
+// must not block.
+func (s *Store) SetAgentsHook(fn func()) { s.onAgents = fn }
+
+func (s *Store) agentsChanged() {
+	if s.onAgents != nil {
+		s.onAgents()
+	}
+}
 
 func (s *Store) messageAdded(m TaskMessage) {
 	if s.onMessage != nil {
@@ -43,7 +58,7 @@ func Open(path string) (*Store, error) {
 	// A single connection serialises writes and keeps SQLite happy.
 	// Never run a query while iterating rows of another one.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, now: time.Now}
+	s := &Store{db: db, now: time.Now, defs: definitions{dir: path + ".agents"}}
 	if err := s.backupBeforeMigrating(context.Background(), path); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("backup before migrating: %w", err)

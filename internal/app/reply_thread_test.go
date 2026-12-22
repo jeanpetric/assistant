@@ -238,7 +238,7 @@ func TestReplyThreadNotToSlack(t *testing.T) {
 	if x.Message.Slack != nil || x.Message.Routed == nil || x.Message.Routed.SessionID != lead.ID {
 		t.Fatalf("reply = %+v, routed %+v", x.Message, x.Message.Routed)
 	}
-	ag, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@reviewer", Role: "reviews", Instructions: "x"}, store.AgentByUser, nil)
+	ag, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@reviewer", Role: "reviews", Instructions: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
