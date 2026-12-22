@@ -286,7 +286,12 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 		return &Routed{Error: err.Error()}
 	}
 	// A reply thread without a session of its own: the channel's @lead takes it.
+	// With members, only once none of them takes it (see wakeMembers), so
+	// that @lead doesn't hand on what a member already works on (task #602).
 	if anchored && target == nil {
+		if _, ok := a.membersFirst(ctx, task, m); ok {
+			return &Routed{Members: true}
+		}
 		return a.replyToLead(ctx, task, root, m)
 	}
 	if target != nil {
@@ -312,6 +317,40 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 		return &Routed{Error: err.Error()}
 	}
 	return &Routed{SessionID: sess.ID, Started: true}
+}
+
+// membersFirst says whether the user's reply m in the thread goes to its
+// members, and to the channel's @lead only if none of them takes it: in a
+// reply thread (its root is returned) with active members and no session of
+// its own. Not a reply that names @lead, or that answers a session's message
+// (see toThread).
+func (a *App) membersFirst(ctx context.Context, task store.Task, m store.TaskMessage) (store.TaskMessage, bool) {
+	root, err := a.Store.ThreadRoot(ctx, task.ID)
+	if err != nil || !root.Anchored || root.Question || task.ParentID == nil || !isUsers(m) ||
+		mentions([]store.TaskMessage{m}, LeadTitle) || !a.hasActiveMembers(ctx, task.ID) {
+		return root, false
+	}
+	if _, asked := a.askedJean(ctx, task.ID, m, root, true); asked {
+		return root, false
+	}
+	target, err := a.threadSession(ctx, task)
+	return root, err == nil && target == nil
+}
+
+// leadTakesOver gives the channel's @lead the user's replies among msgs that
+// were left to the thread's members first, none of whom took them.
+func (a *App) leadTakesOver(ctx context.Context, task store.Task, msgs []store.TaskMessage) {
+	for _, m := range msgs {
+		root, ok := a.membersFirst(ctx, task, m)
+		if !ok {
+			continue
+		}
+		x := PostedMessage{TaskMessage: m, Routed: a.replyToLead(ctx, task, root, m)}
+		if x.Routed.Error != "" {
+			log.Printf("thread %d: message %d to @lead: %s", task.ID, m.ID, x.Routed.Error)
+		}
+		a.lookedAt(ctx, &x)
+	}
 }
 
 // hasActiveMembers says whether a thread has a member, of its own or its

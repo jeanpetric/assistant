@@ -112,7 +112,8 @@ thread and #inbox rows have no *Reply in thread* (threads don't nest).
 Who gets your reply: the session that last named `@jean` in the thread since your previous reply
 gets it (as `The user answered your question …`), and a root a session wrote naming `@jean` gets
 every reply (when that session is a member's, it gets the reply once, as the member's wake: see
-[How members follow a channel](#how-members-follow-a-channel)); else a thread with a session of its own gets it as any thread does; otherwise the
+[How members follow a channel](#how-members-follow-a-channel)); else a thread with a session of its own gets it as any thread does; otherwise its
+members first (`routed.members`), and only if none of them takes it, or you name `@lead`, the
 channel's `@lead` (started if it has none) gets `[#name] Jean in thread #N (reply to task_message
 M) — task_message K: …` with the replied message, and passes it to the agent it concerns, answers
 in the thread, starts work on the thread, or, when no agent can answer, tags you there with
@@ -394,7 +395,8 @@ first, address findings with `@handle`. An agent that may not start work can't u
 what should start, and you or `@lead` start it (a workflow: only you). Members' turns don't change a thread's status.
 
 - **`@lead` answers first:** when a member engages on your message in a channel while `@lead`
-  works on it, the member's turn waits until `@lead`'s ends.
+  works on it, the member's turn waits until `@lead`'s ends. If `@lead` handed the member work in
+  a thread meanwhile, the turn names that thread, so the member doesn't do the same work twice.
 - **Daily caps:** 30 full turns a day for a member (its `daily_turns`), 100 for a channel's
   members together; past them it is passed over (`capped`).
 - **Every wake is logged** (`member_wakes`: reason `attention`, `mention`, `followed` or

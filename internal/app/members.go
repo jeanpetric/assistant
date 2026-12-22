@@ -166,6 +166,7 @@ func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMe
 	}
 	fromUser := slices.ContainsFunc(msgs, isUsers)
 	asker := a.askingAgent(ctx, task, msgs)
+	taken := false
 	for _, m := range members {
 		ag, err := a.Store.Agent(ctx, m.AgentID)
 		if err != nil || ag.Paused || (len(only) > 0 && !slices.Contains(only, ag.ID)) {
@@ -214,7 +215,11 @@ func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMe
 			}
 			continue
 		}
+		taken = true
 		a.work(ctx, ag, task, where, w, theirs[0].ID)
+	}
+	if !taken && len(only) == 0 && task.Kind != store.KindChannel {
+		a.leadTakesOver(ctx, task, msgs)
 	}
 }
 
@@ -500,6 +505,7 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 		a.writeMessage(ctx, &b, x, 4000)
 	}
 	text := fmt.Sprintf(MemberWork, where, w.Why, strings.TrimSpace(b.String()))
+	text += a.handedByLead(ctx, ag, task, w.UptoMessageID)
 	for _, sess := range a.memberSessions(ctx, ag.ID, task) {
 		msg := text
 		if sess.TaskID != task.ID {
@@ -543,6 +549,47 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 	w.SessionID = &started.ID
 	a.logWork(ctx, w)
 	a.lookAtUsers(ctx, ag, fresh)
+}
+
+// HandedByLead follows MemberWork on a channel when @lead, who had the same
+// messages first, wrote to the member in other threads since: %s the threads.
+const HandedByLead = "\n\n@lead has since handed you work in %s, where your session on that thread does it. " +
+	"If that is what the messages above ask for, don't start on it here too, and post nothing."
+
+// handedByLead is HandedByLead for the agent's turn on the channel's
+// messages up to upto; "" if @lead handed it nothing after them.
+func (a *App) handedByLead(ctx context.Context, ag store.Agent, channel store.Task, upto int64) string {
+	if channel.Kind != store.KindChannel {
+		return ""
+	}
+	lead, err := a.leadSession(ctx, channel.ID)
+	if err != nil {
+		return ""
+	}
+	msgs, err := a.Store.ThreadMessagesBy(ctx, channel.ID, lead.ID, upto)
+	if err != nil {
+		log.Printf("channel %d: @lead's messages: %v", channel.ID, err)
+		return ""
+	}
+	team := ""
+	if m, err := a.Store.ChannelMember(ctx, channel.ID, ag.ID); err == nil {
+		team = m.TeamHandle
+	}
+	var threads []string
+	for _, m := range msgs {
+		if !mentions([]store.TaskMessage{m}, ag.Handle, team) {
+			continue
+		}
+		if t, err := a.Store.Task(ctx, m.TaskID); err == nil {
+			if name := fmt.Sprintf("thread #%d %q", t.ID, t.Title); !slices.Contains(threads, name) {
+				threads = append(threads, name)
+			}
+		}
+	}
+	if len(threads) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(HandedByLead, strings.Join(threads, ", "))
 }
 
 // lookAtUsers puts the member's 👀 on the user's messages it was just given
