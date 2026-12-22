@@ -339,6 +339,11 @@ eq(parseChatHash('#/agents/5'), { view: 'agents', id: '5', thread: 0 }, 'an agen
 eq(parseChatHash('#/agents/team/new'), { view: 'agents', id: 'team/new', thread: 0 }, 'new team');
 eq(parseChatHash('#/agents/bogus'), { view: 'agents', id: '', thread: 0 }, 'unknown agent address');
 eq(chatHashOf({ view: 'agents', id: 'team/3' }), '#/agents/team/3', 'team hash');
+for (const [hash, id] of [['#/skills', ''], ['#/skills/12', '12'], ['#/skills/new', 'new']]) {
+  eq(parseChatHash(hash), { view: 'skills', id, thread: 0 }, hash);
+  eq(chatHashOf(parseChatHash(hash)), hash, hash + ' back');
+}
+eq(parseChatHash('#/skills/bogus').id, '', 'unknown skill address');
 
 // /invite and /kick in a message box.
 eq(parseSlash('/invite @qa, coding'), { cmd: 'invite', handles: ['@qa', '@coding'] }, 'invite');
@@ -499,6 +504,38 @@ agentBoxes[0].checked = true;
 calls.length = 0;
 await find(ap.el, x => x.tag === 'button' && x.text === 'Create').fire('click');
 eq(calls.find(c => c[1] === '/api/teams')[2], { handle: '@research', name: '', playbook: '', max_rounds: 0, agents: [3] }, 'new team');
+
+// The Skills page: the list, a skill edited, deleted (after a confirm) and made.
+replies['GET /api/skills'] = [{ id: 12, name: 'Implement', description: 'builds', body: 'do it', model: 'opus', artifact: false }, { id: 18, name: 'Review', body: 'r', model: '', artifact: true }];
+const button = (root, text) => find(root, x => x.tag === 'button' && x.text === text);
+let sp = await skillsPage('');
+eq(sp.el.querySelectorAll('.chat-item').map(x => [x.text, x.attrs.href]), [['Implement', '#/skills/12'], ['Review', '#/skills/18'], ['+ New skill', '#/skills/new']], 'skills list');
+sp = await skillsPage('99');
+if (!sp.el.text.includes('No such skill.')) fail('an unknown skill says so');
+sp = await skillsPage('12');
+const skillBody = find(sp.el, x => x.tag === 'textarea');
+eq(skillBody.value, 'do it', 'skill body shown');
+skillBody.value = 'do it well';
+replies['PATCH /api/skills/12'] = { id: 12 };
+calls.length = 0;
+await button(sp.el, 'Save').fire('click');
+eq([calls[0], location.hash], [['PATCH', '/api/skills/12', { name: 'Implement', description: 'builds', body: 'do it well', model: 'opus', artifact: false }], '#/skills/12'], 'skill saved');
+global.confirm = () => false;
+calls.length = 0;
+await button(sp.el, 'Delete').fire('click');
+eq(calls.length, 0, 'delete not confirmed');
+global.confirm = () => true;
+replies['DELETE /api/skills/12'] = null;
+await button(sp.el, 'Delete').fire('click');
+eq([calls[0].slice(0, 2), location.hash], [['DELETE', '/api/skills/12'], '#/skills'], 'skill deleted');
+sp = await skillsPage('new');
+eq(button(sp.el, 'Delete'), null, 'nothing to delete yet');
+find(sp.el, x => x.tag === 'input').value = ' Summary ';
+find(sp.el, x => x.tag === 'textarea').value = 'sum up';
+replies['POST /api/skills'] = { id: 21 };
+calls.length = 0;
+await button(sp.el, 'Create').fire('click');
+eq([calls[0], location.hash], [['POST', '/api/skills', { name: 'Summary', description: '', body: 'sum up', model: '', artifact: true }], '#/skills/21'], 'skill made');
 // Limits in the thread panel: held with Let go, pairs, decisions with overrides.
 eq(limitsEl(10, { held: false, pairs: [], decisions: [] }, () => {}), null, 'no limits, nothing shown');
 let reloaded = 0;

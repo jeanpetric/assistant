@@ -280,6 +280,9 @@ who follow the conversation and step in when it is their job.
 - **The Agents page** (`⌥⇧P`, *Agents* in the sidebar, `#/agents`): the agents and teams, a form
   for each, *New agent* (blank or from a template: `@reviewer`, `@qa`, `@pm`, `@researcher`), each
   agent's channels, sessions and cost, its revisions with *Restore*, *Delete*.
+- **The Skills page** (*Skills* under *Agents* in the sidebar, `#/skills`): the same skills as the
+  board's *Settings → Skills*, with a form for each, *New skill* and *Delete*. Skills have no
+  revisions; saves reach the skill's file like any other (see the files below).
 - **Teams** (`teams`, `team_members`): a handle, a name, a playbook (Markdown: who does what, in
   roughly which order) and its agents in order. *Make @coding / @review from your skills* makes the
   built-in team with its agents, each running your skill of that name (`@spec`: Spec guard and

@@ -10,7 +10,8 @@
 // right, a channel with /m/<message id> shows that message, with /r/<message id> a reply in thread to
 // that message in the panel (nothing is made until the first reply is sent). #/task/<id> (a link in a message) opens
 // the task's thread where it lives. #/agents is the Agents page: #/agents/<id> an agent,
-// #/agents/new a new one, #/agents/team/<id> or #/agents/team/new a team.
+// #/agents/new a new one, #/agents/team/<id> or #/agents/team/new a team. #/skills is the Skills
+// page: #/skills/<id> a skill, #/skills/new a new one.
 
 const chat = {
   // workspace: the one the sidebar shows (remembered); projects give every workspace.
@@ -40,6 +41,7 @@ function parseChatHash(hash) {
     const id = parts[1] === 'team' && (parts[2] === 'new' || n(parts[2])) ? 'team/' + parts[2] : parts[1] === 'new' || n(parts[1]) ? parts[1] : '';
     return { view: 'agents', id, thread: 0 };
   }
+  else if (parts[0] === 'skills') return { view: 'skills', id: parts[1] === 'new' || n(parts[1]) ? parts[1] : '', thread: 0 };
   else if (parts[0] === 'search') {
     let q = '';
     try { q = decodeURIComponent(parts[1] || ''); } catch (_) { q = parts[1]; }
@@ -65,7 +67,7 @@ function replyHash(channelId, msgId) {
 
 // The address of a view, with a thread open in it or not.
 function chatHashOf(r, thread = r.thread) {
-  if (r.view === 'agents') return r.id ? '#/agents/' + r.id : '#/agents';
+  if (r.view === 'agents' || r.view === 'skills') return r.id ? `#/${r.view}/${r.id}` : '#/' + r.view;
   const base = r.view === 'channel' ? `#/c/${r.id}` : r.view === 'search' ? `#/search/${encodeURIComponent(r.q || '')}` : `#/${r.view}`;
   return thread ? `${base}/t/${thread}` : base;
 }
@@ -391,6 +393,7 @@ function drawSidebar() {
       h('button', { class: 'ghost small', title: 'Keyboard shortcuts (?)', onclick: shortcutsDialog }, '?')),
     h('button', { class: 'chat-jump', onclick: () => chatSwitcher() }, 'Jump to…', hint('⌘K')),
     h('a', { href: '#/agents', class: 'chat-agents-link' + (cur.view === 'agents' ? ' active' : '') }, 'Agents', hint('⌥⇧P')),
+    h('a', { href: '#/skills', class: 'chat-agents-link' + (cur.view === 'skills' ? ' active' : '') }, 'Skills'),
     h('nav', { class: 'chat-nav' }, entries.slice(0, 2).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.slice(2).map(item),
       h('button', { class: 'ghost small chat-archived-link', title: 'Channels archived when their work was done', onclick: () => archivedChannelsDialog() }, 'Archived channels…')),
     ...(perm ? [perm] : []));
@@ -1326,6 +1329,66 @@ async function agentsPage(id) {
   };
 }
 
+// The fields of a skill as a form, like an agent's; value() gives them back.
+function skillForm(sk) {
+  const name = h('input', { type: 'text', value: sk.name || '', placeholder: 'e.g. Research summary', autocomplete: 'off' });
+  const description = h('input', { type: 'text', value: sk.description || '', placeholder: 'One line: what it is for' });
+  const body = h('textarea', { rows: 20, class: 'mono', placeholder: 'Markdown: what the agent does when it runs the skill' });
+  body.value = sk.body || '';
+  const model = h('input', { type: 'text', value: sk.model || '', placeholder: 'Model — the session\'s when empty' });
+  const artifact = h('input', { type: 'checkbox' });
+  artifact.checked = !!sk.artifact;
+  const el = h('div', { class: 'chat-agent-form' },
+    h('label', {}, 'Name', name), h('label', {}, 'Description', description),
+    h('label', {}, 'Instructions', body),
+    h('div', { class: 'muted small' }, 'Template vars: {{.Task.Title}}, {{.Task.ID}}, {{.Fields.pull_request}}, {{.Context}}'),
+    h('label', {}, 'Model', model),
+    h('label', { class: 'chat-check' }, artifact, ' Keep the agent\'s reply as an artifact on the task'));
+  const value = () => ({ name: name.value.trim(), description: description.value.trim(), body: body.value, model: model.value.trim(), artifact: artifact.checked });
+  return { el, value };
+}
+
+// The Skills page, laid out like Agents: the skills on the left, the chosen one's form on the right.
+// They are the same skills as in the board's Settings.
+async function skillsPage(id) {
+  const skills = await api('GET', '/api/skills') || [];
+  const reopen = hash => { chat.pageKey = ''; if (location.hash === hash) chatRoute(); else location.hash = hash; };
+  const list = h('nav', { class: 'chat-agents-list' },
+    h('div', { class: 'chat-sep' }, 'Skills'),
+    ...skills.map(sk => h('a', { href: '#/skills/' + sk.id, class: 'chat-item' + (String(sk.id) === id ? ' active' : ''), title: sk.description || null },
+      h('span', { class: 'chat-item-name' }, sk.name))),
+    h('a', { href: '#/skills/new', class: 'chat-item' + (id === 'new' ? ' active' : '') }, '+ New skill'));
+
+  let detail;
+  const sk = id === 'new' ? { artifact: true } : skills.find(x => String(x.id) === id);
+  if (sk) {
+    const form = skillForm(sk);
+    const save = async () => {
+      const saved = sk.id ? await api('PATCH', '/api/skills/' + sk.id, form.value()) : await api('POST', '/api/skills', form.value());
+      toast('Saved');
+      reopen('#/skills/' + saved.id);
+    };
+    const remove = async () => {
+      if (!confirm(`Delete skill ${sk.name}? Agents and workflows can no longer run it; artifacts it made stay.`)) return;
+      await api('DELETE', '/api/skills/' + sk.id);
+      reopen('#/skills');
+    };
+    detail = h('div', { class: 'chat-agent-detail' }, h('h2', {}, sk.id ? sk.name : 'New skill'), form.el,
+      h('div', { class: 'dialog-actions' },
+        sk.id ? h('button', { class: 'ghost danger', onclick: remove }, 'Delete') : null,
+        h('button', { onclick: save }, sk.id ? 'Save' : 'Create')));
+  } else {
+    detail = h('div', { class: 'chat-agent-detail' }, h('h2', {}, 'Skills'),
+      id ? h('p', { class: 'muted' }, 'No such skill.') : null,
+      h('p', {}, 'Skills are instructions an agent applies to its work, such as how to review a PR or write a summary. ' +
+        'Tick the ones an agent runs in its form on Agents; workflows run them as steps.'));
+  }
+  return {
+    el: h('div', { class: 'chat-page chat-agents' }, list, detail),
+    reload: async () => {}, markRead: async () => {},
+  };
+}
+
 // ---------- routing and refresh ----------
 
 async function refreshChat() {
@@ -1369,7 +1432,7 @@ async function chatRoute() {
       chat.page = null;
       chat.closePopover = null; // the old page's popover goes with it
       const page = await (r.view === 'unreads' ? unreadsPage() : r.view === 'threads' ? threadsPage() : r.view === 'search' ? searchPage(r.q)
-        : r.view === 'agents' ? agentsPage(r.id) : channelPage(r.id));
+        : r.view === 'agents' ? agentsPage(r.id) : r.view === 'skills' ? skillsPage(r.id) : channelPage(r.id));
       if (seq !== chat.seq) return;
       chat.page = page;
       main.replaceChildren(page.el);
