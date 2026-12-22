@@ -887,11 +887,34 @@ async function unreadsPage() {
 
 // The Threads view, as Slack's: the threads you wrote in, follow or that have new replies for you,
 // read ones too (new ones bold, with their count). Each shows the message it started on and its
-// latest replies; "Show N more replies" opens the whole conversation in place.
+// latest replies; "Show N more replies" opens the whole conversation in place, and its reply box
+// answers in the thread.
 async function threadsPage() {
   const list = h('div', { class: 'chat-list chat-thread-cards' });
   const full = new Map(); // task id → all its replies, once shown
+  const boxes = new Map(); // task id → its reply box, kept across redraws so a draft survives them
   let shown = '', cards = [];
+  // A thread's reply box, as Slack's: Enter posts on the thread, as the thread panel does.
+  const boxOf = t => {
+    if (!boxes.has(t.task_id)) {
+      const box = composer({
+        placeholder: 'Reply…',
+        send: async body => {
+          if (!(await slashCommand(t.task_id, body))) {
+            const res = await api('POST', `/api/tasks/${t.task_id}/messages`, { body });
+            if (res.answered_id) toast(res.queued ? 'Answer queued: the session is still working' : 'Answer sent: the session continues');
+            else routedToast(res);
+          }
+          if (full.has(t.task_id)) full.set(t.task_id, (await api('GET', `/api/threads/${t.task_id}`)).replies);
+          await reload(true);
+          box.input.focus();
+        },
+      });
+      box.el.classList.add('chat-card-composer');
+      boxes.set(t.task_id, box);
+    }
+    return boxes.get(t.task_id).el;
+  };
   const open = t => { location.hash = '#/threads/t/' + t.task_id; };
   const expand = async t => {
     const th = await api('GET', `/api/threads/${t.task_id}`);
@@ -906,14 +929,17 @@ async function threadsPage() {
         h('a', { class: 'chat-thread-title', href: '#/threads/t/' + t.task_id, title: 'Open the thread' }, `#${t.task_id} ${t.title}`),
         t.open_question ? h('span', { class: 'badge needs-input' }, '✋ question') : null, statusBadge(t.status),
         t.last_reply_at ? h('span', { class: 'muted small' }, ago(t.last_reply_at)) : null, countBadge(t.unread ? t.hard || t.unread : 0)),
-      t.root ? messageList([{ ...t.root, thread: null }], { lastRead: Infinity, onThread: () => open(t) }) : null,
-      more > 0 ? h('button', { class: 'chat-more-replies', onclick: () => expand(t) }, `Show ${more} more ${more === 1 ? 'reply' : 'replies'}`) : null,
-      replies.length ? messageList(replies, { lastRead: t.last_read_id, onThread: () => open(t) }) : null,
-      h('button', { class: 'ghost small chat-thread-reply', onclick: () => open(t) }, 'Reply…'));
+      h('div', { class: 'chat-thread-body' },
+        t.root ? messageList([{ ...t.root, thread: null }], { lastRead: Infinity, onThread: () => open(t) }) : null,
+        more > 0 ? h('button', { class: 'chat-more-replies', onclick: () => expand(t) }, `Show ${more} more ${more === 1 ? 'reply' : 'replies'}`) : null,
+        replies.length ? messageList(replies, { lastRead: t.last_read_id, onThread: () => open(t) }) : null,
+        boxOf(t)));
   };
   const draw = force => {
     const j = JSON.stringify([cards, [...full.keys()]]);
     if (j === shown && !force) return;
+    // Not under the user's typing: a poll's redraw waits while a reply box has the focus.
+    if (!force && [...boxes.values()].some(b => b.input === document.activeElement)) return;
     shown = j;
     list.replaceChildren(...(cards.length ? cards.map(cardEl)
       : [h('p', { class: 'muted chat-empty' }, 'No threads yet: the threads you write in or follow show here, and any thread with new replies for you.')]));

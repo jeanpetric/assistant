@@ -728,9 +728,22 @@ eq(tcards()[1].querySelector('.chat-more-replies'), null, 'nothing more to show'
 replies['GET /api/threads/20'] = { task: { id: 20 }, root: null, replies: [reply(71, 'start'), reply(72, 'go'), reply(73, 'half'), reply(74, 'more'), reply(75, 'done')], last_read_id: 73 };
 await moreBtn.fire('click');
 eq([texts(tcards()[0]), tcards()[0].querySelector('.chat-more-replies')], [['split it please', 'start', 'go', 'half', 'more', 'done'], null], 'the whole conversation');
-location.hash = '';
-await tcards()[0].querySelector('.chat-thread-reply').fire('click');
-eq(location.hash, '#/threads/t/20', 'Reply opens the thread');
+// Each thread has its reply box: Enter posts in the thread; a poll doesn't redraw under typing.
+eq(tcards().map(c => !!c.querySelector('.chat-card-composer')), [true, true], 'a reply box per thread');
+const tbox = find(tcards()[0], x => x.tag === 'textarea');
+tbox.value = 'thanks';
+replies['POST /api/tasks/20/messages'] = { id: 90, task_id: 20 };
+calls.length = 0;
+await tbox.fire('keydown', { key: 'Enter' });
+eq(calls.filter(c => c[0] === 'POST').map(c => [c[1], c[2]]), [['/api/tasks/20/messages', { body: 'thanks' }]], 'reply posts in the thread');
+eq([tbox.value, doc.activeElement === tbox, find(tcards()[0], x => x.tag === 'textarea') === tbox], ['', true, true], 'the box stays, focused, emptied');
+tbox.value = 'draft';
+replies['GET /api/threads?view=1'] = replies['GET /api/threads?view=1'].map(t => ({ ...t, reply_count: t.reply_count + 1 }));
+await thp.reload();
+eq([find(tcards()[0], x => x.tag === 'textarea').value, tcards()[0].querySelector('.chat-more-replies')], ['draft', null], 'no redraw while typing');
+doc.activeElement = null;
+await thp.reload();
+eq(tcards()[0].querySelector('.chat-thread-title').attrs.href, '#/threads/t/20', 'the title opens the thread');
 find(thp.el, x => x.classList.contains('chat-ref')).fire('click');
 eq(location.hash, '#/c/10', 'a thread\'s channel opens the channel');
 })().catch(e => fail(e.stack));

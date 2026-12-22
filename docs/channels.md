@@ -47,7 +47,7 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   an archived channel), of the open workspace: unread ones in bold with their count, the newest on
   top; every one with something new, read ones up to 50. Each shows the message it started on and
   its last three replies (all the new ones, up to ten), with a *New* line before the unread ones; *Show N more replies* opens the whole
-  conversation in place, and *Reply…* opens the thread. The sidebar's count is still the followed
+  conversation in place; its reply box (Enter sends) answers in the thread, and its title opens it. The title row has a background of its own, apart from the messages. The sidebar's count is still the followed
   threads with new replies or an open question, and any thread whose new replies notify (a
   question, `@jean`).
 
