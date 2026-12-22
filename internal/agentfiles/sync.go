@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -20,8 +21,12 @@ import (
 	"github.com/jeanpetric/assistant/internal/store"
 )
 
-// TeamsDir is the subdirectory of the teams' files.
-const TeamsDir = "teams"
+// TeamsDir and SkillsDir are the subdirectories of the teams' and the
+// skills' files.
+const (
+	TeamsDir  = "teams"
+	SkillsDir = "skills"
+)
 
 // Syncer keeps the agents and teams in the database and the files in Dir the
 // same. Which side changed is told by what this computer last synced
@@ -150,9 +155,10 @@ func handleOf(name string) (string, bool) {
 	return h, err == nil && h == "@"+base
 }
 
-// readDir reads the .md files in Dir (sub "") or Dir/teams, by path
-// relative to Dir; a missing directory has none.
-func (s *Syncer) readDir(sub string, res *Result) (map[string][]byte, error) {
+// readDir reads the .md files in Dir (sub "") or a subdirectory, by path
+// relative to Dir; a missing directory has none. Files whose names valid
+// refuses are skipped (want says what they should be), READMEs quietly.
+func (s *Syncer) readDir(sub string, valid func(string) bool, want string, res *Result) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	entries, err := os.ReadDir(filepath.Join(s.Dir, sub))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -166,10 +172,11 @@ func (s *Syncer) readDir(sub string, res *Result) (map[string][]byte, error) {
 			continue
 		}
 		rel := path.Join(sub, e.Name())
-		if _, ok := handleOf(e.Name()); !ok {
-			if !strings.EqualFold(e.Name(), "readme.md") {
-				res.Skipped = append(res.Skipped, fmt.Errorf("%s: the name is no handle (lowercase letters, digits and single dashes)", rel))
-			}
+		if strings.EqualFold(e.Name(), "readme.md") {
+			continue
+		}
+		if !valid(e.Name()) {
+			res.Skipped = append(res.Skipped, fmt.Errorf("%s: the name is no %s (lowercase letters, digits and single dashes)", rel, want))
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(s.Dir, rel))
@@ -203,15 +210,28 @@ func (s *Syncer) pass(ctx context.Context) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	agentFiles, err := s.readDir("", &res)
+	isHandle := func(name string) bool { _, ok := handleOf(name); return ok }
+	agentFiles, err := s.readDir("", isHandle, "handle", &res)
 	if err != nil {
 		return res, err
 	}
 	if len(agentFiles) == 0 && len(states) > 0 {
 		return res, fmt.Errorf("%s: %w", s.Dir, errEmptied)
 	}
-	teamFiles, err := s.readDir(TeamsDir, &res)
+	teamFiles, err := s.readDir(TeamsDir, isHandle, "handle", &res)
 	if err != nil {
+		return res, err
+	}
+	skillFiles, err := s.readDir(SkillsDir, func(name string) bool { return slugRE.MatchString(strings.TrimSuffix(name, ".md")) }, "slug", &res)
+	if err != nil {
+		return res, err
+	}
+	// Skills first: agents name them.
+	skills, err := s.skillSide(ctx, skillFiles, &res)
+	if err != nil {
+		return res, err
+	}
+	if err := s.reconcile(ctx, skills, states, func(rel string) bool { return strings.HasPrefix(rel, SkillsDir+"/") }, &res); err != nil {
 		return res, err
 	}
 	agents, err := s.agentSide(ctx, agentFiles)
@@ -295,8 +315,11 @@ func (s *Syncer) reconcile(ctx context.Context, x side, states map[string]store.
 }
 
 func what(rel string) string {
-	if strings.HasPrefix(rel, TeamsDir+"/") {
+	switch {
+	case strings.HasPrefix(rel, TeamsDir+"/"):
 		return "team"
+	case strings.HasPrefix(rel, SkillsDir+"/"):
+		return "skill"
 	}
 	return "agent"
 }
@@ -479,6 +502,92 @@ func (s *Syncer) teamSide(ctx context.Context, files map[string][]byte) (side, e
 			return false, nil
 		}
 		err := s.Store.DeleteTeam(ctx, t.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			err = nil
+		}
+		return false, err
+	}
+	return x, nil
+}
+
+var slugRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// Slug is a skill's file name without .md: its name in lowercase letters
+// and digits, the rest dashes ("Review: correctness" → review-correctness).
+func Slug(name string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			b.WriteRune(r)
+			dash = false
+		} else {
+			dash = true
+		}
+	}
+	return b.String()
+}
+
+func skillFile(x store.Skill) SkillFile {
+	return SkillFile{Name: x.Name, Description: x.Description, Model: x.Model, Artifact: x.Artifact, Body: x.Body}
+}
+
+// skillSide: a skill's file is skills/<slug of its name>.md and its name is
+// the frontmatter's, so the file's name follows from it. Two skills of one
+// slug can't both have a file: the later one is skipped.
+func (s *Syncer) skillSide(ctx context.Context, files map[string][]byte, res *Result) (side, error) {
+	list, err := s.Store.Skills(ctx)
+	if err != nil {
+		return side{}, err
+	}
+	byFile := map[string]store.Skill{}
+	db := map[string][]byte{}
+	for _, x := range list {
+		slug := Slug(x.Name)
+		if slug == "" {
+			res.Skipped = append(res.Skipped, fmt.Errorf("skill %q: its name has no letters or digits for a file name", x.Name))
+			continue
+		}
+		rel := path.Join(SkillsDir, slug+".md")
+		if other, ok := byFile[rel]; ok {
+			res.Skipped = append(res.Skipped, fmt.Errorf("skill %q: %s is %q's already; rename one", x.Name, rel, other.Name))
+			continue
+		}
+		byFile[rel], db[rel] = x, RenderSkill(skillFile(x))
+	}
+	x := side{files: files, db: db}
+	x.read = func(ctx context.Context, rel string, raw []byte) ([]byte, error) {
+		f, err := ParseSkill(raw)
+		if err != nil {
+			return nil, err
+		}
+		if want := path.Join(SkillsDir, Slug(f.Name)+".md"); want != rel {
+			return nil, fmt.Errorf("the skill %q belongs in %s", f.Name, want)
+		}
+		sk := store.Skill{ID: byFile[rel].ID, Name: f.Name, Description: f.Description, Model: f.Model, Artifact: f.Artifact, Body: f.Body}
+		if sk.ID == 0 { // a skill of this name differing only in case or punctuation is the same file
+			for _, old := range list {
+				if old.Name == f.Name {
+					sk.ID = old.ID
+				}
+			}
+		}
+		saved, err := s.Store.SaveSkill(ctx, sk)
+		if err != nil {
+			return nil, err
+		}
+		return RenderSkill(skillFile(saved)), nil
+	}
+	x.write = func(_ string, rendered []byte) []byte { return rendered }
+	x.remove = func(ctx context.Context, rel string) (bool, error) {
+		sk, ok := byFile[rel]
+		if !ok {
+			return false, nil
+		}
+		err := s.Store.DeleteSkill(ctx, sk.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			err = nil
 		}

@@ -109,7 +109,7 @@ func TestFirstPassWritesOutTheAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := f.sync()
-	if !slices.Equal(res.Changes, []string{"wrote lead.md", "wrote qa.md", "wrote teams/crew.md"}) {
+	if !slices.Equal(res.Changes, []string{"wrote skills/code-review.md", "wrote skills/research-summary.md", "wrote lead.md", "wrote qa.md", "wrote teams/crew.md"}) {
 		t.Fatalf("changes %v", res.Changes)
 	}
 	want := "---\nname: QA\nrole: Tests\nmodel: opus\nskills: [\"Code review\"]\ncan_start_work: false\npaused: false\nmax_rounds: 2\ndaily_turns: 0\n---\n\nTest it all.\n"
@@ -166,7 +166,7 @@ func TestFilesChangeTheAgents(t *testing.T) {
 	if _, ok := f.agent("@lead"); !ok || !f.exists("lead.md") {
 		t.Fatalf("@lead or lead.md gone: %v", res.Changes)
 	}
-	if st, _ := f.st.AgentFileStates(f.ctx); len(st) != 2 {
+	if st, _ := f.st.AgentFileStates(f.ctx); len(st) != 4 { // lead, qa and two skills
 		t.Fatalf("states %v", st)
 	}
 }
@@ -348,10 +348,10 @@ func TestGitCommitsAndPushes(t *testing.T) {
 	f.sy.Dir, f.sy.Git = f.dir, true
 	f.create(store.Agent{Handle: "@qa"})
 	f.sync()
-	if msg := git(t, remote, "log", "-1", "--format=%s", "main"); msg != "agents: wrote lead.md, wrote qa.md" {
+	if msg := git(t, remote, "log", "-1", "--format=%s", "main"); msg != "agents: wrote skills/research-summary.md, wrote lead.md, wrote qa.md" {
 		t.Fatalf("pushed commit %q", msg)
 	}
-	if files := git(t, repo, "show", "--name-only", "--format=", "HEAD"); files != "agents/lead.md\nagents/qa.md" {
+	if files := git(t, repo, "show", "--name-only", "--format=", "HEAD"); files != "agents/lead.md\nagents/qa.md\nagents/skills/research-summary.md" {
 		t.Fatalf("committed %q", files)
 	}
 	if st := git(t, repo, "status", "--porcelain"); st != "A  wip.go" {
@@ -379,5 +379,80 @@ func TestRunPassesOnKick(t *testing.T) {
 	}
 	if !f.exists("qa.md") {
 		t.Fatal("no pass after the kick")
+	}
+}
+
+// Skills are files too, skills/<slug>.md: written out, read in (an agent
+// naming a new skill gets it), renamed and deleted both ways.
+func TestSkillFiles(t *testing.T) {
+	f := newFixture(t)
+	rev := f.skill("Review: correctness")
+	f.sync()
+	want := "---\nname: \"Review: correctness\"\ndescription:\nmodel:\nartifact: false\n---\n\ndo Review: correctness\n"
+	if got := f.read("skills/review-correctness.md"); got != want {
+		t.Fatalf("skill file:\n%s", got)
+	}
+
+	// A new skill and an agent using it arrive together (a git pull).
+	f.write("skills/front-testing.md", "---\nname: Front testing\nmodel: sonnet\nartifact: true\n---\nTest {{.Task.Title}}.\n")
+	f.write("tester.md", "---\nskills: [\"Front testing\"]\n---\n")
+	f.sync()
+	a, ok := f.agent("@tester")
+	if !ok || len(a.Skills) != 1 {
+		t.Fatalf("tester %+v", a)
+	}
+	sk, err := f.st.Skill(f.ctx, a.Skills[0])
+	if err != nil || sk.Name != "Front testing" || sk.Model != "sonnet" || !sk.Artifact || sk.Body != "Test {{.Task.Title}}." {
+		t.Fatalf("skill %+v %v", sk, err)
+	}
+
+	// Edited by hand, in place (same file, same id).
+	f.write("skills/review-correctness.md", "---\nname: \"Review: Correctness\"\n---\nNew body.\n")
+	f.sync()
+	if x, _ := f.st.Skill(f.ctx, rev.ID); x.Name != "Review: Correctness" || x.Body != "New body." {
+		t.Fatalf("edited %+v", x)
+	}
+
+	// Renamed in the app: the file moves, agents follow.
+	sk.Name = "UI testing"
+	if _, err := f.st.SaveSkill(f.ctx, sk); err != nil {
+		t.Fatal(err)
+	}
+	f.sync()
+	if f.exists("skills/front-testing.md") || !f.exists("skills/ui-testing.md") || !strings.Contains(f.read("tester.md"), `"UI testing"`) {
+		t.Fatal("rename not written out")
+	}
+
+	// A name that doesn't fit its file is skipped.
+	f.write("skills/odd.md", "---\nname: Something else\n---\n")
+	if res := f.sync(); len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Error(), "skills/something-else.md") {
+		t.Fatalf("skipped %v", res.Skipped)
+	}
+	os.Remove(filepath.Join(f.dir, "skills/odd.md"))
+
+	// Deleted both ways.
+	os.Remove(filepath.Join(f.dir, "skills/ui-testing.md"))
+	f.sync()
+	if _, err := f.st.Skill(f.ctx, sk.ID); err != store.ErrNotFound {
+		t.Fatalf("skill left: %v", err)
+	}
+	if err := f.st.DeleteSkill(f.ctx, rev.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.sync()
+	if f.exists("skills/review-correctness.md") {
+		t.Fatal("file of a deleted skill left")
+	}
+	if res := f.sync(); len(res.Changes) != 0 {
+		t.Fatalf("not settled: %v", res.Changes)
+	}
+}
+
+func TestSlug(t *testing.T) {
+	for in, want := range map[string]string{"Review: correctness": "review-correctness", "PR ready to merge": "pr-ready-to-merge",
+		"  Spec--guard!! ": "spec-guard", "Čok": "ok", "!!!": ""} {
+		if got := Slug(in); got != want {
+			t.Errorf("Slug(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

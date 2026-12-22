@@ -89,3 +89,14 @@ func TestHandleOf(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillRoundTrip(t *testing.T) {
+	x := SkillFile{Name: "Review: regression risk", Description: "Finds what breaks", Model: "opus", Artifact: true, Body: "Review {{.Task.Title}}.\n\n---\n\nMore."}
+	got, err := ParseSkill(RenderSkill(x))
+	if err != nil || got != x {
+		t.Fatalf("got %+v, %v\n%s", got, err, RenderSkill(x))
+	}
+	if _, err := ParseSkill([]byte("---\ndescription: x\n---\n")); err == nil || !strings.Contains(err.Error(), "no name") {
+		t.Fatalf("no name: %v", err)
+	}
+}

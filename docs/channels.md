@@ -302,7 +302,7 @@ who follow the conversation and step in when it is their job.
 ### Agents as files in a repository (`agents_dir`)
 
 With `agents_dir` set (config key, or `-agents-dir`; a leading `~/` is the home directory) the
-agents and teams live as Markdown files there too, so computers share them through git. Jean's
+agents, teams and skills live as Markdown files there too, so computers share them through git. Jean's
 are in this repository, `agents/` (`"agents_dir": "~/workspace/assistant/agents"`). Empty: the
 database only, as before.
 
@@ -327,15 +327,24 @@ database only, as before.
   ```
 
   A team has `name`, `max_rounds` and `agents: ["@dev", "@qa"]` (handles, in the playbook's order).
+- **One file per skill**, `skills/<slug>.md`: the slug is the skill's name in lowercase letters and
+  digits, the rest dashes (*Review: correctness* → `review-correctness.md`). The frontmatter has
+  `name` (the real one, which must give the file's name: else the file is skipped), `description`,
+  `model` and `artifact`; the body is the prompt template. Renaming a skill by its slug moves its
+  file. Two skills of one slug can't both have a file: the later one is skipped (rename one). A
+  skill's legacy automations stay local. Workflows and bots name skills by id, local too: a skill
+  renamed on another computer (a new file) is a new skill here, and a workflow step or bot that ran
+  the old one wants it picked again.
   Skills go by name. A skill this computer doesn't have is left out of the agent but stays in the
   file. A key the app doesn't know, a bad value or a team naming an unknown agent leaves the file
   unread: the agent stays as it was, the log says why (once), and fixing the file reads it in.
   A file named like no handle (`Bad_Name.md`) is skipped; `README.md` is allowed.
-- **Shared and local.** The definition (the fields above) is shared. Ids, revisions, channel and
+- **Shared and local.** The definitions (the fields above) are shared. Ids, revisions, channel and
   thread memberships, wakes, sessions and cost stay in each computer's database.
 - **Keeping them in step** (`internal/agentfiles`): a pass runs when the app starts (before it
-  serves), every 5 seconds, and soon after any save in the app. It compares each file and each
-  agent with what this computer last synced (`agent_files`, local: the hashes of both sides):
+  serves), every 5 seconds, and soon after any save in the app; skills first, then agents (they
+  name skills), then teams (they name agents). It compares each file and each agent, team or
+  skill with what this computer last synced (`agent_files`, local: the hashes of both sides):
   - a changed file is read in, as a revision with source `file`; a new file adds its agent; a
     deleted file deletes its agent, with its memberships (`@lead` stays and its file is written
     again);

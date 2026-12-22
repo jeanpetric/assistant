@@ -159,11 +159,16 @@ func (s *Store) SaveSkill(ctx context.Context, x Skill) (Skill, error) {
 		}
 		return x, err
 	}
+	s.agentsChanged() // skills are kept in agents_dir too
 	return s.Skill(ctx, x.ID)
 }
 
 func (s *Store) DeleteSkill(ctx context.Context, id int64) error {
-	return affected(s.db.ExecContext(ctx, `DELETE FROM skills WHERE id = ?`, id))
+	err := affected(s.db.ExecContext(ctx, `DELETE FROM skills WHERE id = ?`, id))
+	if err == nil {
+		s.agentsChanged()
+	}
+	return err
 }
 
 // ---- artifacts ----

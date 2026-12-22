@@ -69,7 +69,7 @@ func TestAgentFileStates(t *testing.T) {
 	}
 }
 
-// The hook hears of every agent or team saved or deleted.
+// The hook hears of every agent, team or skill saved or deleted.
 func TestAgentsHook(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
@@ -90,11 +90,18 @@ func TestAgentsHook(t *testing.T) {
 	if err := s.DeleteAgent(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if n != 5 {
-		t.Fatalf("hook heard %d changes, want 5", n)
+	sk, err := s.SaveSkill(ctx, Skill{Name: "Fix", Body: "fix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSkill(ctx, sk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n != 7 {
+		t.Fatalf("hook heard %d changes, want 7", n)
 	}
 	// A failed save is no change.
-	if _, err := s.CreateAgent(ctx, Agent{Handle: "@lead"}, AgentByUser, nil); err == nil || n != 5 {
+	if _, err := s.CreateAgent(ctx, Agent{Handle: "@lead"}, AgentByUser, nil); err == nil || n != 7 {
 		t.Fatalf("err %v, hook heard %d", err, n)
 	}
 }

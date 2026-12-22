@@ -1,8 +1,9 @@
-// Package agentfiles keeps Channels' agents and teams as Markdown files in a
-// directory (agents_dir, usually in a git repository), so several computers
-// share them (task #48, docs/channels.md). One file per agent,
-// <handle without @>.md, and per team, teams/<handle without @>.md: a
-// frontmatter of the settings, then the instructions (a team's playbook).
+// Package agentfiles keeps Channels' agents and teams, and the skills, as
+// Markdown files in a directory (agents_dir, usually in a git repository), so
+// several computers share them (task #48, docs/channels.md). One file per
+// agent, <handle without @>.md, per team, teams/<handle without @>.md, and
+// per skill, skills/<slug of its name>.md: a frontmatter of the settings,
+// then the instructions (a team's playbook, a skill's prompt template).
 package agentfiles
 
 import (
@@ -35,6 +36,15 @@ type TeamFile struct {
 	MaxRounds int
 	Agents    []string
 	Playbook  string
+}
+
+// SkillFile is a skill as its file has it; its name gives the file's.
+type SkillFile struct {
+	Name        string
+	Description string
+	Model       string
+	Artifact    bool
+	Body        string // the prompt template
 }
 
 // field is one frontmatter line.
@@ -78,6 +88,16 @@ func RenderTeam(t TeamFile) []byte {
 		{"max_rounds", strconv.Itoa(t.MaxRounds)},
 		{"agents", list(t.Agents)},
 	}, t.Playbook)
+}
+
+// RenderSkill is a skill's file.
+func RenderSkill(x SkillFile) []byte {
+	return render([]field{
+		{"name", str(x.Name)},
+		{"description", str(x.Description)},
+		{"model", str(x.Model)},
+		{"artifact", strconv.FormatBool(x.Artifact)},
+	}, x.Body)
 }
 
 // str writes a string plainly when YAML would read it back the same, else
@@ -302,4 +322,21 @@ func ParseTeam(handle string, raw []byte) (TeamFile, error) {
 	r := &reader{fields: fields}
 	t := TeamFile{Handle: handle, Name: r.str("name"), MaxRounds: r.int("max_rounds"), Agents: r.list("agents"), Playbook: body}
 	return t, r.done()
+}
+
+// ParseSkill reads a skill's file; it must have a name.
+func ParseSkill(raw []byte) (SkillFile, error) {
+	fields, body, err := parse(raw)
+	if err != nil {
+		return SkillFile{}, err
+	}
+	r := &reader{fields: fields}
+	x := SkillFile{Name: r.str("name"), Description: r.str("description"), Model: r.str("model"), Artifact: r.bool("artifact"), Body: body}
+	if err := r.done(); err != nil {
+		return x, err
+	}
+	if strings.TrimSpace(x.Name) == "" {
+		return x, fmt.Errorf("no name")
+	}
+	return x, nil
 }
