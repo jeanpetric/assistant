@@ -228,9 +228,30 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, t)
 }
 
-// listThreads is the Threads view: followed threads with new replies or an
-// open question, the latest first.
+// listThreads lists followed threads with new replies or an open question,
+// the latest first (the sidebar's and the badge's counts); with ?view=1 the
+// Threads view's cards instead, read threads too, each with its root and
+// latest replies (see store.ThreadsView).
 func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "1" {
+		cards, err := s.app.Store.ThreadsView(r.Context())
+		if err == nil {
+			var ptrs []*store.TaskMessage
+			for i := range cards {
+				ptrs = append(ptrs, cards[i].Root)
+				for j := range cards[i].Latest {
+					ptrs = append(ptrs, &cards[i].Latest[j])
+				}
+			}
+			err = s.withProposals(r, ptrs...)
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, cards)
+		return
+	}
 	xs, err := s.app.Store.FollowedThreads(r.Context())
 	if err != nil {
 		writeErr(w, err)

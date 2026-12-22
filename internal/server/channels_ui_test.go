@@ -704,16 +704,34 @@ const prefs = [];
 walk(ntp.el, x => { if (x.tag === 'a' && x.classList.contains('chat-ref')) prefs.push([x.text, x.attrs.href]); });
 eq(prefs, [['# alpha', '#/c/10'], ['@qa', '#/agents/3']], 'thread panel links its channel and members');
 eq(find(ntp.el, x => x.classList.contains('chat-thread-members')).text, 'Members: @jean, @qa', 'members text');
-chat.data = { ...data, threads: [{ task_id: 20, title: 'Split it', channel: 'alpha', parent_id: 10, unread: 0, hard: 0, status: 'running',
-  last_reply: { id: 70, session_id: 5, session_title: '@coder', body: '**Done:** split\n\n- in  \x60two\x60, see [PR](https://x/1)', created_at: '2026-12-21T09:00:00' } },
-  { task_id: 21, title: 'Quiet', channel: 'alpha', parent_id: 10, unread: 0, hard: 0, status: 'backlog', last_reply: null }] };
+// The Threads view, as Slack's: read threads too; each its root, latest replies, "Show N more replies".
+chat.data = { ...data, workspace: '' };
 chat.cur = { view: 'threads', id: 0, thread: 0 };
+const reply = (id, body) => ({ id, task_id: 20, session_id: 5, session_title: '@coder', body, created_at: '2026-12-21T09:0' + (id % 10) + ':00' });
+replies['GET /api/threads?view=1'] = [
+  { task_id: 20, title: 'Split it', channel: 'alpha', parent_id: 10, unread: 1, hard: 0, status: 'running', reply_count: 5, last_read_id: 73,
+    root: { id: 60, task_id: 10, body: 'split it please', created_at: '2026-12-21T08:00:00', thread_task_id: 20 },
+    latest: [reply(73, 'half'), reply(74, 'more'), reply(75, 'done')] },
+  { task_id: 21, title: 'Quiet', channel: 'alpha', parent_id: 10, unread: 0, hard: 0, status: 'done', reply_count: 1, last_read_id: 80,
+    root: null, latest: [{ ...reply(80, 'old news'), task_id: 21 }] },
+];
 const thp = await threadsPage();
+const tcards = () => thp.el.querySelectorAll('.chat-thread-card');
+eq(tcards().map(c => [c.attrs['data-id'], c.classList.contains('unread')]), [[20, true], [21, false]], 'read threads stay, shown read');
+const texts = c => c.querySelectorAll('.chat-msg').map(m => m.querySelector('.chat-text').text);
+eq(texts(tcards()[0]), ['split it please', 'half', 'more', 'done'], 'root and latest replies');
+eq(tcards()[0].querySelectorAll('.chat-new-line').length, 1, 'a New line before the unread replies');
+eq(tcards()[1].querySelectorAll('.chat-new-line').length, 0, 'none in a read thread');
+const moreBtn = tcards()[0].querySelector('.chat-more-replies');
+eq(moreBtn.text, 'Show 2 more replies', 'how many more');
+eq(tcards()[1].querySelector('.chat-more-replies'), null, 'nothing more to show');
+replies['GET /api/threads/20'] = { task: { id: 20 }, root: null, replies: [reply(71, 'start'), reply(72, 'go'), reply(73, 'half'), reply(74, 'more'), reply(75, 'done')], last_read_id: 73 };
+await moreBtn.fire('click');
+eq([texts(tcards()[0]), tcards()[0].querySelector('.chat-more-replies')], [['split it please', 'start', 'go', 'half', 'more', 'done'], null], 'the whole conversation');
 location.hash = '';
+await tcards()[0].querySelector('.chat-thread-reply').fire('click');
+eq(location.hash, '#/threads/t/20', 'Reply opens the thread');
 find(thp.el, x => x.classList.contains('chat-ref')).fire('click');
-eq(location.hash, '#/c/10', 'a thread row\'s channel opens the channel');
-// Each row shows its latest message's first lines under the title, as Slack does.
-eq(thp.el.querySelectorAll('.chat-thread-row').map(r => r.querySelector('.chat-thread-preview')?.text ?? null),
-  ['@coder: Done: split in two, see PR', null], 'thread rows preview the latest message');
+eq(location.hash, '#/c/10', 'a thread\'s channel opens the channel');
 })().catch(e => fail(e.stack));
 `

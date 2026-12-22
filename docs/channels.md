@@ -42,8 +42,13 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
 - **#inbox:** each task in no channel, as a thread, by last activity. It has no composer;
   `⌥⇧M` on an open one moves it to a channel, a new channel, or back.
 - **All unreads:** the new messages of every channel, each with *Mark read*.
-- **Threads:** followed threads with new replies or an open question, and any thread whose
-  new replies notify (a question, `@jean`) though you don't follow it.
+- **Threads:** as in Slack, the threads you wrote in (a reply, or the message a thread was started
+  on) or follow, and any with new replies for you, read ones too: unread ones in bold with their
+  count, the newest on top (the latest 50). Each shows the message it started on and its last three
+  replies, with a *New* line before the unread ones; *Show N more replies* opens the whole
+  conversation in place, and *Reply…* opens the thread. The sidebar's count is still the followed
+  threads with new replies or an open question, and any thread whose new replies notify (a
+  question, `@jean`).
 
 Opening a channel or a thread marks it read while the window has the focus (coming back to the
 window does it for the one in view). `Esc` marks the channel read (in #inbox: all its tasks) and

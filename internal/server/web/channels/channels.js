@@ -885,36 +885,53 @@ async function unreadsPage() {
   };
 }
 
-// The first lines of a thread's latest message under its title, as Slack's Threads view shows them:
-// who wrote it and its text on two lines at most; null without one.
-function threadPreviewEl(m) {
-  // Markdown's marks (bold, code, headings, quotes, list bullets, link targets) left out of plain text.
-  const text = (m?.body || '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s*(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
-    .replace(/(\*\*|__|`+|~~)/g, '').replace(/\s+/g, ' ').trim();
-  if (!text) return null;
-  return h('div', { class: 'chat-thread-preview' }, h('strong', {}, authorName(m) + ': '), text);
-}
-
+// The Threads view, as Slack's: the threads you wrote in, follow or that have new replies for you,
+// read ones too (new ones bold, with their count). Each shows the message it started on and its
+// latest replies; "Show N more replies" opens the whole conversation in place.
 async function threadsPage() {
-  const list = h('div', { class: 'chat-list' });
-  let shown = '';
-  const reload = async force => {
-    const xs = scoped(chat.data).threads;
-    const j = JSON.stringify(xs);
+  const list = h('div', { class: 'chat-list chat-thread-cards' });
+  const full = new Map(); // task id → all its replies, once shown
+  let shown = '', cards = [];
+  const open = t => { location.hash = '#/threads/t/' + t.task_id; };
+  const expand = async t => {
+    const th = await api('GET', `/api/threads/${t.task_id}`);
+    full.set(t.task_id, th.replies);
+    draw(true);
+  };
+  const cardEl = t => {
+    const replies = full.get(t.task_id) || t.latest || [];
+    const more = t.reply_count - replies.length;
+    return h('div', { class: 'chat-thread-card' + (t.unread ? ' unread' : '') + (chat.cur.thread === t.task_id ? ' active' : ''), 'data-id': t.task_id },
+      h('div', { class: 'chat-thread-line' }, channelRef(t.channel, t.parent_id),
+        h('a', { class: 'chat-thread-title', href: '#/threads/t/' + t.task_id, title: 'Open the thread' }, `#${t.task_id} ${t.title}`),
+        t.open_question ? h('span', { class: 'badge needs-input' }, '✋ question') : null, statusBadge(t.status),
+        t.last_reply_at ? h('span', { class: 'muted small' }, ago(t.last_reply_at)) : null, countBadge(t.unread ? t.hard || t.unread : 0)),
+      t.root ? messageList([{ ...t.root, thread: null }], { lastRead: Infinity, onThread: () => open(t) }) : null,
+      more > 0 ? h('button', { class: 'chat-more-replies', onclick: () => expand(t) }, `Show ${more} more ${more === 1 ? 'reply' : 'replies'}`) : null,
+      replies.length ? messageList(replies, { lastRead: t.last_read_id, onThread: () => open(t) }) : null,
+      h('button', { class: 'ghost small chat-thread-reply', onclick: () => open(t) }, 'Reply…'));
+  };
+  const draw = force => {
+    const j = JSON.stringify([cards, [...full.keys()]]);
     if (j === shown && !force) return;
     shown = j;
-    list.replaceChildren(...(xs.length ? xs.map(t => h('a', {
-      href: '#/threads/t/' + t.task_id, class: 'chat-thread-row' + (t.unread ? ' unread' : '') + (chat.cur.thread === t.task_id ? ' active' : ''),
-    }, h('div', { class: 'chat-thread-line' }, channelRef(t.channel, t.parent_id), h('span', { class: 'chat-thread-title' }, `#${t.task_id} ${t.title}`),
-      t.open_question ? h('span', { class: 'badge needs-input' }, '✋ question') : null, statusBadge(t.status),
-      t.last_reply_at ? h('span', { class: 'muted small' }, ago(t.last_reply_at)) : null, countBadge(t.hard)),
-    threadPreviewEl(t.last_reply)))
-      : [h('p', { class: 'muted chat-empty' }, 'No thread waits for you: threads you follow show here when they get replies, and any thread with a question or @jean.')]));
+    list.replaceChildren(...(cards.length ? cards.map(cardEl)
+      : [h('p', { class: 'muted chat-empty' }, 'No threads yet: the threads you write in or follow show here, and any thread with new replies for you.')]));
+  };
+  const reload = async force => {
+    const xs = await api('GET', '/api/threads?view=1') || [];
+    const ws = chat.data.workspace;
+    cards = ws ? xs.filter(t => t.workspace === ws) : xs;
+    // An opened conversation stays open and follows new replies.
+    for (const t of cards) {
+      if (full.has(t.task_id) && full.get(t.task_id).length !== t.reply_count) full.set(t.task_id, (await api('GET', `/api/threads/${t.task_id}`)).replies);
+    }
+    draw(force);
   };
   await reload();
   return {
     el: h('div', { class: 'chat-page' }, h('header', { class: 'chat-head' }, h('div', { class: 'chat-head-title' }, h('h2', {}, 'Threads'),
-      h('span', { class: 'muted small chat-topic' }, 'Followed threads with new replies or an open question, and threads that mention you.'))), list),
+      h('span', { class: 'muted small chat-topic' }, 'Threads you wrote in or follow, and those with new replies for you; the newest on top.'))), list),
     reload, markRead: async () => {},
   };
 }

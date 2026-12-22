@@ -593,14 +593,6 @@ func TestFollowedThreads(t *testing.T) {
 	if got[0].Channel != "c" || got[0].Counts != (Counts{Unread: 1, Hard: 1}) || got[1].Channel != "inbox" || !got[1].OpenQuestion {
 		t.Fatalf("threads = %+v", got)
 	}
-	// Each carries its latest message, as a preview.
-	if r := got[0].LastReply; r == nil || r.Body != "done" || r.Author != "Ana" || got[1].LastReply == nil || got[1].LastReply.ID != q.ID {
-		t.Fatalf("last replies = %+v, %+v", got[0].LastReply, got[1].LastReply)
-	}
-	say(t, s, busy.ID, nil, "Ana", strings.Repeat("é", threadPreviewRunes+50), false)
-	if got, _ := s.FollowedThreads(ctx); got[0].TaskID != busy.ID || got[0].LastReply.Body != strings.Repeat("é", threadPreviewRunes)+"…" {
-		t.Fatalf("a long reply is cut: %+v", got[0].LastReply)
-	}
 	// Read, an open question keeps a thread listed.
 	s.MarkAllRead(ctx)
 	if got, _ = s.FollowedThreads(ctx); len(got) != 1 || got[0].TaskID != asked.ID || got[0].Counts != (Counts{}) {
@@ -806,5 +798,57 @@ func TestArchiveChannel(t *testing.T) {
 	msgs, err := s.TaskMessages(ctx, c.ID)
 	if err != nil || len(msgs) == 0 {
 		t.Fatalf("messages = %v %v", msgs, err)
+	}
+}
+
+// The Threads view lists read threads too: channel threads the user wrote
+// in, followed ones and ones that notify; each with its root, reply count
+// and latest replies.
+func TestThreadsView(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	c := mustChannel(t, s, "c")
+	root := say(t, s, c.ID, nil, "", "can you split it?", false)
+	rt, err := s.StartReplyThread(ctx, root.ID, TaskMessage{Body: "please"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.CreateSession(ctx, Session{TaskID: rt.TaskID, Status: StatusIdle, Mode: "plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := sess.ID
+	for _, b := range []string{"on it", "half done", "done"} {
+		say(t, s, rt.TaskID, &sid, "", b, false)
+	}
+	agents := mustTask(t, s, Task{Title: "agents only", ParentID: &c.ID})
+	say(t, s, agents.ID, &sid, "", "nobody asked", false)
+	s.MarkAllRead(ctx)
+	quiet := mustTask(t, s, Task{Title: "quiet", ParentID: &c.ID})
+	say(t, s, quiet.ID, &sid, "", "fyi", false)
+	followed := mustTask(t, s, Task{Title: "inbox task"})
+	say(t, s, followed.ID, &sid, "", "x", false)
+	if _, err := s.SetFollowed(ctx, followed.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ThreadsView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []int64{}
+	for _, x := range got {
+		ids = append(ids, x.TaskID)
+	}
+	// Latest first: the followed inbox task, the unread agents' thread, then the read one the user wrote in.
+	if want := []int64{followed.ID, quiet.ID, rt.TaskID}; fmt.Sprint(ids) != fmt.Sprint(want) {
+		t.Fatalf("ids = %v, want %v", ids, want)
+	}
+	th := got[2]
+	if th.Root == nil || th.Root.ID != root.ID || th.ReplyCount != 4 || len(th.Latest) != ThreadCardReplies || th.Latest[0].Body != "on it" ||
+		th.Latest[2].Body != "done" || th.Unread != 0 || th.LastReadID != th.Latest[2].ID {
+		t.Fatalf("read thread = %+v", th)
+	}
+	if got[1].Unread != 1 || got[1].Root == nil || got[1].Root.Anchored || got[0].Channel != "inbox" || got[0].Root != nil {
+		t.Fatalf("others = %+v / %+v", got[1], got[0])
 	}
 }
