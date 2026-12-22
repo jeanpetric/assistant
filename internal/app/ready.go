@@ -42,7 +42,7 @@ const readyEnd = ` New messages can reach you in the middle of your work: take t
 const (
 	leadGo = `You conduct: decide from the members and their roles (list_members) who is needed. Ask one for an opinion first when it helps (@handle in the thread, saying it is only for an opinion), but nobody is a step that must be waited for. ` +
 		`When it is ready, call give_go (task_id the thread, your session_id, message one line: what is being done and who does it, with the @handle). It posts the line, which wakes them, and records the go; until then the members are told only to read and discuss. ` +
-		`Write a member's @handle only when you want it woken.` + readyEnd
+		`Write a member's @handle only when you want it woken; naming it in a post_task_message is no go: work is handed over with give_go.` + readyEnd
 	memberGo = `@lead gives it. When Jean addressed you himself, you judge for yourself, without @lead: a mention of your handle in passing is not a request, and when it is ready, call give_go (task_id, your session_id, message one line: what you will do), which posts that line (your "started" message) and records the go, then work. ` +
 		`Each time you are woken while there is no go, the message says so and which of the two it is.` + readyEnd
 	threadGo = `This session was started to do the work, so it has its go; the first two hold for each new request of his.` + readyEnd
@@ -146,6 +146,7 @@ func (a *App) gather(taskID int64, add func(*attention)) {
 			a.release(ctx, m)
 		}
 		if len(b.msgs) > 0 {
+			a.callLead(ctx, taskID, b.msgs)
 			a.wakeMembers(ctx, taskID, b.msgs)
 		}
 	}()
@@ -326,6 +327,7 @@ func (a *App) GiveGo(ctx context.Context, taskID, sessionID int64, message strin
 		}
 	}
 	x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: task.ID, SessionID: &sess.ID, Body: message}, PostOpts{})
+	x.Note = "" // on a channel the go comes after the message
 	if err != nil {
 		if !before {
 			a.Store.ClearGo(ctx, task.ID)
@@ -337,6 +339,37 @@ func (a *App) GiveGo(ctx context.Context, taskID, sessionID int64, message strin
 		err = a.setGo(ctx, store.Go{TaskID: x.TaskID, SessionID: &sess.ID, Message: message})
 	}
 	return x, err
+}
+
+// NoGoNote comes back to @lead when its message names a member in a thread
+// that has no go: the members, the thread, @lead's session.
+const NoGoNote = "%s was woken, but thread #%[2]d has no go, so there only reading and discussing is allowed. " +
+	"If you handed over work, call give_go now (task_id %[2]d, session_id %[3]d, one line with the @handle, pointing to this message). If you only asked for an opinion, do nothing."
+
+// noGoNote is NoGoNote for the session's message as posted; "" when it isn't
+// @lead's, names no member, or the thread has its go.
+func (a *App) noGoNote(ctx context.Context, m store.TaskMessage) string {
+	if m.SessionID == nil {
+		return ""
+	}
+	task, err := a.Store.Task(ctx, m.TaskID)
+	if err != nil || task.Kind == store.KindChannel || !a.InChannels(ctx, task) || a.hasGo(ctx, task) || !a.isLeadOf(ctx, *task.ParentID, *m.SessionID) {
+		return ""
+	}
+	_, members, err := a.Store.Membership(ctx, task.ID)
+	if err != nil {
+		return ""
+	}
+	var named []string
+	for _, mb := range members {
+		if !mb.Paused && mb.Handle != LeadTitle && mentions([]store.TaskMessage{m}, mb.Handle, mb.TeamHandle) {
+			named = append(named, mb.Handle)
+		}
+	}
+	if len(named) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(NoGoNote, strings.Join(named, ", "), task.ID, *m.SessionID)
 }
 
 // GuardReason is what an agent hears when it edits a file without a go.

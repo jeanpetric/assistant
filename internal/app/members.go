@@ -81,7 +81,7 @@ const MemberNote = `You are %[1]s (%[2]s), an agent member of %[3]s in the user'
 You are woken only when a message is yours: your attention decided it, someone wrote your handle, or Jean wrote in a thread you work in. ` +
 	`What you post with post_task_message on task %[8]d (session_id %[9]d) is a message there; the rule above to post at the end of every turn is not yours: post only what is yours to say, short, and nothing when nothing is. ` +
 	`@lead, the channel's router, answers first; add only what is yours, and don't repeat others. ` +
-	`Write @handle to address an agent (findings to whoever fixes them): it wakes them, so only when you need them. ` +
+	`Write @handle to address an agent (findings to whoever fixes them): it wakes them, so only when you need them; @lead too, for instance when it handed you work and the go is missing. ` +
 	`To reach Jean, write @jean; nothing waits for his answer. ` +
 	`%[10]s%[11]s`
 
@@ -102,12 +102,13 @@ type attention struct {
 }
 
 // memberMessage hears of a message added to a task's thread: on a channel
-// or thread with members it joins the batch their attention reads.
+// or thread with members it joins the batch their attention reads, and one
+// of an agent's that names @lead the batch that wakes it (see callLead).
 func (a *App) memberMessage(m store.TaskMessage) {
 	if a.SyncRole == RoleHub {
 		return
 	}
-	if _, members, err := a.Store.Membership(context.Background(), m.TaskID); err != nil || len(members) == 0 {
+	if _, members, err := a.Store.Membership(context.Background(), m.TaskID); err != nil || (len(members) == 0 && !callsLead(m)) {
 		return
 	}
 	if _, archived, err := a.Store.ArchivedChannel(context.Background(), m.TaskID); err != nil || archived {

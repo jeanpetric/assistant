@@ -98,6 +98,96 @@ func TestLeadGivesTheGo(t *testing.T) {
 	}
 }
 
+// @lead hands work over with a plain message, without the go: the result
+// reminds it. The member's message naming @lead wakes it, with the go to
+// give; after the go there is no reminder, and @lead's own message naming
+// itself wakes nobody (task #616).
+func TestLeadHearsOfTheMissingGo(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+	lead := say(t, a, ch.ID, "the export rounds wrong").Routed.SessionID
+	th, _ := a.Store.CreateTask(ctx, store.Task{Title: "Rounding", ParentID: &ch.ID, RootBy: &lead})
+	post := func(sid int64, body string) PostedMessage {
+		t.Helper()
+		x, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: th.ID, SessionID: &sid, Body: body}, PostOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Wait()
+		return x
+	}
+
+	if x := post(lead, "Looking into it."); x.Note != "" {
+		t.Fatalf("note without a member = %q", x.Note)
+	}
+	if x := post(lead, "@reviewer fix the rounding"); !strings.Contains(x.Note, "@reviewer was woken") || !strings.Contains(x.Note, "call give_go now") {
+		t.Fatalf("note = %q", x.Note)
+	}
+	sess, err := a.Store.MemberSession(ctx, ag.ID, th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if x := post(sess.ID, "@lead there is no go here, can you give it?"); x.Note != "" {
+		t.Fatalf("a member's note = %q", x.Note)
+	}
+	p := lastPrompt(t, r, a, lead)
+	if !strings.Contains(p, "@reviewer named you in thread") || !strings.Contains(p, "can you give it?") || !strings.Contains(p, "That thread has no go") {
+		t.Fatalf("@lead got %s", p)
+	}
+
+	if x, err := a.GiveGo(ctx, th.ID, lead, "@reviewer go"); err != nil || x.Note != "" {
+		t.Fatalf("go = %+v, %v", x, err)
+	}
+	a.Wait()
+	if x := post(lead, "@reviewer the CSV one too"); x.Note != "" {
+		t.Fatalf("note after the go = %q", x.Note)
+	}
+	post(sess.ID, "@lead done")
+	if p := lastPrompt(t, r, a, lead); !strings.Contains(p, "@lead done") || strings.Contains(p, "has no go") {
+		t.Fatalf("after the go @lead got %s", p)
+	}
+	n := len(prompts(r, a, lead))
+	post(lead, "I am @lead here")
+	post(sess.ID, "all green")
+	if got := len(prompts(r, a, lead)); got != n {
+		t.Fatalf("@lead woken %d times by messages not for it", got-n)
+	}
+}
+
+// On a channel the go is recorded after its message: no reminder comes with
+// it. A session names @lead in a channel without one or members: it starts.
+func TestLeadCalledOnAChannel(t *testing.T) {
+	a, r, ch, _ := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+	lead := say(t, a, ch.ID, "the export rounds wrong").Routed.SessionID
+	if x, err := a.GiveGo(ctx, ch.ID, lead, "@reviewer fix it"); err != nil || x.Note != "" || x.TaskID == ch.ID {
+		t.Fatalf("go = %+v, %v", x, err)
+	}
+	a.Wait()
+
+	other := newChannel(t, a, "ops")
+	th, _ := a.Store.CreateTask(ctx, store.Task{Title: "T", ParentID: &other.ID})
+	sess, err := a.StartSession(ctx, StartOpts{TaskID: th.ID, Prompt: "go on"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	if _, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: th.ID, SessionID: &sess.ID, Body: "@lead which one first?"}, PostOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	started, err := a.Store.LeadSession(ctx, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := lastPrompt(t, r, a, started.ID); !strings.Contains(p, "which one first?") {
+		t.Fatalf("@lead got %s", p)
+	}
+}
+
 // Addressed by the user himself, a member judges on its own, without @lead:
 // it may give itself the go, on a channel for the message's thread.
 func TestDirectlyAddressedMemberGivesItsOwnGo(t *testing.T) {

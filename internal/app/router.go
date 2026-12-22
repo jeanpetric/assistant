@@ -204,6 +204,70 @@ func (a *App) leadMessage(ctx context.Context, channel store.Task, text func(lea
 	return &Routed{SessionID: sess.ID, Started: true}
 }
 
+// LeadCalled gives the channel's @lead an agent's message that names it: the
+// channel, who wrote it, where, the message's id and body, the task it is
+// on, @lead's session. LeadCalledNoGo follows in a thread without a go.
+const (
+	LeadCalled = "[#%s] %s named you in %s — task_message %d:\n\n%s\n\n" +
+		"Answer there if it asks something of you (post_task_message with task_id %d, session_id %d); if it needs nothing from you, end your turn silently."
+	LeadCalledNoGo = "\n\nThat thread has no go, so its members can't start. If the work is agreed, give it now: give_go (task_id %d, session_id %d)."
+)
+
+// callsLead: an agent's message that names @lead. The user's go to it by the
+// router (see route).
+func callsLead(m store.TaskMessage) bool {
+	return m.SessionID != nil && mentions([]store.TaskMessage{m}, LeadTitle)
+}
+
+// isLeadOf: the session is the channel's @lead, or was before a handoff.
+func (a *App) isLeadOf(ctx context.Context, channelID, sessionID int64) bool {
+	if lead, err := a.leadSession(ctx, channelID); err == nil && lead.ID == sessionID {
+		return true
+	}
+	sess, err := a.Store.Session(ctx, sessionID)
+	return err == nil && isLead(sess) && sess.TaskID == channelID
+}
+
+// callLead wakes the channel's @lead with the agents' messages on the
+// channel or thread that name it; not with its own.
+func (a *App) callLead(ctx context.Context, taskID int64, msgs []store.TaskMessage) {
+	for _, m := range msgs {
+		if !callsLead(m) || a.stoppedBefore(taskID, m.ID) {
+			continue
+		}
+		task, err := a.Store.Task(ctx, taskID)
+		if err != nil || !a.InChannels(ctx, task) {
+			return
+		}
+		channel := task
+		if task.Kind != store.KindChannel {
+			if channel, err = a.Store.Task(ctx, *task.ParentID); err != nil {
+				return
+			}
+		}
+		if a.isLeadOf(ctx, channel.ID, *m.SessionID) {
+			continue
+		}
+		who := fmt.Sprintf("session #%d", *m.SessionID)
+		if sess, err := a.Store.Session(ctx, *m.SessionID); err == nil {
+			who = reactorName(sess)
+		}
+		noGo := task.Kind != store.KindChannel && !a.hasGo(ctx, task)
+		r := a.leadMessage(ctx, channel, func(lead int64) string {
+			text := fmt.Sprintf(LeadCalled, channel.Title, who, a.whereName(ctx, task, channel.ID), m.ID, m.Body, task.ID, lead)
+			if noGo {
+				text += fmt.Sprintf(LeadCalledNoGo, task.ID, lead)
+			}
+			return text
+		})
+		if r.Error != "" {
+			log.Printf("task %d: message %d to @lead: %s", taskID, m.ID, r.Error)
+			continue
+		}
+		a.gave(r.SessionID, r.Queued, m)
+	}
+}
+
 // adoptSlackLead gives the channel's Slack channel connection that has no
 // session (one the bot joined on its own) its @lead.
 func (a *App) adoptSlackLead(ctx context.Context, channelID, sessionID int64) {

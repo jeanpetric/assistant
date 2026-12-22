@@ -48,6 +48,8 @@ type PostedMessage struct {
 	// Stop: the user's message stopped the work ("čekaj"); Stopped: whose.
 	Stop    bool     `json:"stop,omitempty"`
 	Stopped []string `json:"stopped,omitempty"`
+	// Note: what the session that posted should know (see NoGoNote).
+	Note string `json:"note,omitempty"`
 }
 
 // PostOpts are a task message's options: the question the user's answers
@@ -106,6 +108,9 @@ func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOp
 	x, err := a.postTaskMessageIn(ctx, task, m, o)
 	if err == nil && ping {
 		a.pingJean(ctx, *m.SessionID, m.Body)
+	}
+	if err == nil {
+		x.Note = a.noGoNote(ctx, x.TaskMessage)
 	}
 	return x, err
 }
@@ -230,6 +235,7 @@ func (a *App) ReplyInThread(ctx context.Context, msgID int64, m store.TaskMessag
 		return out, err
 	}
 	out.Message.TaskMessage = *r.Reply
+	out.Message.Note = a.noGoNote(ctx, *r.Reply)
 	if m.SessionID != nil && store.MentionsJean(m.Body) {
 		if task, err := a.Store.Task(ctx, r.TaskID); err == nil && a.InChannels(ctx, task) {
 			a.pingJean(ctx, *m.SessionID, m.Body)

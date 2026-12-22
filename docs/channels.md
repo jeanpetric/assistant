@@ -402,6 +402,9 @@ Work in a thread starts on a **go**, not on the first message (task #607; `inter
   go lifts it at once; `Bash` is not blocked and could still write), and your messages in the thread go to `@lead`, unless you addressed a member
   there yourself. The panel shows *no go yet*. The go stays for the thread's later requests, which
   its agents judge by the same rule.
+- **`@lead` names a member without a go** (`post_task_message` in a thread): the member is woken but
+  can't start, so the result carries a `note` telling `@lead` to call `give_go` if it handed over
+  work, and to do nothing if it only asked for an opinion (task #616).
 - **While you type** nothing you wrote is passed on and no member is woken there: the message box tells the
   app (`POST /api/tasks/{id}/typing`), and typing in a thread holds its channel too. Otherwise your
   message goes on after 3 s (`routed.held`; kept in `held_messages` over a restart).
@@ -447,6 +450,9 @@ what should start, and you or `@lead` start it (a workflow: only you). Members' 
 - **`@lead` answers first:** when a member engages on your message in a channel while `@lead`
   works on it, the member's turn waits until `@lead`'s ends. If `@lead` handed the member work in
   a thread meanwhile, the turn names that thread, so the member doesn't do the same work twice.
+- **An agent that writes `@lead`** in the channel or a thread wakes it with that message (starting
+  one if there is none), and in a thread without a go tells it to give one if the work is agreed.
+  `@lead`'s own messages don't.
 - **Daily caps:** 30 full turns a day for a member (its `daily_turns`), 100 for a channel's
   members together; past them it is passed over (`capped`).
 - **Every wake is logged** (`member_wakes`: reason `attention`, `mention`, `followed` or
