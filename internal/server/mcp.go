@@ -407,13 +407,13 @@ func (s *Server) mcpTools() []mcpTool {
 		{
 			Name: "create_agent",
 			Description: "Make an agent at once. In a channel, when the user describes an agent they want, use propose_agent instead: the user confirms a card. " +
-				"Saving makes a revision (restorable on the Agents page).",
+				"It is saved as a file in agents_dir, with its history in git.",
 			InputSchema: schema([]string{"handle"}, agentProps(map[string]any{"session_id": pRootSession})),
 			call:        fixed("POST", "/api/agents", true),
 		},
 		{
 			Name:        "update_agent",
-			Description: "Change an agent at once: only the fields given change, and the change is a revision. In a channel, a change the user asks for in conversation goes through propose_agent instead.",
+			Description: "Change an agent at once: only the fields given change, in its file (git keeps the history). In a channel, a change the user asks for in conversation goes through propose_agent instead.",
 			InputSchema: schema([]string{"agent_id"}, agentProps(map[string]any{"agent_id": prop("integer", "Agent id (see list_agents)"), "session_id": pRootSession})),
 			call:        byID("PATCH", "/api/agents/%d", "agent_id", true),
 		},

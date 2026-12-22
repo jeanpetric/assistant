@@ -183,11 +183,10 @@ public key. The hub refuses that key's requests from then on (401), immediately.
 pushed before stays. To bring the computer back, `sync init` it again with a new key
 (delete `~/.assistant/sync_ed25519` first) and authorize that.
 
-## Agents without a hub
+## Agents, teams and skills
 
-Channels' agents and teams can also be shared without a hub, as files in a git repository
-(`agents_dir`, docs/channels.md). Use one or the other: with both, two computers would write the
-same files.
+They are files (`agents_dir`, docs/channels.md), which the hub does not carry: share them through
+git. The hub brings their ids and the channels' members.
 
 ## 5. When the office has no internet
 

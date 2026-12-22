@@ -49,10 +49,10 @@ type Config struct {
 	// thread with members, its result posted there (a template: {{.Task.ID}},
 	// {{.Fields.pull_request}}); empty: off.
 	PushCheck string `json:"push_check"`
-	// AgentsDir keeps Channels' agents and teams as files there, read in
-	// and written out as they change, and commits and pushes their changes
-	// when it is in a git repository (docs/channels.md); empty: in the
-	// database only. A leading ~/ is the home directory.
+	// AgentsDir is where the agents, teams and skills are defined, a file
+	// each; their changes are committed and pushed when it is in a git
+	// repository (docs/channels.md). Empty: agents/ next to the database. A
+	// leading ~/ is the home directory.
 	AgentsDir string `json:"agents_dir"`
 }
 

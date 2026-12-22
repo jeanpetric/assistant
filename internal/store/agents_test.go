@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +16,7 @@ func isAgentErr(err error) bool { return errors.As(err, new(AgentError)) }
 
 func mustAgent(t *testing.T, s *Store, handle string) Agent {
 	t.Helper()
-	a, err := s.CreateAgent(context.Background(), Agent{Handle: handle, Role: "does " + handle, Instructions: "be " + handle}, AgentByUser, nil)
+	a, err := s.CreateAgent(context.Background(), Agent{Handle: handle, Role: "does " + handle, Instructions: "be " + handle})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,55 +95,44 @@ func TestHandles(t *testing.T) {
 	}
 }
 
-func TestAgentsAndRevisions(t *testing.T) {
+func TestAgents(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	sk, err := s.SaveSkill(ctx, Skill{Name: "Review", Body: "review it"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := s.CreateAgent(ctx, Agent{Handle: "Reviewer", Role: "reviews PRs", Instructions: "step in on a PR", Skills: []int64{sk.ID}}, AgentByUser, nil)
+	a, err := s.CreateAgent(ctx, Agent{Handle: "Reviewer", Role: "reviews PRs", Instructions: "step in on a PR", Skills: []int64{sk.ID}})
 	if err != nil || a.Handle != "@reviewer" || a.Name != "reviewer" || a.CanStartWork || !slices.Equal(a.Skills, []int64{sk.ID}) || a.Revision == 0 {
 		t.Fatalf("created %+v, %v", a, err)
 	}
-	if _, err := s.CreateAgent(ctx, Agent{Handle: "@reviewer"}, AgentByUser, nil); !errors.Is(err, ErrHandleTaken) {
+	if _, err := s.CreateAgent(ctx, Agent{Handle: "@reviewer"}); !errors.Is(err, ErrHandleTaken) {
 		t.Fatalf("duplicate handle: %v", err)
 	}
-	if _, err := s.CreateAgent(ctx, Agent{Handle: "@lead"}, AgentByUser, nil); !errors.Is(err, ErrHandleTaken) {
+	if _, err := s.CreateAgent(ctx, Agent{Handle: "@lead"}); !errors.Is(err, ErrHandleTaken) {
 		t.Fatalf("@lead's handle: %v", err)
 	}
-	if _, err := s.CreateAgent(ctx, Agent{Handle: "@x", Skills: []int64{999}}, AgentByUser, nil); !isAgentErr(err) {
+	if _, err := s.CreateAgent(ctx, Agent{Handle: "@x", Skills: []int64{999}}); !isAgentErr(err) {
 		t.Fatalf("unknown skill: %v", err)
 	}
 	first := a.Revision
 	a.Instructions = "don't comment on style"
-	a2, err := s.UpdateAgent(ctx, a, AgentByUser, nil)
+	a2, err := s.UpdateAgent(ctx, a)
 	if err != nil || a2.Instructions != "don't comment on style" || a2.Revision == first {
 		t.Fatalf("updated %+v, %v", a2, err)
 	}
-	// Saving the same is no revision.
-	if a3, err := s.UpdateAgent(ctx, a2, AgentByUser, nil); err != nil || a3.Revision != a2.Revision {
+	// Saving the same changes nothing.
+	if a3, err := s.UpdateAgent(ctx, a2); err != nil || a3.Revision != a2.Revision {
 		t.Fatalf("same again %+v, %v", a3, err)
-	}
-	revs, err := s.AgentRevisions(ctx, a.ID)
-	if err != nil || len(revs) != 2 || revs[1].Agent.Instructions != "step in on a PR" {
-		t.Fatalf("revisions %+v, %v", revs, err)
-	}
-	back, err := s.RestoreAgentRevision(ctx, a.ID, revs[1].ID)
-	if err != nil || back.Instructions != "step in on a PR" {
-		t.Fatalf("restored %+v, %v", back, err)
-	}
-	if revs, _ := s.AgentRevisions(ctx, a.ID); len(revs) != 3 || revs[0].Source != AgentByRestore {
-		t.Fatalf("after restore %+v", revs)
 	}
 	// @lead keeps its handle and stays.
 	lead, _ := s.Agent(ctx, LeadAgentID)
 	lead.Handle = "@boss"
-	if _, err := s.UpdateAgent(ctx, lead, AgentByUser, nil); !isAgentErr(err) {
+	if _, err := s.UpdateAgent(ctx, lead); !isAgentErr(err) {
 		t.Fatalf("renaming @lead: %v", err)
 	}
 	lead.Handle, lead.Instructions = LeadHandle, "be strict"
-	if got, err := s.UpdateAgent(ctx, lead, AgentByUser, nil); err != nil || got.Instructions != "be strict" {
+	if got, err := s.UpdateAgent(ctx, lead); err != nil || got.Instructions != "be strict" {
 		t.Fatalf("@lead's instructions: %+v, %v", got, err)
 	}
 	if err := s.DeleteAgent(ctx, LeadAgentID); !isAgentErr(err) {
@@ -171,7 +161,7 @@ func TestTeamsAndMembers(t *testing.T) {
 	if _, err := s.SaveTeam(ctx, Team{Handle: "@dev"}); !errors.Is(err, ErrHandleTaken) {
 		t.Fatalf("team with an agent's handle: %v", err)
 	}
-	if _, err := s.CreateAgent(ctx, Agent{Handle: "@coding"}, AgentByUser, nil); !errors.Is(err, ErrHandleTaken) {
+	if _, err := s.CreateAgent(ctx, Agent{Handle: "@coding"}); !errors.Is(err, ErrHandleTaken) {
 		t.Fatalf("agent with a team's handle: %v", err)
 	}
 	if _, err := s.SaveTeam(ctx, Team{Handle: "x", Agents: []int64{LeadAgentID}}); !isAgentErr(err) {
@@ -293,9 +283,6 @@ func TestAgentProposals(t *testing.T) {
 	if err != nil || qa.Instructions != "test every PR on review env" {
 		t.Fatalf("qa = %+v, %v", qa, err)
 	}
-	if revs, _ := s.AgentRevisions(ctx, qa.ID); len(revs) != 1 || revs[0].Source != AgentByProposal || *revs[0].SessionID != sess.ID {
-		t.Fatalf("revisions %+v", revs)
-	}
 	if _, err := s.DecideProposal(ctx, p.ID, true, nil); !isAgentErr(err) {
 		t.Fatalf("deciding twice: %v", err)
 	}
@@ -314,6 +301,7 @@ func TestAgentProposals(t *testing.T) {
 	}
 }
 
+// Sync brings ids and memberships; the files travel by git.
 func TestSyncAgents(t *testing.T) {
 	ctx := context.Background()
 	ns := nodes(t, 2)
@@ -327,31 +315,13 @@ func TestSyncAgents(t *testing.T) {
 	if _, err := a.Invite(ctx, ch.ID, "@coding"); err != nil {
 		t.Fatal(err)
 	}
-	lead, _ := a.Agent(ctx, LeadAgentID)
-	lead.Instructions = "stricter"
-	if _, err := a.UpdateAgent(ctx, lead, AgentByUser, nil); err != nil {
-		t.Fatal(err)
-	}
 	exchange(t, a, b)
 	same(t, a, b)
+	if err := os.CopyFS(b.defs.dir, os.DirFS(a.defs.dir)); err != nil {
+		t.Fatal(err)
+	}
 	if ms, err := b.ChannelMembers(ctx, ch.ID); err != nil || len(ms) != 1 || ms[0].AgentID != dev.ID || *ms[0].TeamID != team.ID {
 		t.Fatalf("members on b = %+v, %v", ms, err)
 	}
-	if x, _ := b.Agent(ctx, LeadAgentID); x.Instructions != "stricter" {
-		t.Fatalf("@lead on b = %+v", x)
-	}
-	// Both nodes make @qa while apart: one becomes @qa-2.
-	tick()
-	qa := mustAgent(t, a, "qa")
-	tick()
-	qb := mustAgent(t, b, "qa")
-	exchange(t, a, b)
-	same(t, a, b)
-	x1, _ := a.Agent(ctx, qa.ID)
-	x2, _ := a.Agent(ctx, qb.ID)
-	got := []string{x1.Handle, x2.Handle}
-	slices.Sort(got)
-	if !slices.Equal(got, []string{"@qa", "@qa-2"}) {
-		t.Fatalf("handles = %v", got)
-	}
+	same(t, a, b) // the files made no rows of their own
 }

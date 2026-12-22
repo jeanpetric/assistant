@@ -271,18 +271,18 @@ who follow the conversation and step in when it is their job.
   (Markdown: how it works, when it steps in and when not), a model, the skills it runs, *may start
   work* (`can_start_work`, off by default: it proposes threads and workflows for you to confirm),
   *paused* (woken nowhere), and two numbers, `max_rounds` (its soft limit of review rounds a pair,
-  0 = the default 3) and `daily_turns` (0 = the default). Every save is a revision
-  (`agent_revisions`, a snapshot of the fields), restorable.
+  0 = the default 3) and `daily_turns` (0 = the default). It is a file, and
+  its history is git's (see *Agents, teams and skills are files*).
 - **`@lead` is the agent with id 1**, made by the migration on every node: its handle can't change
   and it can't be deleted, but its instructions are yours to edit. A channel's `@lead` session gets
   them in its note, after the fixed part that says how it routes; they say how it answers first and
   how it judges soft limits. It is in every channel and not listed among members.
 - **The Agents page** (`⌥⇧P`, *Agents* in the sidebar, `#/agents`): the agents and teams, a form
   for each, *New agent* (blank or from a template: `@reviewer`, `@qa`, `@pm`, `@researcher`), each
-  agent's channels, sessions and cost, its revisions with *Restore*, *Delete*.
+  agent's channels, sessions and cost, *Delete*.
 - **The Skills page** (*Skills* under *Agents* in the sidebar, `#/skills`): the same skills as the
-  board's *Settings → Skills*, with a form for each, *New skill* and *Delete*. Skills have no
-  revisions; saves reach the skill's file like any other (see the files below).
+  board's *Settings → Skills*, with a form for each, *New skill* and *Delete*. A save writes
+  the skill's file.
 - **Teams** (`teams`, `team_members`): a handle, a name, a playbook (Markdown: who does what, in
   roughly which order) and its agents in order. *Make @coding / @review from your skills* makes the
   built-in team with its agents, each running your skill of that name (`@spec`: Spec guard and
@@ -299,15 +299,16 @@ who follow the conversation and step in when it is their job.
 - **Proposals:** ask `@lead` for an agent ("trebam QA agenta koji…"), or tell it to change one
   ("@reviewer, ubuduće ne komentiraj stil"): it calls `propose_agent`, which posts a card on its
   message (*Create* / *Apply*, *Edit…*, *Dismiss*). Nothing exists or changes until you confirm;
-  the session hears your decision. A confirmed proposal is a revision with source `proposal`.
+  the session hears your decision.
   `create_agent` / `update_agent` change agents at once (for sessions you ask directly).
 
-### Agents as files in a repository (`agents_dir`)
+### Agents, teams and skills are files (`agents_dir`)
 
-With `agents_dir` set (config key, or `-agents-dir`; a leading `~/` is the home directory) the
-agents, teams and skills live as Markdown files there too, so computers share them through git. Jean's
-are in this repository, `agents/` (`"agents_dir": "~/workspace/assistant/agents"`). Empty: the
-database only, as before.
+Agents, teams and skills are defined by Markdown files in `agents_dir` (config key, or
+`-agents-dir`; a leading `~/` is the home directory; default `agents/` next to the database), and
+nowhere else. Git is their history, and shares them between computers: to restore an old version,
+take it from git. Jean's are in this repository, `agents/`
+(`"agents_dir": "~/workspace/assistant/agents"`).
 
 - **One file per agent**, `<handle without @>.md` (`qa.md`, `lead.md`), **per team**
   `teams/<handle>.md`. The file's name is the handle. A frontmatter holds the settings, the body is
@@ -333,41 +334,32 @@ database only, as before.
 - **One file per skill**, `skills/<slug>.md`: the slug is the skill's name in lowercase letters and
   digits, the rest dashes (*Review: correctness* → `review-correctness.md`). The frontmatter has
   `name` (the real one, which must give the file's name: else the file is skipped), `description`,
-  `model` and `artifact`; the body is the prompt template. Renaming a skill by its slug moves its
-  file. Two skills of one slug can't both have a file: the later one is skipped (rename one). A
-  skill's legacy automations stay local. Workflows and bots name skills by id, local too: a skill
-  renamed on another computer (a new file) is a new skill here, and a workflow step or bot that ran
-  the old one wants it picked again.
-  Skills go by name. A skill this computer doesn't have is left out of the agent but stays in the
-  file. A key the app doesn't know, a bad value or a team naming an unknown agent leaves the file
-  unread: the agent stays as it was, the log says why (once), and fixing the file reads it in.
-  A file named like no handle (`Bad_Name.md`) is skipped; `README.md` is allowed.
-- **Shared and local.** The definitions (the fields above) are shared. Ids, revisions, channel and
-  thread memberships, wakes, sessions and cost stay in each computer's database.
-- **Keeping them in step** (`internal/agentfiles`): a pass runs when the app starts (before it
-  serves), every 5 seconds, and soon after any save in the app; skills first, then agents (they
-  name skills), then teams (they name agents). It compares each file and each agent, team or
-  skill with what this computer last synced (`agent_files`, local: the hashes of both sides):
-  - a changed file is read in, as a revision with source `file`; a new file adds its agent; a
-    deleted file deletes its agent, with its memberships (`@lead` stays and its file is written
-    again);
-  - an agent changed in the app (a save, a confirmed proposal, a restore, `update_agent`) is
-    written out; a new one gets its file; a deleted one loses its file; a rename deletes the old
-    file and writes the new one. A file renamed by hand is a delete and a new agent;
-  - changed on both sides since the last pass: the file wins;
-  - **the first pass on a computer** (nothing synced yet) reads in every file, which wins over that
-    computer's agent of the same handle, and writes out the agents that have no file yet. That
-    is the migration: the first computer writes all its agents out; the next ones take the repo's.
-  - a directory with no agent files though some were synced (a branch from before `agents/`
-    checked out, the directory removed) deletes nothing: the pass stops and logs it.
-- **Git.** When `agents_dir` is in a git work tree, a pass that changed something commits the
-  directory's changes, and only them (`git add -A -- .`, `git commit -- .`: what else is staged
-  stays staged), on the branch checked out, as `agents: wrote qa.md, …`, and pushes
-  (`git push`, never asking for credentials). A failed commit or push is logged and tried again a
-  minute later. The app never pulls: `git pull` brings the other computers' changes, and the next
-  pass reads them in.
-- Don't keep agents in step both ways at once: with hub sync (docs/sync.md) the agents' tables
-  already travel between computers, so set `agents_dir` on one computer only, or not at all.
+  `model` and `artifact`; the body is the prompt template. Two skills can't share a slug.
+- A name in a file that this computer has no skill or agent of is left out here but stays in the
+  file. A file with a key the app doesn't know or a bad value counts as it was before (not at all
+  after a restart); the log says why, once. A file named like no handle (`Bad_Name.md`) is
+  skipped; `README.md` is allowed. Without `lead.md`, `@lead` is as the database last had it.
+- **What the database keeps** (`internal/store/defs.go`): an id for each handle and skill name,
+  made when its file is first seen, which memberships, wakes, sessions, workflows and bots refer
+  to. Ids are each computer's own.
+- **Reads and saves.** Every read looks at the files (parsed again only when one changed), so an
+  edit by hand or a `git pull` counts at once. A save in the app writes the file. Renaming moves
+  the file, keeps the id, and follows in the files that name it (an agent's `skills`, a team's
+  `agents`); deleting removes the file, the id and those names.
+- **By hand**, a file deleted hides its agent; its id and memberships stay, so they are back with
+  the file (a branch without it was checked out). A file renamed by hand is a new agent or skill,
+  and a workflow step or bot that ran the old skill wants it picked again.
+- **Git** (`internal/agentfiles`): when `agents_dir` is in a git work tree, its changes, the app's
+  and those made by hand, are committed soon after (every 5 seconds, and after a save) on the
+  branch checked out, only them (what else is staged stays staged), as `agents: wrote qa.md, …`,
+  and pushed (`git push`, never asking for credentials). A failed commit or push is logged and
+  tried again a minute later. A directory with no agent files commits nothing. The app never
+  pulls: `git pull` brings the other computers' changes.
+- **From before:** the database used to define them. At the first start, what it has and this
+  computer has no file of yet is written out; a file that is there wins. The old columns,
+  `team_members` and `agent_revisions` stay in the database, unused.
+- With hub sync (docs/sync.md) ids and memberships travel through the hub, the files don't: share
+  them through git.
 
 ### How members follow a channel
 
@@ -588,7 +580,6 @@ come by sync.
 | `POST /api/tasks/{id}/channel` | `{channel_id}`, `{channel_id: null}` (#inbox) or `{new_channel: {name, topic?, project_id?}}` (default the task's project); `session_id?` → the task |
 
 | `GET /api/agents`, `POST /api/agents`, `GET`/`PATCH`/`DELETE /api/agents/{id}` | agents (`PATCH` changes the fields given; `@lead` can't be deleted, 400); a taken handle is 409 |
-| `GET /api/agents/{id}/revisions`, `POST /api/agents/{id}/revisions/{rev}/restore` | revisions, newest first; restoring is a new revision |
 | `GET /api/agent-templates` | `{agents, teams}`: the built-in templates |
 | `GET /api/teams`, `POST /api/teams`, `PUT`/`DELETE /api/teams/{id}` | teams; `POST {handle, template: true}` makes a built-in team → `{team, created, missing_skills}` |
 | `GET /api/tasks/{id}/members` | the members of a channel or thread: first the user, `{agent_id: 0, handle: "@jean", name: "Jean", user: true}`, then the agents: `[{channel_id, agent_id, handle, name, role, paused, team_id, team_handle, session_id, joined_at}]` |

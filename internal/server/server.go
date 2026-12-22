@@ -104,8 +104,6 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/agents/{id}", s.getAgent)
 	m.HandleFunc("PATCH /api/agents/{id}", s.updateAgent)
 	m.HandleFunc("DELETE /api/agents/{id}", s.deleteAgent)
-	m.HandleFunc("GET /api/agents/{id}/revisions", s.agentRevisions)
-	m.HandleFunc("POST /api/agents/{id}/revisions/{rev}/restore", s.restoreAgentRevision)
 	m.HandleFunc("GET /api/agent-templates", s.agentTemplates)
 	m.HandleFunc("GET /api/teams", s.listTeams)
 	m.HandleFunc("POST /api/teams", s.saveTeam)

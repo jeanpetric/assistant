@@ -77,19 +77,6 @@ func TestTeamRoundTrip(t *testing.T) {
 	}
 }
 
-func TestHandleOf(t *testing.T) {
-	for name, want := range map[string]string{"qa.md": "@qa", "lead.md": "@lead", "review-platform.md": "@review-platform"} {
-		if h, ok := handleOf(name); !ok || h != want {
-			t.Errorf("%s: %q %v", name, h, ok)
-		}
-	}
-	for _, name := range []string{"README.md", "QA.md", "a_b.md", "jean.md", "qa.txt", "a--b.md"} {
-		if h, ok := handleOf(name); ok {
-			t.Errorf("%s: %q, want no handle", name, h)
-		}
-	}
-}
-
 func TestSkillRoundTrip(t *testing.T) {
 	x := SkillFile{Name: "Review: regression risk", Description: "Finds what breaks", Model: "opus", Artifact: true, Body: "Review {{.Task.Title}}.\n\n---\n\nMore."}
 	got, err := ParseSkill(RenderSkill(x))

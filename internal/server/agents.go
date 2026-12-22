@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"strconv"
 
 	"github.com/jeanpetric/assistant/internal/app"
 	"github.com/jeanpetric/assistant/internal/store"
@@ -47,7 +46,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	x, err := s.app.Store.CreateAgent(r.Context(), in.Agent, store.AgentByUser, in.SessionID)
+	x, err := s.app.Store.CreateAgent(r.Context(), in.Agent)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -78,7 +77,7 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Agent.ID = id
-	x, err := s.app.Store.UpdateAgent(r.Context(), in.Agent, store.AgentByUser, in.SessionID)
+	x, err := s.app.Store.UpdateAgent(r.Context(), in.Agent)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -97,39 +96,6 @@ func (s *Server) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(204)
-}
-
-func (s *Server) agentRevisions(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	xs, err := s.app.Store.AgentRevisions(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, xs)
-}
-
-func (s *Server) restoreAgentRevision(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	rev, err := strconv.ParseInt(r.PathValue("rev"), 10, 64)
-	if err != nil {
-		writeErr(w, badRequest{"bad revision id"})
-		return
-	}
-	x, err := s.app.Store.RestoreAgentRevision(r.Context(), id, rev)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, x)
 }
 
 // agentTemplates are the built-in agents and teams to start from.

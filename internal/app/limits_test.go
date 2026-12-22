@@ -25,7 +25,7 @@ func newPairFixture(t *testing.T) *pairFixture {
 	a, r, ch, rev := memberApp(t)
 	ctx := context.Background()
 	attentionFor(r) // attention never engages; mentions do
-	dev, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@dev", Role: "fixes"}, store.AgentByUser, nil)
+	dev, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@dev", Role: "fixes"})
 	if err != nil {
 		t.Fatal(err)
 	}

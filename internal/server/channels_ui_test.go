@@ -462,7 +462,7 @@ eq(proposalCard({ ...prop, status: 'applied' }).querySelectorAll('.chat-proposal
 const withCard = chatMessageEl({ id: 50, session_id: 2, session_title: '@lead', body: 'Create it?', created_at: '2026-12-21T09:00:00', proposal: prop }, { first: true });
 if (!withCard.querySelector('.chat-proposal')) fail('message lacks its card');
 
-// The Agents page: the lists, an agent's form saved and a revision restored, a new one from a template, a team.
+// The Agents page: the lists, an agent's form saved, a new one from a template, a team.
 global.confirm = () => true;
 replies['GET /api/agents'] = [{ id: 1, handle: '@lead', role: 'router', skills: [], channels: 0, sessions: 2, cost_usd: 1.5 },
   { id: 3, handle: '@dev', role: 'builds', instructions: 'build', skills: [12], can_start_work: false, channels: 1, sessions: 0, cost_usd: 0 }];
@@ -472,7 +472,6 @@ replies['GET /api/agent-templates'] = { agents: [{ handle: '@reviewer', role: 'r
 let ap = await agentsPage('');
 eq(ap.el.querySelectorAll('.chat-item').map(x => x.text), ['@lead', '@dev', '+ New agent', '@coding', '+ New team'], 'agents page list');
 eq(ap.el.querySelectorAll('.chat-make-team').map(x => x.text), ['Make @review from your skills'], 'only missing teams to make');
-replies['GET /api/agents/3/revisions'] = [{ id: 31, source: 'user', agent: { instructions: 'build' }, created_at: 'x' }, { id: 30, source: 'user', agent: { instructions: 'old' }, created_at: 'x' }];
 ap = await agentsPage('3');
 const instr = find(ap.el, x => x.tag === 'textarea');
 eq(instr.value, 'build', 'instructions shown');
@@ -484,9 +483,6 @@ calls.length = 0;
 await find(ap.el, x => x.tag === 'button' && x.text === 'Save').fire('click');
 const saved = calls.find(c => c[0] === 'PATCH');
 eq([saved[1], saved[2].instructions, saved[2].skills, saved[2].handle], ['/api/agents/3', 'build with tests', [12, 18], '@dev'], 'agent saved');
-calls.length = 0;
-await find(ap.el, x => x.tag === 'button' && x.text === 'Restore').fire('click');
-eq(calls[0][1], '/api/agents/3/revisions/30/restore', 'restore');
 replies['POST /api/agents'] = { id: 44 };
 ap = await agentsPage('new');
 const tplSel = find(ap.el, x => x.tag === 'select');

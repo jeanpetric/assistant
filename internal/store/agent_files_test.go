@@ -47,26 +47,6 @@ func TestAgentFilesMigrationKeepsAgents(t *testing.T) {
 	if tm, err := s.Team(ctx, 8); err != nil || len(tm.Agents) != 1 {
 		t.Fatalf("team = %+v, %v", tm, err)
 	}
-	if st, err := s.AgentFileStates(ctx); err != nil || len(st) != 0 {
-		t.Fatalf("states = %v, %v", st, err)
-	}
-}
-
-func TestAgentFileStates(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	for _, x := range []AgentFileState{{"qa.md", "f1", "d1"}, {"qa.md", "f2", "d2"}, {"teams/crew.md", "f", "d"}} {
-		if err := s.PutAgentFileState(ctx, x); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.DeleteAgentFileState(ctx, "teams/crew.md"); err != nil {
-		t.Fatal(err)
-	}
-	st, err := s.AgentFileStates(ctx)
-	if err != nil || len(st) != 1 || st["qa.md"] != (AgentFileState{"qa.md", "f2", "d2"}) {
-		t.Fatalf("states = %v, %v", st, err)
-	}
 }
 
 // The hook hears of every agent, team or skill saved or deleted.
@@ -77,7 +57,7 @@ func TestAgentsHook(t *testing.T) {
 	s.SetAgentsHook(func() { n++ })
 	a := mustAgent(t, s, "qa")
 	a.Role = "tests"
-	if _, err := s.UpdateAgent(ctx, a, AgentByUser, nil); err != nil {
+	if _, err := s.UpdateAgent(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	tm, err := s.SaveTeam(ctx, Team{Handle: "crew", Agents: []int64{a.ID}})
@@ -101,7 +81,7 @@ func TestAgentsHook(t *testing.T) {
 		t.Fatalf("hook heard %d changes, want 7", n)
 	}
 	// A failed save is no change.
-	if _, err := s.CreateAgent(ctx, Agent{Handle: "@lead"}, AgentByUser, nil); err == nil || n != 7 {
+	if _, err := s.CreateAgent(ctx, Agent{Handle: "@lead"}); err == nil || n != 7 {
 		t.Fatalf("err %v, hook heard %d", err, n)
 	}
 }

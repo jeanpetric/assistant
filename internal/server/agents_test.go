@@ -31,15 +31,6 @@ func TestAgentsAPI(t *testing.T) {
 	if !got.CanStartWork || got.Instructions != "test PRs" || got.Role != "tests" {
 		t.Fatalf("patched = %+v", got)
 	}
-	var revs []store.AgentRevision
-	c.do("GET", fmt.Sprintf("/api/agents/%d/revisions", qa.ID), nil, 200, &revs)
-	if len(revs) != 2 {
-		t.Fatalf("revisions = %+v", revs)
-	}
-	c.do("POST", fmt.Sprintf("/api/agents/%d/revisions/%d/restore", qa.ID, revs[1].ID), nil, 200, &got)
-	if got.CanStartWork {
-		t.Fatalf("restored = %+v", got)
-	}
 	c.do("DELETE", "/api/agents/1", nil, 400, nil)
 
 	var tpls struct {

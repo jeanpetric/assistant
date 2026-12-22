@@ -46,7 +46,7 @@ func memberApp(t *testing.T) (*App, *fakeRunner, store.Task, store.Agent) {
 	a.AttentionDelay = 10 * time.Millisecond
 	ctx := context.Background()
 	ch := newChannel(t, a, "feature")
-	ag, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@reviewer", Role: "reviews PRs", Instructions: "Step in when a PR is opened."}, store.AgentByUser, nil)
+	ag, err := a.Store.CreateAgent(ctx, store.Agent{Handle: "@reviewer", Role: "reviews PRs", Instructions: "Step in when a PR is opened."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestMemberCapsAndPause(t *testing.T) {
 
 	a.MemberDailyTurns = 0
 	ag.Paused = true
-	a.Store.UpdateAgent(ctx, ag, store.AgentByUser, nil)
+	a.Store.UpdateAgent(ctx, ag)
 	n := len(wakes(t, a, ch.ID))
 	say(t, a, ch.ID, "@reviewer three")
 	a.Wait()
@@ -201,8 +201,8 @@ func TestMemberCapsAndPause(t *testing.T) {
 
 	// A team's handle wakes its agents.
 	ag.Paused, ag.CanStartWork = false, true
-	a.Store.UpdateAgent(ctx, ag, store.AgentByUser, nil)
-	dev, _ := a.Store.CreateAgent(ctx, store.Agent{Handle: "@dev"}, store.AgentByUser, nil)
+	a.Store.UpdateAgent(ctx, ag)
+	dev, _ := a.Store.CreateAgent(ctx, store.Agent{Handle: "@dev"})
 	if _, err := a.Store.SaveTeam(ctx, store.Team{Handle: "@coding", Agents: []int64{dev.ID}, Playbook: "dev builds"}); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestThreadMessageGoesToMembers(t *testing.T) {
 
 	paused := ag
 	paused.Paused = true
-	if _, err := a.Store.UpdateAgent(ctx, paused, store.AgentByUser, nil); err != nil {
+	if _, err := a.Store.UpdateAgent(ctx, paused); err != nil {
 		t.Fatal(err)
 	}
 	x = say(t, a, th.ID, "nobody's here, then")
@@ -348,7 +348,7 @@ func TestThreadMessageGoesToMembers(t *testing.T) {
 	work := x.Routed.SessionID
 
 	paused.Paused = false
-	if _, err := a.Store.UpdateAgent(ctx, paused, store.AgentByUser, nil); err != nil {
+	if _, err := a.Store.UpdateAgent(ctx, paused); err != nil {
 		t.Fatal(err)
 	}
 	x = say(t, a, th.ID, "and the CSV")

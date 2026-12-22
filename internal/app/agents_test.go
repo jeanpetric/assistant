@@ -56,7 +56,7 @@ func TestProposalsAndMembers(t *testing.T) {
 	// The @lead agent's instructions are its note's.
 	la, _ := a.Store.Agent(ctx, store.LeadAgentID)
 	la.Instructions = "be strict in #feature"
-	a.Store.UpdateAgent(ctx, la, store.AgentByUser, nil)
+	a.Store.UpdateAgent(ctx, la)
 	if note := a.routerNote(ctx, lead, task); !strings.Contains(note, "be strict in #feature") {
 		t.Fatalf("note without the instructions: %s", note)
 	}

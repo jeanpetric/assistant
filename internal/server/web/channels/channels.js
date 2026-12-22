@@ -1274,19 +1274,13 @@ async function agentsPage(id) {
   } else if (/^\d+$/.test(id)) {
     const a = byId.get(Number(id)) || await api('GET', '/api/agents/' + id);
     const form = agentForm(a, skills);
-    const revs = await api('GET', `/api/agents/${a.id}/revisions`) || [];
     detail = h('div', { class: 'chat-agent-detail' },
       h('h2', {}, a.handle, ' ', h('span', { class: 'muted small' }, a.role)),
       h('div', { class: 'muted small' }, `In ${a.channels} channel${a.channels === 1 ? '' : 's'} or threads · ${a.sessions} session${a.sessions === 1 ? '' : 's'} · $${(a.cost_usd || 0).toFixed(2)}`),
       form.el,
       h('div', { class: 'dialog-actions' },
         a.id === 1 ? null : h('button', { class: 'ghost danger', onclick: async () => { if (!confirm(`Delete ${a.handle}? It leaves every channel.`)) return; await api('DELETE', '/api/agents/' + a.id); reopen('#/agents'); } }, 'Delete'),
-        h('button', { onclick: async () => { await api('PATCH', '/api/agents/' + a.id, form.value()); toast('Saved'); reopen('#/agents/' + a.id); } }, 'Save')),
-      h('h3', {}, 'Revisions'),
-      h('div', { class: 'chat-revisions' }, ...revs.map((r, i) => h('div', { class: 'chat-revision' },
-        h('span', { class: 'small' }, fmtTime(r.created_at) || r.created_at), h('span', { class: 'muted small' }, r.source),
-        h('span', { class: 'small' }, trunc((r.agent.instructions || '').replace(/\s+/g, ' '), 80)),
-        i === 0 ? h('span', { class: 'muted small' }, 'current') : h('button', { class: 'ghost small', onclick: async () => { await api('POST', `/api/agents/${a.id}/revisions/${r.id}/restore`); toast('Restored'); reopen('#/agents/' + a.id); } }, 'Restore')))));
+        h('button', { onclick: async () => { await api('PATCH', '/api/agents/' + a.id, form.value()); toast('Saved'); reopen('#/agents/' + a.id); } }, 'Save')));
   } else if (id.startsWith('team/')) {
     const tid = id.slice(5);
     const t = tid === 'new' ? { handle: '', name: '', playbook: '', max_rounds: 0, agents: [] } : (teams || []).find(x => String(x.id) === tid);
@@ -1321,7 +1315,7 @@ async function agentsPage(id) {
     detail = h('div', { class: 'chat-agent-detail' }, h('h2', {}, 'Agents'),
       h('p', {}, 'Agents are members of channels and threads, described like employees: a role, instructions saying how they work and when they step in, and the skills they run. ' +
         'Invite one with /invite @handle in a channel, or a team with /invite @coding: each of its agents joins on its own and can be removed alone.'),
-      h('p', { class: 'muted' }, 'Ask @lead in a channel for a new agent, or for a change to one ("@reviewer, from now on…"): it proposes a card, and nothing changes until you confirm. Every change is a revision you can restore.'));
+      h('p', { class: 'muted' }, 'Ask @lead in a channel for a new agent, or for a change to one ("@reviewer, from now on…"): it proposes a card, and nothing changes until you confirm. Every agent is a file; its history is in git.'));
   }
   return {
     el: h('div', { class: 'chat-page chat-agents' }, list, detail),

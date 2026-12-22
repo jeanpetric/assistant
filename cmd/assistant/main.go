@@ -48,7 +48,7 @@ func main() {
 	flag.StringVar(&f.Tmux, "tmux", "", "tmux binary claude sessions on tasks run in, each in its own tmux session; \"\" (config only) runs them with claude -p (config: tmux)")
 	flag.IntVar(&f.IdleMinutes, "idle-minutes", 0, "stop a tmux session's claude after this many minutes without a turn; 0 never (config: idle_minutes, default 30)")
 	flag.StringVar(&f.Terminal, "terminal", "", "terminal app \"Open in terminal\" uses: Terminal, iTerm or Ghostty (config: terminal)")
-	flag.StringVar(&f.AgentsDir, "agents-dir", "", "directory keeping Channels' agents and teams as files, committed and pushed when in a git repository; empty: database only (config: agents_dir)")
+	flag.StringVar(&f.AgentsDir, "agents-dir", "", "directory of the agents', teams' and skills' files, committed and pushed when in a git repository; empty: agents/ next to the database (config: agents_dir)")
 	flag.StringVar(&f.PushCheck, "push-check", "", "command run after a push to the PR of a channel's thread with members, e.g. a checker taking {{.Fields.pull_request}} (config: push_check)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: assistant [flags]\n       assistant [flags] sync <command> (assistant sync for the commands)\n")
@@ -133,6 +133,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer st.Close()
+	agentsDir := cfg.AgentsDir
+	if agentsDir == "" {
+		agentsDir = filepath.Join(filepath.Dir(cfg.DB), "agents")
+	}
+	st.SetAgentsDir(agentsDir)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := st.MarkInterrupted(ctx); err != nil {
@@ -171,6 +176,12 @@ func main() {
 		a.SyncRole, a.SyncServer = app.RoleClient, cfg.SyncServer
 	}
 	if a.SyncRole != app.RoleHub { // a hub is only the shared database
+		if err := st.LoadDefinitions(ctx); err != nil {
+			log.Printf("agents_dir: %v", err)
+		}
+		files := agentfiles.NewCommitter(agentsDir)
+		st.SetAgentsHook(files.Kick)
+		go files.Run(ctx, 5*time.Second)
 		// First: a workflow step whose turn is picked up goes on.
 		a.RecoverTerminals(ctx)
 		if err := a.RecoverWorkflows(ctx); err != nil {
@@ -179,16 +190,6 @@ func main() {
 		if err := a.RecoverBots(ctx); err != nil {
 			log.Printf("bots: %v", err)
 		}
-	}
-	if cfg.AgentsDir != "" && a.SyncRole != app.RoleHub {
-		// The agents' files: read in (or written out, the first time) before
-		// anything serves, then kept in step.
-		files := agentfiles.New(st, cfg.AgentsDir)
-		if _, err := files.Sync(ctx); err != nil {
-			log.Printf("agents_dir: %v", err)
-		}
-		st.SetAgentsHook(files.Kick)
-		go files.Run(ctx, 5*time.Second)
 	}
 	go a.RunScheduler(ctx, 5*time.Second)
 	if sc, err := slackClient(cfg.SlackTokenFile); err != nil {
