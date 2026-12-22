@@ -164,6 +164,7 @@ func main() {
 	a := app.New(st, runner, cfg.Workdir, cfg.Mode)
 	a.DefaultAgent = cfg.Agent
 	a.PushCheck = cfg.PushCheck
+	a.ShowPath = showPath
 	if tmux != nil {
 		a.Terminals = tmux
 		a.IdleTimeout = time.Duration(cfg.IdleMinutes) * time.Minute

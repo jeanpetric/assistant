@@ -104,7 +104,8 @@ console.log(JSON.stringify(JSON.parse(fs.readFileSync(cases, 'utf8')).map(c => m
 }
 
 // opts.text turns plain text into nodes (Channels' @agent and #channel
-// links), but never code nor a link's text.
+// links), but never code nor a link's text; opts.path takes code spans and
+// links that are a local path.
 func TestMarkdownTextHook(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -128,13 +129,14 @@ const markdown = eval(require('fs').readFileSync(src, 'utf8') + '; markdown');
 const text = s => s.split(/(@\w+)/).map((x, i) => i % 2 ? h('b', {}, x) : x).filter(Boolean);
 const hooked = markdown('hi @qa, **@qa** ` + "`@qa`" + ` [@qa](#/x) - @qa', { text }).map(html).join('');
 const plain = markdown('hi @qa').map(html).join('');
-console.log(JSON.stringify([hooked, plain]));
+const paths = markdown('~/tmp/a b~ [f](/tmp/f) ~x /tmp~ [~/tmp/g~](https://x.io) ~//x~'.replaceAll('~', String.fromCharCode(96)), { path: (p, label) => h('p:' + p, {}, label) }).map(html).join('');
+console.log(JSON.stringify([hooked, plain, paths]));
 `
 	out, err := exec.Command(node, "-e", script, "--", src).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
-	want := `["<p>hi <b>@qa</b>, <strong><b>@qa</b></strong> <code>@qa</code> <a>@qa</a> - <b>@qa</b></p>","<p>hi @qa</p>"]`
+	want := `["<p>hi <b>@qa</b>, <strong><b>@qa</b></strong> <code>@qa</code> <a>@qa</a> - <b>@qa</b></p>","<p>hi @qa</p>","<p><p:/tmp/a b><code>/tmp/a b</code></p:/tmp/a b> <p:/tmp/f><span>f</span></p:/tmp/f> <code>x /tmp</code> <a><code>/tmp/g</code></a> <code>//x</code></p>"]`
 	if got := strings.TrimSpace(string(out)); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}

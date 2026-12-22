@@ -329,7 +329,55 @@ async function loadNames() {
 // A run of a message's text with its names as links (markdown's opts.text).
 function chatText(s) {
   const names = chatNames();
-  return nameRefs(s, names).map(x => typeof x === 'string' ? x : h('a', { href: x.href, class: 'chat-ref' }, x.text));
+  return pathRefs(s).flatMap(p => typeof p !== 'string' ? pathLink(p.path, h('span', {}, p.path))
+    : nameRefs(p, names).map(x => typeof x === 'string' ? x : h('a', { href: x.href, class: 'chat-ref' }, x.text)));
+}
+
+// A message's body, rendered.
+function chatMarkdown(body) {
+  return markdown(body, { text: chatText, path: pathLink });
+}
+
+// The absolute local paths in a run of text: 'see /tmp/a.' → ['see ', { path: '/tmp/a' }, '.']. Punctuation
+// after a path isn't part of it; a slash inside a word (and/or) or an address starts none.
+function pathRefs(text) {
+  const out = [];
+  const re = /(^|[\s("'„“”‘’«[])(\/[^\s/"'„“”‘’«»<>()[\]][^\s"'„“”‘’«»<>()[\]]*)/g;
+  let at = 0;
+  for (let m; (m = re.exec(text));) {
+    const path = m[2].replace(/[.,;:!?…]+$/, '');
+    const start = m.index + m[1].length;
+    if (start > at) out.push(text.slice(at, start));
+    out.push({ path });
+    at = start + path.length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+// The paths known to exist on this computer, and those to ask the server about, with their elements.
+const localPaths = { existing: new Set(), asked: new Map() };
+
+// A local path in a message, shown as label: once the server says it exists, a link that shows it in Finder.
+function pathLink(path, label) {
+  const link = () => h('a', { href: '#', class: 'chat-path', title: 'Show in Finder: ' + path,
+    onclick: e => { e.preventDefault(); api('POST', '/api/local-paths/open', { path }).catch(() => {}); } }, label);
+  if (localPaths.existing.has(path)) return link();
+  const el = h('span', {}, label);
+  if (!localPaths.asked.size) setTimeout(checkPaths); // one request for all the paths drawn together
+  if (!localPaths.asked.has(path)) localPaths.asked.set(path, []);
+  localPaths.asked.get(path).push(() => el.replaceWith(link()));
+  return el;
+}
+
+async function checkPaths() {
+  const asked = localPaths.asked;
+  localPaths.asked = new Map();
+  const res = await api('POST', '/api/local-paths/check', { paths: [...asked.keys()] }).catch(() => null);
+  for (const path of res?.existing || []) {
+    localPaths.existing.add(path);
+    asked.get(path)?.forEach(toLink => toLink());
+  }
 }
 
 // An @agent or #channel as a link when it is known, else as text.
@@ -480,7 +528,7 @@ function announceHard(pinged = new Set()) {
 // One message of a channel or a thread; first: it starts its author's run (name shown). onReply:
 // the message is a channel's own and gets "Reply in thread" (its thread when it has one).
 function chatMessageEl(m, { first, onThread, onReply, isNew }) {
-  const body = h('div', { class: 'md chat-text' }, markdown(m.body, { text: chatText }));
+  const body = h('div', { class: 'md chat-text' }, chatMarkdown(m.body));
   const open = m.question && !m.answered_at;
   const el = h('div', { class: 'chat-msg' + (first ? ' first' : '') + (open ? ' open' : '') + (isNew ? ' new' : ''), 'data-id': m.id || null },
     first ? avatarEl(m) : null,
@@ -589,7 +637,7 @@ function startEdit(m, el, body) {
       if (!text || text === m.body) { done(); return; }
       const saved = await api('PATCH', `/api/task-messages/${m.id}`, { body: text });
       m.body = saved.body;
-      body.replaceChildren(...markdown(saved.body, { text: chatText }));
+      body.replaceChildren(...chatMarkdown(saved.body));
       done();
     }
   });

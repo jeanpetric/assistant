@@ -99,6 +99,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/channels/inbox/read", s.markInboxRead)
 	m.HandleFunc("POST /api/channels/read-all", s.markAllRead)
 	m.HandleFunc("GET /api/search", s.search)
+	m.HandleFunc("POST /api/local-paths/check", s.localPaths)
+	m.HandleFunc("POST /api/local-paths/open", s.openLocalPath)
 	m.HandleFunc("GET /api/agents", s.listAgents)
 	m.HandleFunc("POST /api/agents", s.createAgent)
 	m.HandleFunc("GET /api/agents/{id}", s.getAgent)
@@ -245,7 +247,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		errors.Is(err, store.ErrBadMemory), errors.Is(err, store.ErrMemoryExists), errors.Is(err, app.ErrNoMemory), errors.Is(err, app.ErrBadMessage),
 		errors.Is(err, app.ErrNotOnTask), errors.Is(err, app.ErrBadSlack), errors.Is(err, slack.ErrNotInChannel), errors.Is(err, slack.ErrChannelNotFound),
 		errors.Is(err, app.ErrNoPR), errors.Is(err, app.ErrBadReview), errors.Is(err, app.ErrBadWorkflow), errors.Is(err, app.ErrBadVerdict),
-		errors.Is(err, app.ErrBadStatus), errors.Is(err, app.ErrBadFindings), errors.Is(err, app.ErrNoTerminal):
+		errors.Is(err, app.ErrBadStatus), errors.Is(err, app.ErrBadFindings), errors.Is(err, app.ErrNoTerminal), errors.Is(err, app.ErrBadPath):
 		status = http.StatusBadRequest
 	case errors.Is(err, store.ErrNotYourMessage):
 		status = http.StatusForbidden

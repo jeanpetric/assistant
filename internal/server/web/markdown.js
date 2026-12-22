@@ -6,7 +6,8 @@
 // and in-app hashes. Unfinished input (a streaming message) renders as far as it goes.
 //
 // opts.text, when given, turns each run of plain text (not code, not a link's text) into nodes: the
-// Channels app makes @agents and #channels links with it.
+// Channels app makes @agents and #channels links with it. opts.path(path, label), when given, makes the
+// node of an absolute local path that is a whole code span or a link's address.
 
 const mdFence = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)/;
 const mdHeading = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
@@ -16,14 +17,16 @@ const mdItem = /^( *)([-*+]|\d{1,9}[.)])(?:[ \t]+|$)/;
 const mdTableSep = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 
 let mdText = null; // opts.text of the markdown call in progress; null inside a link's text
+let mdPath = null; // opts.path, likewise
 
 function markdown(text, opts) {
-  const was = mdText;
+  const was = [mdText, mdPath];
   mdText = opts && opts.text || null;
+  mdPath = opts && opts.path || null;
   try {
     return mdBlocks(String(text || '').replace(/\r\n?/g, '\n').split('\n'));
   } finally {
-    mdText = was;
+    [mdText, mdPath] = was;
   }
 }
 
@@ -172,7 +175,8 @@ function mdInline(s) {
       if (end < 0) { buf += '`'.repeat(n); i += n; continue; }
       let code = s.slice(i + n, end).replace(/\n/g, ' ');
       if (/^ .*[^ ].* $/.test(code)) code = code.slice(1, -1);
-      push(h('code', {}, code));
+      const el = h('code', {}, code);
+      push(mdPath && mdIsPath(code) ? mdPath(code, el) : el);
       i = end + n;
       continue;
     }
@@ -209,11 +213,16 @@ function mdInline(s) {
   return out;
 }
 
-// f() with no opts.text: a link's text gets no links of its own.
+// f() with no opts.text or opts.path: a link's text gets no links of its own.
 function mdNoText(f) {
-  const was = mdText;
-  mdText = null;
-  try { return f(); } finally { mdText = was; }
+  const was = [mdText, mdPath];
+  mdText = mdPath = null;
+  try { return f(); } finally { [mdText, mdPath] = was; }
+}
+
+// An absolute local path: /Users/me/x, not a // address or a lone slash.
+function mdIsPath(s) {
+  return /^\/[^\s/]/.test(s);
 }
 
 // Where the code span opened by n backticks closes: the next run of exactly n backticks.
@@ -268,5 +277,6 @@ function mdLink(s, i) {
 function mdAnchor(url, label) {
   if (/^(https?:|mailto:)/i.test(url)) return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, label);
   if (url.startsWith('#')) return h('a', { href: url }, label);
+  if (mdPath && mdIsPath(url)) return mdPath(url, h('span', { title: url }, label));
   return h('span', { title: url }, label); // a file path or an unsafe scheme: show the text only
 }

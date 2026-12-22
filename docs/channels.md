@@ -35,6 +35,9 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   scrolled to and lit up, a channel as itself, a memory or a session without a task in the board
   app. The address keeps the query (`#/search/<query>`), so back and forward work. A message to a channel goes to
   its `@lead` (see [The router](#the-router-lead)).
+- **Local paths** in a message (`/Users/…`, plain, in backticks or as a link's address) that exist on
+  this computer are links: a click opens a folder in Finder, and only reveals a file or an app
+  there, never runs it (`POST /api/local-paths/check` and `/api/local-paths/open`).
 - **Thread panel** (right): the root message and replies, the task's status and kind, *Follow*,
   *Mute*, *Move…*, *Open task ↗* and *Terminal* (its latest session's tmux). A reply goes on the
   task's thread and goes to the thread's session. Channels have no questions (see

@@ -76,3 +76,12 @@ func TestTmuxSocketPerDatabase(t *testing.T) {
 		t.Errorf("attach command %q", cmd)
 	}
 }
+
+func TestShowPathArgs(t *testing.T) {
+	if got := strings.Join(showPathArgs("/tmp/a b", false), "|"); got != "open|-a|Finder|/tmp/a b" {
+		t.Errorf("folder: %s", got)
+	}
+	if got := strings.Join(showPathArgs("/tmp/x.sh", true), "|"); got != "open|-R|/tmp/x.sh" {
+		t.Errorf("file: %s", got)
+	}
+}

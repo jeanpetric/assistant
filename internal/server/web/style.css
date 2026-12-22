@@ -665,6 +665,7 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-msg-head strong { font-size: 15px; }
 /* Names that open their channel or agent: link-coloured in text, the author's name as text until hovered. */
 .chat-text a.chat-ref { font-weight: 600; }
+.chat-text .chat-path, .chat-text .chat-path code { overflow-wrap: anywhere; }
 .chat-msg-head strong a.chat-ref { color: inherit; }
 .chat-msg-head strong a.chat-ref:hover, span.chat-ref:hover { text-decoration: underline; cursor: pointer; }
 .chat-msg-time { position: absolute; left: 8px; width: 46px; text-align: right; top: 4px; font-size: 11px; visibility: hidden; }

@@ -137,6 +137,10 @@ type App struct {
 	IdleTimeout time.Duration
 	OpenCommand func(command string) error
 
+	// ShowPath shows a file or folder in the file manager: opens the folder, or
+	// with reveal selects it in the folder it is in (see OpenLocalPath).
+	ShowPath func(path string, reveal bool) error
+
 	// LeadContextLimit is the context (tokens) a channel's @lead session may
 	// hold before it is handed off; 0 is DefaultLeadContextLimit (see router.go).
 	LeadContextLimit int

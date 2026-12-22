@@ -687,6 +687,29 @@ eq(nameRefs('ask @QA and @coding in #impl-channels, #inbox.', names),
   ['ask ', { text: '@QA', href: '#/agents/3' }, ' and ', { text: '@coding', href: '#/agents/team/2' }, ' in ', { text: '#impl-channels', href: '#/c/10' }, ', ', { text: '#inbox', href: '#/c/inbox' }, '.'], 'name refs');
 eq(nameRefs('@jean, @nobody, a@qa.io, x#impl-channels, /#impl-channels, #impl, @qa-', names), ['@jean, @nobody, a@qa.io, x#impl-channels, /#impl-channels, #impl, ', { text: '@qa', href: '#/agents/3' }, '-'], 'not names');
 eq(nameRefs('', names), [], 'empty');
+
+// Absolute local paths: links once the server says they exist.
+eq(pathRefs('see /Users/j/a_b/x.go:12, (/tmp/c/) and/or https://x.io/y // 1/2 / „/tmp/d”.'),
+  ['see ', { path: '/Users/j/a_b/x.go:12' }, ', (', { path: '/tmp/c/' }, ') and/or https://x.io/y // 1/2 / „', { path: '/tmp/d' }, '”.'], 'paths');
+eq(pathRefs('/tmp - bilo'), [{ path: '/tmp' }, ' - bilo'], 'path first');
+{
+  const swapped = [];
+  const label = t => h('code', {}, t);
+  replies['POST /api/local-paths/check'] = { existing: ['/tmp/here'] };
+  const here = pathLink('/tmp/here', label('/tmp/here')), gone = pathLink('/tmp/gone', label('/tmp/gone'));
+  here.replaceWith = x => swapped.push(x);
+  gone.replaceWith = () => fail('a missing path became a link');
+  eq([here.tag, gone.tag], ['span', 'span'], 'text until checked');
+  calls.length = 0;
+  await new Promise(r => setTimeout(r, 5));
+  eq(calls, [['POST', '/api/local-paths/check', { paths: ['/tmp/here', '/tmp/gone'] }]], 'one check for both');
+  eq(swapped.map(x => [x.tag, x.text]), [['a', '/tmp/here']], 'the existing one is a link');
+  const again = pathLink('/tmp/here', label('/tmp/here'));
+  eq(again.tag, 'a', 'a known path is a link at once');
+  calls.length = 0;
+  again.fire('click');
+  eq(calls, [['POST', '/api/local-paths/open', { path: '/tmp/here' }]], 'a click opens it');
+}
 chat.agents = [{ kind: 'user', handle: '@jean' }, { kind: 'agent', id: 3, handle: '@qa' }];
 chat.data = { ...data, channels: [{ id: 10, name: 'alpha' }] };
 const nm = chatMessageEl({ id: 50, session_id: 9, session_title: '@qa', body: 'done in #alpha, @qa', created_at: '2026-12-21T09:00:00', reactions: [] }, { first: true });
