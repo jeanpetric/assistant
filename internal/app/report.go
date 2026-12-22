@@ -28,7 +28,8 @@ const (
 // A report_to that is gone or runs on another node gets a notification instead.
 func (a *App) report(ctx context.Context, sessionID, turn int64) {
 	a.mu.Lock()
-	latest := a.turns[sessionID] == turn && !a.stopping
+	latest := a.turns[sessionID] == turn && !a.stopping && !a.hushed[sessionID]
+	delete(a.hushed, sessionID) // the user stopped it himself
 	a.mu.Unlock()
 	if !latest {
 		return

@@ -154,6 +154,19 @@ type App struct {
 	ChannelDailyTurns int
 	attn              map[int64]*attention // batches waiting, by task; under mu
 	afterLead         map[int64][]func()   // members' work waiting for a @lead's turn; under mu
+
+	// First agree, then work (ready.go, stop.go). HoldMessages passes the
+	// user's messages in Channels on in batches, not while he types; off,
+	// at once. QuietWait: see DefaultQuietWait. The rest is under mu.
+	HoldMessages bool
+	QuietWait    time.Duration
+	typing       map[int64]time.Time  // when he last typed, by task
+	parked       map[int64][]string   // messages a "čekaj" kept back, by task
+	stopMark     map[int64]int64      // the latest message a "čekaj" covers, by task
+	busy         map[int64][]busyWith // what a session was given to work on
+	hushed       map[int64]bool       // stopped sessions, whose turn's end is not reported
+	steerable    map[int64]string     // turns that take messages while they run, by session: its tmux name
+
 	// PushCheck is run after a push to a thread's PR when the thread has
 	// members (pushcheck.go); empty: off.
 	PushCheck  string
@@ -354,6 +367,9 @@ func (a *App) StartSession(ctx context.Context, o StartOpts) (store.Session, err
 	if err != nil {
 		return sess, err
 	}
+	if o.Trigger == "manual" && o.TaskID != 0 {
+		a.startsWork(ctx, task, fmt.Sprintf("session #%d was started", sess.ID))
+	}
 	if o.prompt != nil {
 		o.Prompt = o.prompt(sess, o.Prompt)
 	}
@@ -447,7 +463,13 @@ func (a *App) sendMessage(ctx context.Context, sessionID int64, text string, ans
 	// looks at the queue, so the message is either seen there or sent now.
 	a.mu.Lock()
 	if _, busy := a.running[sessionID]; busy {
-		_, err := a.Store.QueueMessage(ctx, sessionID, text)
+		q, err := a.Store.QueueMessage(ctx, sessionID, text)
+		// A turn in Channels may take it in before it ends.
+		if name := a.steerable[sessionID]; err == nil && name != "" {
+			if err := a.Terminals.Offer(name, q.ID, text); err != nil {
+				log.Printf("session %d: offer message %d: %v", sessionID, q.ID, err)
+			}
+		}
 		a.mu.Unlock()
 		if err == nil && answers {
 			err = a.Store.AnswerSessionQuestions(ctx, sessionID)
@@ -648,6 +670,11 @@ func (a *App) DeleteQueuedMessage(ctx context.Context, id int64) error {
 	if err := own(sess); err != nil {
 		return err
 	}
+	if name := a.tmuxName(sess); name != "" {
+		if err := a.Terminals.Withdraw(name, id); err != nil {
+			log.Printf("session %d: withdraw message %d: %v", sessionID, id, err)
+		}
+	}
 	return a.Store.DeleteQueuedMessage(ctx, id)
 }
 
@@ -674,11 +701,27 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		return ErrStopping
 	}
 	a.running[sess.ID] = cancel
+	delete(a.hushed, sess.ID)
 	a.turns[sess.ID]++
 	turn := a.turns[sess.ID]
 	a.wg.Add(1)
 	a.mu.Unlock()
 
+	// Any turn ends the session's wait for the user (see WaitForMore).
+	if err := a.Store.ClearWait(ctx, sess.ID); err != nil {
+		log.Printf("session %d: wait: %v", sess.ID, err)
+	}
+	// A turn with something to do after it (a handoff's brief, a skill) takes
+	// no messages while it runs.
+	tmux := a.tmuxName(sess)
+	if tmux != "" && done == nil && a.inChannel(ctx, sess) {
+		a.mu.Lock()
+		if a.steerable == nil {
+			a.steerable = map[int64]string{}
+		}
+		a.steerable[sess.ID] = tmux
+		a.mu.Unlock()
+	}
 	if sess.TaskID != 0 && !IsMemberSession(sess) {
 		a.turnStarts(ctx, sess.TaskID)
 	}
@@ -706,7 +749,7 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		defer a.wg.Done()
 		bg := context.Background()
 		req := agent.Request{Agent: sess.Agent, Prompt: prompt, Workdir: sess.Workdir, Mode: sess.Mode, Model: sess.Model, ResumeID: resumeID,
-			SystemPrompt: system, Tmux: a.tmuxName(sess), Observe: observe}
+			SystemPrompt: system, Tmux: tmux, Observe: observe}
 		// A bot's session, the user's turns in it too, has only report_findings
 		// of the app's tools, and no shell or file edits: it reads untrusted
 		// text, and a shell could call the app's API on localhost.
@@ -730,6 +773,13 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 			if waiting {
 				waiting = false
 				a.Store.SetSessionNeedsInput(bg, sess.ID, "")
+			}
+			if ev.Kind == "delivered" { // a queued message, in the middle of the turn
+				if err := a.Store.DeleteQueuedMessage(bg, ev.Offer); err != nil && !errors.Is(err, store.ErrNotFound) {
+					log.Printf("session %d: queued message %d: %v", sess.ID, ev.Offer, err)
+				}
+				a.Store.AddMessage(bg, store.Message{SessionID: sess.ID, Role: "user", Kind: "text", Content: ev.Content})
+				return
 			}
 			wait.see(ev)
 			prs.see(ev)
@@ -789,7 +839,19 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		// Free the session first: what follows may start its next turn.
 		a.mu.Lock()
 		delete(a.running, sess.ID)
+		steered := a.steerable[sess.ID]
+		delete(a.steerable, sess.ID)
 		a.mu.Unlock()
+		if steered != "" { // what the turn didn't take in is sent below
+			if err := a.Terminals.Withdraw(steered, 0); err != nil {
+				log.Printf("session %d: withdraw messages: %v", sess.ID, err)
+			}
+		}
+		if !a.hasQueued(bg, sess.ID) {
+			a.mu.Lock()
+			delete(a.busy, sess.ID)
+			a.mu.Unlock()
+		}
 		cancel(nil)
 		// A message the user queued meanwhile goes next, before the skills and
 		// moves that follow a turn: those wait for the turn it starts. A
@@ -1147,6 +1209,9 @@ func (a *App) RunScheduler(ctx context.Context, interval time.Duration) {
 		}
 		if err := a.RunAutoArchive(ctx); err != nil {
 			log.Printf("archive: %v", err)
+		}
+		if err := a.RunWaits(ctx); err != nil {
+			log.Printf("waits: %v", err)
 		}
 		if err := a.RunTerminals(ctx); err != nil {
 			log.Printf("tmux: %v", err)

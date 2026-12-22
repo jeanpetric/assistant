@@ -44,7 +44,7 @@ type TmuxRunner struct {
 	// Dir holds the events files, one per tmux session.
 	Dir string
 	// Hook is the command each hook runs; the events file is added as its
-	// last argument, and the hook's input is on its stdin (see AppendHook).
+	// last argument, and the hook's input is on its stdin (see RunHook).
 	Hook []string
 	// Poll is how often a turn reads the transcript and events (default
 	// 250ms), StartWait how long the CLI may take to start (default 60s),
@@ -117,6 +117,8 @@ type hookEvent struct {
 	NotificationType string `json:"notification_type"`
 	// Set on Stop by CLIs that give it: the turn's final reply.
 	LastAssistantMessage string `json:"last_assistant_message"`
+	// Offer: on Delivered (written by RunHook), the offered message taken in.
+	Offer int64 `json:"offer,omitempty"`
 }
 
 // hookSettings is the --settings JSON that installs the hooks for one events file.
@@ -128,7 +130,7 @@ func (r *TmuxRunner) hookSettings(events string) string {
 	}
 	entry := []map[string]any{{"hooks": []map[string]string{{"type": "command", "command": strings.Join(quoted, " ")}}}}
 	hooks := map[string]any{}
-	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "Stop", "Notification"} {
+	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "Stop", "Notification", "PostToolUse", "PostToolUseFailure"} {
 		hooks[ev] = entry
 	}
 	raw, _ := json.Marshal(map[string]any{"hooks": hooks})
@@ -336,6 +338,8 @@ func (r *TmuxRunner) Run(ctx context.Context, req Request, emit func(Event)) err
 				}
 				emit(t.p.result())
 				return nil
+			case "Delivered":
+				emit(Event{Role: "user", Kind: "delivered", Content: ev.Prompt, Offer: ev.Offer})
 			case "Notification":
 				if ev.NotificationType == "permission_prompt" || ev.NotificationType == "elicitation_dialog" {
 					emit(Event{Role: "system", Kind: "waiting", Content: ev.Message})
@@ -457,6 +461,7 @@ func (r *TmuxRunner) Kill(name string) error {
 	defer r.lock(name)()
 	err := r.Mux.Kill(name)
 	os.Remove(r.EventsPath(name))
+	r.Withdraw(name, 0)
 	return err
 }
 

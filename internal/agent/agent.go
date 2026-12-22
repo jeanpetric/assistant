@@ -20,7 +20,7 @@ import (
 // Event is one transcript item produced by an agent turn.
 type Event struct {
 	Role    string // user | assistant | tool | system
-	Kind    string // text | context | tool_use | tool_result | result | error | init | rate_limit | usage
+	Kind    string // text | context | tool_use | tool_result | result | error | init | rate_limit | usage | waiting | delivered
 	Content string
 
 	// Set on the init and result events.
@@ -44,6 +44,10 @@ type Event struct {
 	// Set on the result event: tools the CLI refused to run without the
 	// user's permission, which print mode cannot ask for.
 	Denied []string
+
+	// Set on delivered events: the offered message (see TmuxRunner.Offer) the
+	// turn took in, its text in Content.
+	Offer int64
 }
 
 // RateLimits is the account's usage of its subscription windows as reported

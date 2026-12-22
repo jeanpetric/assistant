@@ -95,9 +95,10 @@ const (
 var startWorkTools = []string{"mcp__assistant__create_task", "mcp__assistant__start_workflow", "mcp__assistant__start_session",
 	"mcp__assistant__create_channel", "mcp__assistant__move_to_channel"}
 
-// attention is the batch of new messages of a task waiting for its members.
+// attention is the batch of new messages of a task waiting for its members
+// (msgs) and, the user's, to be passed on (route; see passOn).
 type attention struct {
-	msgs []store.TaskMessage
+	msgs, route []store.TaskMessage
 }
 
 // memberMessage hears of a message added to a task's thread: on a channel
@@ -112,34 +113,7 @@ func (a *App) memberMessage(m store.TaskMessage) {
 	if _, archived, err := a.Store.ArchivedChannel(context.Background(), m.TaskID); err != nil || archived {
 		return // an archived channel wakes no one
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.stopping {
-		return
-	}
-	if b, ok := a.attn[m.TaskID]; ok {
-		b.msgs = append(b.msgs, m)
-		return
-	}
-	a.attn[m.TaskID] = &attention{msgs: []store.TaskMessage{m}}
-	delay := a.AttentionDelay
-	if delay <= 0 {
-		delay = DefaultAttentionDelay
-	}
-	a.wg.Add(1)
-	go func() {
-		defer a.wg.Done()
-		time.Sleep(delay)
-		a.mu.Lock()
-		b := a.attn[m.TaskID]
-		delete(a.attn, m.TaskID)
-		stopping := a.stopping
-		a.mu.Unlock()
-		if stopping || b == nil {
-			return
-		}
-		a.wakeMembers(context.Background(), m.TaskID, b.msgs)
-	}()
+	a.gather(m.TaskID, func(b *attention) { b.msgs = append(b.msgs, m) })
 }
 
 // wakeMembers gives each member of the task (and of its channel) the new
@@ -460,6 +434,13 @@ func (a *App) overCap(ctx context.Context, ag store.Agent, channelID int64) stri
 // starting one if it has none that can go on. While the channel's @lead
 // works on the user's message, the member waits for it: @lead answers first.
 func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where string, w store.MemberWake, fromID int64) {
+	if a.stoppedBefore(task.ID, w.UptoMessageID) {
+		w.Engage, w.Why = false, "Jean stopped the work here (would have worked: "+w.Why+")"
+		if _, err := a.Store.AddWake(ctx, w); err != nil {
+			log.Printf("wake: %v", err)
+		}
+		return
+	}
 	if task.Kind == store.KindChannel {
 		if lead, err := a.leadSession(ctx, task.ID); err == nil && a.isRunning(lead.ID) {
 			a.mu.Lock()
@@ -506,14 +487,16 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 	}
 	text := fmt.Sprintf(MemberWork, where, w.Why, strings.TrimSpace(b.String()))
 	text += a.handedByLead(ctx, ag, task, w.UptoMessageID)
+	last := store.TaskMessage{TaskID: task.ID, ID: w.UptoMessageID}
 	for _, sess := range a.memberSessions(ctx, ag.ID, task) {
-		msg := text
+		msg := text + a.goNote(ctx, task, ag.ID, sess.ID)
 		if sess.TaskID != task.ID {
 			// Its session on the channel: say where the answer goes.
 			msg += fmt.Sprintf(MemberInThread, task.ID, sess.ID)
 		}
-		_, err := a.SendMessage(ctx, sess.ID, msg)
+		queued, err := a.SendMessage(ctx, sess.ID, msg)
 		if err == nil {
+			a.gave(sess.ID, queued, last)
 			w.SessionID = &sess.ID
 			a.logWork(ctx, w)
 			a.lookAtUsers(ctx, ag, fresh)
@@ -540,11 +523,12 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 	}
 	prompt += "\n\n---\n\n" + text
 	started, err := a.StartSession(ctx, StartOpts{TaskID: task.ID, Title: ag.Handle, Trigger: fmt.Sprintf("%s%d", store.AgentTrigger, ag.ID),
-		Model: ag.Model, Prompt: prompt})
+		Model: ag.Model, Prompt: prompt, prompt: func(sess store.Session, p string) string { return p + a.goNote(ctx, task, ag.ID, sess.ID) }})
 	if err != nil {
 		log.Printf("%s: start: %v", ag.Handle, err)
 		return
 	}
+	a.gave(started.ID, false, last)
 	_ = a.Store.SetMemberSession(ctx, task.ID, ag.ID, &started.ID)
 	w.SessionID = &started.ID
 	a.logWork(ctx, w)
@@ -665,7 +649,7 @@ func (a *App) memberNote(ctx context.Context, sess store.Session, task store.Tas
 	if strings.TrimSpace(instructions) == "" {
 		instructions = "(none yet)"
 	}
-	return fmt.Sprintf(MemberNote, ag.Handle, ag.Name, where, ag.Role, ag.ID, instructions, playbook, task.ID, sess.ID, rule, skills)
+	return fmt.Sprintf(MemberNote, ag.Handle, ag.Name, where, ag.Role, ag.ID, instructions, playbook, task.ID, sess.ID, rule, skills) + ReadyRule + memberGo
 }
 
 func (a *App) playbookOf(ctx context.Context, teamID int64) string {

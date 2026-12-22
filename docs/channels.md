@@ -158,12 +158,11 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
 - **Small things** (a question, a status, what a thread found) it answers itself, in the channel.
 - **Work** gets a thread: it creates a sub-task (`parent_id` the channel, *builds on* the channel,
   `session_id` itself, so the root message `#<id> <title>` in the channel is its), picks the
-  kind and project, and hands the work to the channel's **members**: it posts one line in the
-  thread with the handle of the member whose job it is (`@coder build what this thread's
-  description asks`), which wakes it. The channel's members follow its threads, so a thread needs
-  no invites of its own. The members decide among themselves who else is needed: an executor
-  like `@coder` just builds, and a spec agent, if one is a member, decides on its own whether a
-  request needs checking first. So the process isn't declared by a kind's workflow but follows
+  kind and project, and hands the work to the channel's **members**: once it is ready it gives the
+  [go](#first-agree-then-work), one line in the thread with the handle of the member whose job it
+  is (`@coder build what this thread's description asks`), which wakes it. The channel's members follow its threads, so a thread needs
+  no invites of its own. `@lead` decides from the members' roles whether another opinion is needed
+  first; no one is a step that must be waited for. So the process isn't declared by a kind's workflow but follows
   from who is in the channel.
 - **No workflows from `@lead`:** only you start a workflow in Channels (see
   [@jean](#jean-no-questions-in-channels)); when your message asks for one, `@lead` says in the
@@ -371,6 +370,39 @@ take it from git. Jean's are in this repository, `agents/`
   `team_members` and `agent_revisions` stay in the database, unused.
 - With hub sync (docs/sync.md) ids and memberships travel through the hub, the files don't: share
   them through git.
+
+### First agree, then work
+
+Work in a thread starts on a **go**, not on the first message (task #607; `internal/app/ready.go`,
+`stop.go`). The model judges; the app enforces what needs no judgment.
+
+- **The rule** (`ReadyRule`) is in the system prompt of every agent in Channels, before its own
+  instructions: has Jean finished, is there enough to start, who is needed, then the go. `@lead`
+  judges it, or the agent he addressed himself.
+- **`give_go`** (`POST /api/tasks/{id}/go`) posts one line, what is being done and by whom, and
+  records the go (`thread_gos`). `@lead` may give it; a member only when you named it in the thread
+  (or answered its `@jean`). Starting a session or a workflow on a thread is its go too. On a
+  channel the go is for the thread the line lands in. Threads from before have theirs.
+- **Without a go** each member woken is told so and only to read and discuss (it is told, its tools
+  aren't taken away), and your messages in the thread go to `@lead`, unless you addressed a member
+  there yourself. The panel shows *no go yet*. The go stays for the thread's later requests, which
+  its agents judge by the same rule.
+- **While you type** nothing you wrote is passed on and no member is woken there: the message box tells the
+  app (`POST /api/tasks/{id}/typing`), and typing in a thread holds its channel too. Otherwise your
+  message goes on after 3 s (`routed.held`; kept in `held_messages` over a restart).
+- **More to come** ("više u threadu"): the agent calls `wait_for_more` (`POST
+  /api/tasks/{id}/wait`) and posts nothing. Your next message to it ends the wait, else the app wakes it once
+  you have written nothing for 4 minutes (`App.QuietWait`), to judge again.
+- **While an agent works** your messages reach it after its next tool call: the message is queued
+  and offered in a file next to the tmux session's events, and the CLI's `PostToolUse` hook brings
+  it into the turn (`agent.RunHook`). What the turn doesn't take is its next turn, as is a message
+  longer than 8000 bytes, or one to a CLI started before this came.
+- **"Čekaj"** at the start of your message (also `stani`, `pričekaj`; `stop`, `wait`, `hold on` alone or
+  before punctuation) stops at once, with no model, whoever works on that thread, or only those it
+  names; in a channel, the sessions of the channel itself, not of its threads. They put ✋ on it, the
+  go is taken back and what was waiting to wake agents is dropped. If it says nothing more, nobody is
+  woken: your next message goes on. *✋ Stop* in the thread's panel (`POST /api/tasks/{id}/stop`),
+  shown while someone works, does the same. Workflows' steps are stopped with the workflow.
 
 ### How members follow a channel
 
@@ -583,7 +615,7 @@ come by sync.
 | `POST /api/channels` | `{name, topic?, project_id?}` (default project 1) → the channel task, 201 |
 | `POST /api/channels/{id}/archive`, `/unarchive` | archive or unarchive the channel with its threads (see [Archiving a channel](#archiving-a-channel)) → the channel task; 400 for a task that isn't a channel, 409 unarchiving a taken name. MCP: `archive_channel`, `unarchive_channel` |
 | `GET /api/channels/{id}/messages` | `?before=<msg id>&limit=<n>` (100, max 500) → `{last_read_id, messages}`, oldest first; a root message has `thread: {task_id, title, kind, status, reply_count, last_reply_at, unread, hard}`. `{id}` = `inbox` lists #inbox's tasks as root messages (`id` 0), by last activity |
-| `GET /api/threads/{id}` | `{task: {id, title, kind, status, parent_id}, root, replies, notify, followed, last_read_id}` |
+| `GET /api/threads/{id}` | `{task: {id, title, kind, status, parent_id}, root, replies, notify, followed, last_read_id, working, go}`: `working` names whose turns run for it, `go` is null without one |
 | `GET /api/threads` | followed threads with new replies or an open question, and threads not followed (not archived) whose new replies notify, latest first: `[{task_id, title, kind, status, parent_id, channel, open_question, last_reply_at, unread, hard}]` |
 | `PATCH /api/task-messages/{id}` | `{body, session_id?}`: edits a message by its author only (the user's without `session_id`, else that session's), 403 otherwise; not Slack messages nor a thread's root (400); an edit does not reach Slack |
 | `POST /api/task-messages/{id}/thread` | `{body, session_id?}`: a reply in thread to a channel's message; a message without a thread gets one (the message its anchored root, `body` its first message), else `body` goes to its thread → `{task_id, message}` (201; `message` as `POST /api/tasks/{id}/messages` returns it). 400: empty body, a message in a thread or in #inbox, a closed channel; 404: no such message. MCP: `reply_in_thread` |

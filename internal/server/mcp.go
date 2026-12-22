@@ -811,6 +811,26 @@ func (s *Server) mcpTools() []mcpTool {
 			},
 		},
 		{
+			Name: "give_go",
+			Description: "Channels: give the go for the work of a thread. Posts your one line there (what is being done and who does it, with the @handle of the member, which wakes it) and records the go: " +
+				"until a thread has one, its members only read and discuss. @lead gives it once a request is finished and says enough; a member only for itself, when the user addressed it himself. " +
+				"On a channel the line goes into the thread of the user's latest message, which gets the go. \"čekaj\" from the user takes it back.",
+			InputSchema: schema([]string{"task_id", "session_id", "message"}, map[string]any{
+				"task_id": prop("integer", "The thread's task id (or the channel's, see above)"), "session_id": prop("integer", "Your session's id"),
+				"message": prop("string", "One line: what is being done and who does it"),
+			}),
+			call: byID("POST", "/api/tasks/%d/go", "task_id", true),
+		},
+		{
+			Name: "wait_for_more",
+			Description: "Channels: the user's message sounds unfinished, so wait. End your turn without posting after it: you are woken when he writes more, " +
+				"or once he has been quiet for a few minutes, to judge again.",
+			InputSchema: schema([]string{"task_id", "session_id"}, map[string]any{
+				"task_id": prop("integer", "The channel or thread he wrote in"), "session_id": prop("integer", "Your session's id"),
+			}),
+			call: byID("POST", "/api/tasks/%d/wait", "task_id", true),
+		},
+		{
 			Name: "edit_task_message",
 			Description: "Change the text of a message on a task's activity thread that you posted (your session_id); the user edits theirs from the Channels app. " +
 				"Slack messages and the message starting a thread can't be edited, and an edit does not reach Slack.",

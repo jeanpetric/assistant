@@ -727,6 +727,25 @@ const prefs = [];
 walk(ntp.el, x => { if (x.tag === 'a' && x.classList.contains('chat-ref')) prefs.push([x.text, x.attrs.href]); });
 eq(prefs, [['# alpha', '#/c/10'], ['@qa', '#/agents/3']], 'thread panel links its channel and members');
 eq(find(ntp.el, x => x.classList.contains('chat-thread-members')).text, 'Members: @jean, @qa', 'members text');
+// Who works on the thread shows with a Stop button; a thread without a go says so.
+eq([ntp.el.querySelector('.chat-stop'), ntp.el.text.includes('no go yet')], [null, false], 'nobody works');
+replies['GET /api/threads/93'] = { ...replies['GET /api/threads/93'], working: ['@qa'], go: null };
+await ntp.reload(true);
+eq([ntp.el.querySelector('.chat-working').text, ntp.el.text.includes('no go yet')], ['@qa is working', true], 'who works, no go');
+replies['POST /api/tasks/93/stop'] = { stopped: ['@qa'] };
+calls.length = 0; toasts.length = 0;
+await ntp.el.querySelector('.chat-stop').fire('click');
+eq([calls.filter(c => c[0] === 'POST').map(c => c[1]), toasts], [['/api/tasks/93/stop'], ['Stopped @qa']], 'stop');
+// Typing is told to the app, once in a while, and its end when the message is sent.
+const typed = find(ntp.el, x => x.tag === 'textarea');
+calls.length = 0; toasts.length = 0;
+typed.value = 'cekaj';
+await typed.fire('input');
+await typed.fire('input');
+replies['POST /api/tasks/93/messages'] = { id: 91, task_id: 93, stop: true, stopped: [] };
+await typed.fire('keydown', { key: 'Enter' });
+eq(calls.filter(c => c[0] === 'POST').map(c => [c[1], c[2]]), [['/api/tasks/93/typing', { typing: true }], ['/api/tasks/93/messages', { body: 'cekaj' }], ['/api/tasks/93/typing', { typing: false }]], 'typing');
+eq(toasts, ['Nobody was working here'], 'čekaj with nobody working');
 // The Threads view, as Slack's: read threads too; each its root, latest replies, "Show N more replies".
 chat.data = { ...data, workspace: '' };
 chat.cur = { view: 'threads', id: 0, thread: 0 };

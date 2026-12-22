@@ -675,9 +675,15 @@ function inboxList(msgs) {
 // could not reach, or one started for it (the router, phase 4).
 function routedToast(res) {
   const r = res && res.routed;
+  if (res && res.stop) stoppedToast(res.stopped);
   if (!r) return;
   if (r.error) toast('Not passed on: ' + r.error);
   else if (r.started) toast(`Started session #${r.session_id} for it`);
+}
+
+// stoppedToast says whom "čekaj" or the Stop button stopped.
+function stoppedToast(names) {
+  toast(names && names.length ? 'Stopped ' + names.join(', ') : 'Nobody was working here');
 }
 
 // Agents, teams and you (@jean), for @-mentions and invites: loaded once per page load.
@@ -754,7 +760,10 @@ function spliceInput(input, start, text) {
   input.focus();
 }
 
-function composer({ placeholder, send, editLast }) {
+// typingOn: the channel or thread typed in; the app passes no message on there meanwhile.
+const TYPING_EVERY = 3000; // ms between two notes that the user still types
+
+function composer({ placeholder, send, editLast, typingOn }) {
   const input = h('textarea', { rows: 1, placeholder, class: 'chat-input' });
   const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 240) + 'px'; };
   let busy = false;
@@ -763,7 +772,13 @@ function composer({ placeholder, send, editLast }) {
     query: i => mentionAt(i.value, i.selectionStart),
     insert: (x, at) => { spliceInput(input, at.start, x.handle + ' '); grow(); },
   });
-  input.addEventListener('input', () => { grow(); mention.update(); });
+  let typedAt = 0; // when the app was last told; 0: it thinks nobody types
+  const typing = on => {
+    if (!typingOn || (on ? Date.now() - typedAt < TYPING_EVERY : !typedAt)) return;
+    typedAt = on ? Date.now() : 0;
+    Promise.resolve(api('POST', `/api/tasks/${typingOn}/typing`, { typing: on })).catch(() => {});
+  };
+  input.addEventListener('input', () => { grow(); mention.update(); typing(!!input.value.trim()); });
   input.addEventListener('keydown', async e => {
     if (mention.key(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -776,6 +791,7 @@ function composer({ placeholder, send, editLast }) {
         await send(body);
         input.value = '';
         grow();
+        typing(false);
       } finally {
         busy = false;
       }
@@ -833,6 +849,7 @@ async function channelPage(id) {
   const archived = !inbox && !!task.archived_at;
   const box = inbox || archived ? null : composer({
     placeholder: `Message #${task.title}`,
+    typingOn: id,
     send: async body => {
       if (await slashCommand(id, body)) { members.reload(); await reload(true); return; }
       routedToast(await api('POST', `/api/tasks/${id}/messages`, { body }));
@@ -947,6 +964,7 @@ async function threadsPage() {
     if (!boxes.has(t.task_id)) {
       const box = composer({
         placeholder: 'Reply…',
+        typingOn: t.task_id,
         send: async body => {
           if (!(await slashCommand(t.task_id, body))) {
             const res = await api('POST', `/api/tasks/${t.task_id}/messages`, { body });
@@ -1030,7 +1048,13 @@ async function threadPanel(taskId) {
           latest ? h('button', { title: `Open session #${latest.id} in the terminal`, onclick: () => openTerminal(latest) }, 'Terminal') : null]),
         h('button', { class: 'ghost small', title: 'Close (Esc)', onclick: () => { location.hash = chatHashOf(chat.cur, 0); } }, '✕')),
       h('div', { class: 'chat-thread-name' }, `#${t.id} ${t.title}`),
-      h('div', { class: 'chat-thread-meta' }, statusBadge(t.status), kindBadge(t.kind)),
+      h('div', { class: 'chat-thread-meta' }, statusBadge(t.status), kindBadge(t.kind),
+        data.working?.length ? h('span', { class: 'muted small chat-working' }, data.working.join(', ') + (data.working.length > 1 ? ' are working' : ' is working')) : null,
+        data.working?.length ? h('button', { class: 'ghost small chat-stop', title: 'Stop them until the next go (as writing "čekaj" does)', onclick: async () => {
+          stoppedToast((await api('POST', `/api/tasks/${t.id}/stop`)).stopped);
+          await reload(true);
+        } }, '✋ Stop') : null,
+        members.length && data.go === null ? h('span', { class: 'badge', title: 'The agents only read and discuss until @lead (or an agent you address yourself) gives the go' }, 'no go yet') : null),
       members.length ? h('div', { class: 'muted small chat-thread-members' }, 'Members: ', JEAN.handle,
         members.flatMap(m => [', ', h('a', { href: '#/agents/' + m.agent_id, class: 'chat-ref', title: m.role || null }, m.handle)])) : null,
       limitsEl(t.id, limits, () => reload(true))].filter(Boolean));
@@ -1061,6 +1085,7 @@ async function threadPanel(taskId) {
   const hintEl = h('div', { class: 'muted small chat-composer-hint' });
   const box = composer({
     placeholder: 'Reply…',
+    typingOn: taskId,
     send: async body => {
       if (await slashCommand(taskId, body)) { await reload(true); return; }
       const res = await api('POST', `/api/tasks/${taskId}/messages`, { body });
@@ -1123,6 +1148,7 @@ async function replyPanel(channelId, msgId) {
   const list = h('div', { class: 'chat-list' }, ...messageList([{ ...m, thread: null }], { lastRead: m.id, onThread: () => {} }));
   const box = composer({
     placeholder: 'Reply…',
+    typingOn: channelId,
     send: async body => {
       const res = await api('POST', `/api/task-messages/${msgId}/thread`, { body });
       const x = res.message || {};

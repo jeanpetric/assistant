@@ -1166,6 +1166,29 @@ CREATE TABLE agent_files (
 	db_hash TEXT NOT NULL
 );
 `,
+	// Work in a channel's thread starts on a go (task #607): thread_gos holds
+	// it, session_waits the sessions waiting for the user to finish writing,
+	// held_messages the user's messages not passed on yet. Local, as agents
+	// run on this computer. The threads so far had none to wait for: they
+	// have their go. Only adds.
+	`
+CREATE TABLE thread_gos (
+	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+	session_id INTEGER,
+	message TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE TABLE session_waits (
+	session_id INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+	task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	created_at INTEGER NOT NULL
+);
+CREATE TABLE held_messages (
+	message_id INTEGER PRIMARY KEY REFERENCES task_messages(id) ON DELETE CASCADE
+);
+INSERT INTO thread_gos (task_id, created_at)
+	SELECT t.id, t.created_at FROM tasks t JOIN tasks p ON p.id = t.parent_id WHERE p.kind = 'channel';
+`,
 }
 
 // backupBeforeMigrating copies a database that has migrations to apply

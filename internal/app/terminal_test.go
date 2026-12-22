@@ -21,6 +21,7 @@ type fakeTerminals struct {
 	pending  map[string]string
 	running  map[string]bool
 	idle     time.Duration
+	offers   []agent.Event // offered, not withdrawn
 }
 
 func (f *fakeTerminals) Open(ctx context.Context, req agent.Request) error {
@@ -58,6 +59,19 @@ func (f *fakeTerminals) StopIdle(idle time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.idle = idle
+	return nil
+}
+
+func (f *fakeTerminals) Offer(name string, id int64, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.offers = append(f.offers, agent.Event{Kind: "delivered", Offer: id, Content: text})
+	return nil
+}
+func (f *fakeTerminals) Withdraw(name string, id int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.offers = slices.DeleteFunc(f.offers, func(o agent.Event) bool { return id == 0 || o.Offer == id })
 	return nil
 }
 

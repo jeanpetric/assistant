@@ -55,9 +55,10 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	// A claude hook in a tmux session: its input goes to the events file.
+	// A claude hook in a tmux session: its input goes to the events file, and
+	// after a tool call it brings the messages that came meanwhile.
 	if flag.Arg(0) == "hook" && flag.NArg() == 2 {
-		if err := agent.AppendHook(flag.Arg(1), os.Stdin); err != nil {
+		if err := agent.RunHook(flag.Arg(1), os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "assistant hook:", err)
 			os.Exit(1)
 		}
@@ -185,6 +186,8 @@ func main() {
 		go files.Run(ctx, 5*time.Second)
 		// First: a workflow step whose turn is picked up goes on.
 		a.RecoverTerminals(ctx)
+		a.HoldMessages = true
+		a.RecoverHeld(ctx)
 		if err := a.RecoverWorkflows(ctx); err != nil {
 			log.Printf("workflows: %v", err)
 		}

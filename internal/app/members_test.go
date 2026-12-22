@@ -453,7 +453,7 @@ func TestThreadReplyWakesEachAgentOnce(t *testing.T) {
 	}
 }
 
-// The user's reply in a reply thread without a session goes to its members;
+// The user's reply in a reply thread with a go but no session goes to its members;
 // @lead gets it only when none of them takes it, or when it names @lead, so
 // the two never start on the same thing (task #602).
 func TestReplyThreadMembersBeforeLead(t *testing.T) {
@@ -473,6 +473,15 @@ func TestReplyThreadMembersBeforeLead(t *testing.T) {
 			n += strings.Count(q.Prompt, body)
 		}
 		return n
+	}
+
+	// Without a go @lead conducts: it gets it at once.
+	first := replyInThread(t, a, root.ID, "well done")
+	if rt := first.Message.Routed; rt == nil || rt.SessionID != lead || leadGot("well done") != 1 {
+		t.Fatalf("without a go routed = %+v", rt)
+	}
+	if err := a.Store.SetGo(ctx, store.Go{TaskID: first.TaskID}); err != nil {
+		t.Fatal(err)
 	}
 
 	// No member's job: @lead gets it, once, and its 👀 is on it.
@@ -549,7 +558,7 @@ func TestMemberKnowsWhatLeadHanded(t *testing.T) {
 	a.work(ctx, ag, ch, "#feature", store.MemberWake{AgentID: ag.ID, TaskID: ch.ID, ChannelID: ch.ID, UptoMessageID: ask.ID, Reason: store.WakeAttention, Why: "mine"}, ask.ID)
 	a.Wait()
 	sess, err := a.Store.MemberSession(ctx, ag.ID, ch.ID)
-	if err != nil || !strings.HasSuffix(lastPrompt(t, r, a, sess.ID), want) {
+	if err != nil || !strings.Contains(lastPrompt(t, r, a, sess.ID), want) {
 		t.Fatalf("prompt lacks the thread: %v", err)
 	}
 }

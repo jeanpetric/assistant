@@ -35,6 +35,7 @@ type Routed struct {
 	Started   bool   `json:"started,omitempty"`
 	Queued    bool   `json:"queued,omitempty"`
 	Members   bool   `json:"members,omitempty"` // left to the thread's members, who follow it
+	Held      bool   `json:"held,omitempty"`    // goes on in a moment, once the user doesn't type (see passOn)
 	Error     string `json:"error,omitempty"`
 	// answered: the message answered this question (a reply thread's root's).
 	answered int64
@@ -75,8 +76,7 @@ const leadWork = `Answer short things yourself: a question, a status, a quick fa
 	`project_id the project the work belongs to (get_board lists them; %[4]d is the channel's) and a description of what was asked, by whom, and what it needs to know from the channel. ` +
 	`It becomes a thread of #%[1]s: the app posts its root message ("#<id> <title>") in the channel for you, so don't announce it again. ` +
 	`(2) Hand the work to the channel's members: the agents of the channel follow its threads too (list_members). ` +
-	`Post in the new thread (post_task_message on it, session_id %[3]d) one short line that writes the handle of the member whose job it is and what to do ("@coder build what this thread's description asks"): that wakes it. ` +
-	`The members decide among themselves who else is needed (a spec agent, if one is a member, decides whether a request needs checking first); don't plan their steps for them. ` +
+	`Once it is ready (see "Before work starts"), give the go in the new thread (give_go on it, session_id %[3]d): one short line that writes the handle of the member whose job it is and what to do ("@coder build what this thread's description asks"), which wakes it. ` +
 	`You can't start a workflow in Channels (start_workflow, ready: true): only Jean starts one there; when the message asks for one, say in the thread which workflow should run, and he starts it. ` +
 	`With no member fit for the work, start_session on the thread with report_to %[3]d (skill_id when one of the user's skills fits, list_skills; a skill the message names is the one to use), and say in the channel in one line which agent was missing, so the user can invite one. ` +
 	`The thread's members and sessions post in the thread and the user's replies there go to them, not to you. ` +
@@ -86,7 +86,7 @@ const leadWork = `Answer short things yourself: a question, a status, a quick fa
 	`When a thread's session tags @jean about something plainly answered in the channel, send_message the answer to that session. ` +
 	`A follow-up in the channel on work that has a thread goes to that thread: send_message to its session (get_task lists them), or start_session on it with report_to %[3]d once that one is done. ` +
 	`Keep track of your threads: get_task on one gives its state, search (in:#%[1]s) finds earlier talk in the channel. ` +
-	`The user can reply in thread to any message of the channel; while such a thread has no session of its own, the user's replies in it come to you as "[#%[1]s] Jean in thread #N (reply to task_message M)", saying what to do with them. `
+	`The user can reply in thread to any message of the channel; while such a thread has no session of its own, the user's replies in it come to you as "[#%[1]s] Jean in thread #N (reply to task_message M)", saying what to do with them. ` + ReadyRule + leadGo + "\n\n"
 
 // LeadNote follows the ActivityNote in the system prompt of a channel's
 // @lead session; the verbs are leadWork's.
@@ -119,6 +119,14 @@ const LeadHandoffEnd = "Nothing to do now unless a message below asks for it: re
 // route hands the user's message on a channel or a thread to the session
 // that takes it; nil for any other task, and on a hub (it runs no sessions).
 func (a *App) route(ctx context.Context, m store.TaskMessage) *Routed {
+	r := a.routeTo(ctx, m)
+	if r != nil && r.SessionID != 0 && r.Error == "" {
+		a.gave(r.SessionID, r.Queued, m)
+	}
+	return r
+}
+
+func (a *App) routeTo(ctx context.Context, m store.TaskMessage) *Routed {
 	if a.SyncRole == RoleHub {
 		return nil
 	}
@@ -306,6 +314,10 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 	if a.hasActiveMembers(ctx, task.ID) {
 		// The members do the thread's work: they are woken by the message
 		// themselves, so no session of its own is started next to them.
+		// Before the go @lead conducts them.
+		if a.leadConducts(ctx, task) {
+			return a.noGoToLead(ctx, task, m)
+		}
 		return &Routed{Members: true}
 	}
 	o := StartOpts{TaskID: task.ID, Title: task.Title, Prompt: a.TaskBrief(ctx, task) + "\n\n---\n\n" + text}
@@ -323,11 +335,11 @@ func (a *App) toThread(ctx context.Context, task store.Task, m store.TaskMessage
 // members, and to the channel's @lead only if none of them takes it: in a
 // reply thread (its root is returned) with active members and no session of
 // its own. Not a reply that names @lead, or that answers a session's message
-// (see toThread).
+// (see toThread), nor while there is no go and @lead conducts.
 func (a *App) membersFirst(ctx context.Context, task store.Task, m store.TaskMessage) (store.TaskMessage, bool) {
 	root, err := a.Store.ThreadRoot(ctx, task.ID)
 	if err != nil || !root.Anchored || root.Question || task.ParentID == nil || !isUsers(m) ||
-		mentions([]store.TaskMessage{m}, LeadTitle) || !a.hasActiveMembers(ctx, task.ID) {
+		mentions([]store.TaskMessage{m}, LeadTitle) || !a.hasActiveMembers(ctx, task.ID) || a.leadConducts(ctx, task) {
 		return root, false
 	}
 	if _, asked := a.askedJean(ctx, task.ID, m, root, true); asked {
@@ -346,6 +358,9 @@ func (a *App) leadTakesOver(ctx context.Context, task store.Task, msgs []store.T
 			continue
 		}
 		x := PostedMessage{TaskMessage: m, Routed: a.replyToLead(ctx, task, root, m)}
+		if x.Routed.SessionID != 0 {
+			a.gave(x.Routed.SessionID, x.Routed.Queued, m)
+		}
 		if x.Routed.Error != "" {
 			log.Printf("thread %d: message %d to @lead: %s", task.ID, m.ID, x.Routed.Error)
 		}
@@ -448,7 +463,7 @@ func (a *App) routerNote(ctx context.Context, sess store.Session, task store.Tas
 		if ch, err := a.Store.Task(ctx, *task.ParentID); err == nil {
 			name = ch.Title
 		}
-		return fmt.Sprintf(ThreadNote, name, *task.ParentID)
+		return fmt.Sprintf(ThreadNote, name, *task.ParentID) + ReadyRule + threadGo
 	}
 	return ""
 }

@@ -225,7 +225,23 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, t)
+	task, err := s.app.Store.Task(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := struct {
+		store.Thread
+		Working []string  `json:"working"` // whose turns run for it (see app.Working)
+		Go      *store.Go `json:"go"`      // null while its members only read and discuss
+	}{Thread: t, Working: s.app.WorkingNames(r.Context(), task)}
+	if g, err := s.app.Store.Go(r.Context(), id); err == nil {
+		out.Go = &g
+	} else if !errors.Is(err, store.ErrNotFound) {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
 }
 
 // listThreads lists followed threads with new replies or an open question,
