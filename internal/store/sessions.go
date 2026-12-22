@@ -165,6 +165,14 @@ func (s *Store) Sessions(ctx context.Context, taskID int64, status string) ([]Se
 	return s.SearchSessions(ctx, taskID, status, "")
 }
 
+// RunningSessions is how many sessions run a turn now, whatever they work on
+// (tasks, channels, workflows, bots, reviews).
+func (s *Store) RunningSessions(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE status = ?`, StatusRunning).Scan(&n)
+	return n, err
+}
+
 // SearchSessions is Sessions narrowed to those whose task's title or
 // description holds each word of the query (case-insensitive); sessions
 // without a task match only an empty query.

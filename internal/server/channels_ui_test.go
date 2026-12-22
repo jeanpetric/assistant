@@ -151,6 +151,13 @@ eq(items.map(i => i.classList.contains('muted')), [false, false, false, false, t
 eq(items.map(i => !!i.querySelector('.chat-slack')), [false, false, false, false, false, true, false], 'Slack mark');
 eq(items.map(i => i.classList.contains('active')), [false, false, false, false, false, true, false], 'open channel');
 
+// The status bar: last in the sidebar, how many agent sessions run.
+const bar = running => { chat.data = { ...data, running }; drawSidebar(); const b = side.children.at(-1); return [b.classList.contains('chat-statusbar'), b.text, b.querySelector('.chat-running').classList.contains('on')]; };
+eq(bar(3), [true, '3 active agents', true], 'agents at work');
+eq(bar(1), [true, '1 active agent', true], 'one agent');
+eq(bar(0), [true, 'No active agents', false], 'nobody at work');
+chat.data = data;
+
 // ⌥↑ / ⌥↓ and the unread ones.
 const entries = sidebarEntries(data);
 eq(stepEntry(entries, chat.cur, 1, false).id, 13, 'next');

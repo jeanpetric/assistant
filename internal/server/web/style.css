@@ -586,7 +586,7 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 /* ---------- Channels app (/channels) ---------- */
 .chat-body { height: 100vh; overflow: hidden; }
 .chat-app { display: grid; grid-template-columns: 250px minmax(0, 1fr) auto; height: 100vh; }
-.chat-sidebar { background: #3f0e40; color: #e8dfe8; display: flex; flex-direction: column; overflow-y: auto; padding: 10px 8px; gap: 8px; }
+.chat-sidebar { background: #3f0e40; color: #e8dfe8; display: flex; flex-direction: column; overflow-y: auto; padding: 10px 8px 0; gap: 8px; }
 .chat-sidebar a { color: inherit; }
 .chat-sidebar button.ghost { color: inherit; border-color: rgba(255, 255, 255, .25); }
 .chat-workspaces { display: flex; gap: 4px; padding: 0 2px 8px; border-bottom: 1px solid rgba(255, 255, 255, .12); flex-wrap: wrap; }
@@ -610,6 +610,12 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
 .chat-slack { font-size: 12px; opacity: .8; }
 .chat-count { background: #e01e5a; color: #fff; border-radius: 9px; padding: 0 6px; font-size: 11px; font-weight: 700; line-height: 17px; }
 .chat-perm { margin-top: auto; }
+.chat-statusbar { position: sticky; bottom: 0; flex-shrink: 0; margin: auto -8px 0; padding: 6px 16px; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; background: inherit; border-top: 1px solid rgba(255, 255, 255, .12); }
+.chat-perm + .chat-statusbar { margin-top: 0; }
+.chat-statusbar-item { display: flex; align-items: center; gap: 6px; opacity: .7; }
+.chat-statusbar-item.on { opacity: 1; }
+.chat-statusbar-dot { width: 8px; height: 8px; border-radius: 50%; border: 1px solid currentColor; }
+.chat-statusbar-item.on .chat-statusbar-dot { background: #2bac76; border-color: #2bac76; }
 .chat-main { display: flex; flex-direction: column; min-height: 0; background: var(--surface); }
 .chat-page { display: flex; flex-direction: column; height: 100vh; min-height: 0; }
 .chat-head { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); position: relative; flex-wrap: wrap; }

@@ -22,7 +22,8 @@ func decodeOptional(r *http.Request, v any) error {
 }
 
 // listChannels lists the open channels (?all=1: the done and archived ones
-// too) with their new messages and workspaces, #inbox's, and the projects.
+// too) with their new messages and workspaces, #inbox's, the projects, and how
+// many agent sessions run.
 func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	chans, inbox, err := s.app.Store.Channels(ctx, r.URL.Query().Get("all") == "1")
@@ -71,7 +72,13 @@ func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"channels": out, "inbox": inbox, "projects": ps, "reminders": reminders})
+	// The status bar's number of agents at work.
+	running, err := s.app.Store.RunningSessions(ctx)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"channels": out, "inbox": inbox, "projects": ps, "reminders": reminders, "running": running})
 }
 
 // editTaskMessage changes a message's body: the user's own (no

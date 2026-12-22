@@ -15,7 +15,9 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
 - **Sidebar:** *All unreads*, *Threads*, then `# inbox` and the open channels by name. A channel
   with something new is bold, a red number counts what notifies, a muted one is grey, a company
   Slack channel has `⧉`. *Jump to…* (`⌘K`) and `+` (`⌥N`, a new channel with an optional topic and
-  first message).
+  first message). The **status bar** at its bottom stays in view and shows how many agent sessions
+  are working right now, in every workspace (workflows', bots' and reviews' too; idle ones don't
+  count), updated every 3 seconds.
 - **Channel:** its messages, oldest first, by day and by runs of one author, Markdown as on the
   board; a red *New* line before the first message you hadn't read. A message starting a thread
   shows its replies, the last one's time, its task's status and what in it notifies; click it to
@@ -632,7 +634,7 @@ come by sync.
 | Route | |
 |---|---|
 | `GET /api/search` | `?q=<query>&limit=<n a group, 50, max 200>&sort=relevance\|recent` → `{query, messages, tasks, channels, summaries, memories}`; a hit is `{type, id, task_id, title, kind, status, archived, channel_id, channel, thread_id, author, session_id, snippet, marks, created_at}`: `channel` its channel's name or `inbox` (`channel_id` null), `thread_id` the thread it opens (null: a channel's own message), `marks` the matched parts of `snippet` as `[start, end)` in UTF-16 units; a query the syntax doesn't take is 400. MCP: `search` |
-| `GET /api/channels` | `{channels: [{id, name, topic, project_id, status, archived, notify, unread, hard, last_activity_at, slack}], inbox: {unread, hard}, projects, reminders}`; open channels by name, `?all=1` all; `slack` links a channel connected to company Slack (on this computer), else `""` |
+| `GET /api/channels` | `{channels: [{id, name, topic, project_id, status, archived, notify, unread, hard, last_activity_at, slack}], inbox: {unread, hard}, projects, reminders, running}`; open channels by name, `?all=1` all; `slack` links a channel connected to company Slack (on this computer), else `""`; `running` is how many agent sessions run a turn now |
 | `POST /api/channels` | `{name, topic?, project_id?}` (default project 1) → the channel task, 201 |
 | `POST /api/channels/{id}/archive`, `/unarchive` | archive or unarchive the channel with its threads (see [Archiving a channel](#archiving-a-channel)) → the channel task; 400 for a task that isn't a channel, 409 unarchiving a taken name. MCP: `archive_channel`, `unarchive_channel` |
 | `GET /api/channels/{id}/messages` | `?before=<msg id>&limit=<n>` (100, max 500) → `{last_read_id, messages}`, oldest first; a root message has `thread: {task_id, title, kind, status, reply_count, last_reply_at, unread, hard}`. `{id}` = `inbox` lists #inbox's tasks as root messages (`id` 0), by last activity |

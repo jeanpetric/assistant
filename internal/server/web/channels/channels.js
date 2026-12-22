@@ -498,7 +498,16 @@ function drawSidebar() {
     h('a', { href: '#/skills', class: 'chat-agents-link' + (cur.view === 'skills' ? ' active' : '') }, 'Skills'),
     h('nav', { class: 'chat-nav' }, entries.filter(e => !e.channel).map(item), h('div', { class: 'chat-sep' }, 'Channels'), entries.filter(e => e.channel).map(item),
       h('button', { class: 'ghost small chat-archived-link', title: 'Channels archived when their work was done', onclick: () => archivedChannelsDialog() }, 'Archived channels…')),
-    ...(perm ? [perm] : []));
+    ...(perm ? [perm] : []), statusBar(d));
+}
+
+// The bar at the bottom of the sidebar, always in view: a row of short items, for now how many
+// agent sessions run a turn (in every workspace), refreshed with each poll.
+function statusBar(d) {
+  const n = d.running || 0;
+  return h('div', { class: 'chat-statusbar' },
+    h('span', { class: 'chat-statusbar-item chat-running' + (n ? ' on' : ''), title: 'Agent sessions working right now, in all workspaces' },
+      h('span', { class: 'chat-statusbar-dot' }), n ? `${n} active agent${n === 1 ? '' : 's'}` : 'No active agents'));
 }
 
 // Themes: '' follows the system's light or dark, else the one chosen; kept in this browser.
@@ -1658,7 +1667,7 @@ async function refreshChat() {
     const [lists, threads, notes] = await Promise.all([api('GET', '/api/channels'), api('GET', '/api/threads'),
       api('GET', '/api/notifications?unread=1').catch(() => null)]);
     chat.notes = notes;
-    const d = { channels: lists.channels, inbox: lists.inbox, threads, projects: lists.projects || [], reminders: lists.reminders || [] };
+    const d = { channels: lists.channels, inbox: lists.inbox, threads, projects: lists.projects || [], reminders: lists.reminders || [], running: lists.running || 0 };
     d.workspace = pickWorkspace(d, chat.data.workspace || recall('chat.workspace'));
     chat.data = d;
   } catch (_) { return; /* server restarting */ }
