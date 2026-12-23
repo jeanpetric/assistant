@@ -206,6 +206,100 @@ func unanchorTx(ctx context.Context, tx *sql.Tx, threadID int64) error {
 	return err
 }
 
+// anchorTx makes the channel's message, which has no thread, the anchored
+// root of the thread.
+func anchorTx(ctx context.Context, tx *sql.Tx, threadID, msgID int64) error {
+	return affected(tx.ExecContext(ctx, `UPDATE task_messages SET thread_task_id = ?, anchored = 1 WHERE id = ? AND thread_task_id IS NULL`, threadID, msgID))
+}
+
+// channelMessage is a message at the top of an open channel, as a thread is
+// to be made on it.
+type channelMessage struct {
+	channel, project int64
+	thread           sql.NullInt64 // the thread it has
+	users            bool          // the user wrote it
+	body             string
+}
+
+// channelMessageTx reads the channel's message msgID. ErrNotFound for no such
+// message; a ChannelError for one that is not a channel's own (a thread's
+// reply, a task's in #inbox) or one of a closed channel.
+func channelMessageTx(ctx context.Context, tx *sql.Tx, msgID int64) (channelMessage, error) {
+	var x channelMessage
+	var kind string
+	var parent sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT m.task_id, m.thread_task_id, `+jeanMessage+`, m.body, t.kind, t.project_id, t.parent_id
+		FROM task_messages m JOIN tasks t ON t.id = m.task_id WHERE m.id = ?`, msgID).
+		Scan(&x.channel, &x.thread, &x.users, &x.body, &kind, &x.project, &parent)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return x, ErrNotFound
+	case err != nil:
+		return x, err
+	case kind != KindChannel && parent.Valid:
+		return x, ChannelError{fmt.Sprintf("message %d is a reply in a thread (#%d): threads don't nest", msgID, x.channel)}
+	case kind != KindChannel:
+		return x, ChannelError{fmt.Sprintf("message %d is in no channel", msgID)}
+	}
+	return x, checkParent(ctx, tx, x.channel)
+}
+
+// createOnMessageTx creates t as the thread of the user's message t.ReplyTo in
+// a channel, its anchored root, so that work taken up from it goes on where
+// he wrote and the channel gets no message for it. A thread the message has
+// already becomes t if it is only talk so far (no description and no
+// go, which starting a session records too); one with work of its own is a ChannelError.
+func (s *Store) createOnMessageTx(ctx context.Context, tx *sql.Tx, t Task) (int64, error) {
+	m, err := channelMessageTx(ctx, tx, t.ReplyTo)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return 0, ChannelError{fmt.Sprintf("reply_to %d: no such message", t.ReplyTo)}
+	case err != nil:
+		return 0, err
+	case !m.users:
+		return 0, ChannelError{fmt.Sprintf("reply_to %d is not a message of the user's: leave reply_to out for a thread with a message of its own", t.ReplyTo)}
+	case t.ParentID != nil && *t.ParentID != m.channel:
+		return 0, ChannelError{fmt.Sprintf("reply_to %d is not in channel %d", t.ReplyTo, *t.ParentID)}
+	}
+	t.ParentID = &m.channel
+	if !m.thread.Valid {
+		return s.createTaskTx(ctx, tx, t)
+	}
+	id := m.thread.Int64
+	var talk bool
+	if err := tx.QueryRowContext(ctx, `SELECT description = '' AND status = 'backlog' AND archived_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM thread_gos WHERE task_id = tasks.id)
+		FROM tasks WHERE id = ?`, id).Scan(&talk); err != nil {
+		return 0, err
+	}
+	if !talk {
+		return 0, ChannelError{fmt.Sprintf("message %d has thread #%d, with work of its own: go on there if this is the same work (update_task changes its title and description), "+
+			"or leave reply_to out for a separate thread", t.ReplyTo, id)}
+	}
+	if t.Kind == "" {
+		t.Kind = "task"
+	}
+	if err := checkChannelRules(ctx, tx, id, &t); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET title = ?, description = ?, kind = ?, workdir = ?, due_at = ?, watched = ?, updated_at = ? WHERE id = ?`,
+		t.Title, t.Description, t.Kind, t.Workdir, toNullMillis(t.DueAt), boolInt(t.Watched), s.ts(), id); err != nil {
+		return 0, err
+	}
+	if t.ProjectID != 0 {
+		if err := s.moveToProjectTx(ctx, tx, id, t.ProjectID); err != nil {
+			return 0, err
+		}
+	}
+	if len(t.ContextFrom) == 0 {
+		t.ContextFrom = []int64{m.channel} // as the talk had it
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM task_context WHERE task_id = ?`, id); err != nil {
+		return 0, err
+	}
+	return id, setNewTaskParts(ctx, tx, id, t)
+}
+
 // MaxReplyThreadTitle is the longest title of a thread made by a reply.
 const MaxReplyThreadTitle = 80
 
@@ -262,43 +356,17 @@ func (s *Store) StartReplyThread(ctx context.Context, msgID int64, reply TaskMes
 	var out ReplyThread
 	var id int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var channel int64
-		var thread sql.NullInt64
-		var body string
-		err := tx.QueryRowContext(ctx, `SELECT task_id, thread_task_id, body FROM task_messages WHERE id = ?`, msgID).Scan(&channel, &thread, &body)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+		m, err := channelMessageTx(ctx, tx, msgID)
 		if err != nil {
 			return err
 		}
-		var kind, title string
-		var project int64
-		var parent sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT kind, title, project_id, parent_id FROM tasks WHERE id = ?`, channel).Scan(&kind, &title, &project, &parent); err != nil {
-			return err
-		}
-		switch {
-		case kind != KindChannel && parent.Valid:
-			return ChannelError{fmt.Sprintf("message %d is a reply in a thread: threads don't nest", msgID)}
-		case kind != KindChannel:
-			return ChannelError{fmt.Sprintf("message %d is in no channel", msgID)}
-		}
-		if err := checkParent(ctx, tx, channel); err != nil {
-			return err
-		}
-		if thread.Valid {
-			out.TaskID = thread.Int64
+		if m.thread.Valid {
+			out.TaskID = m.thread.Int64
 			return nil
 		}
-		out.TaskID, err = s.createTaskTx(ctx, tx, Task{Title: ReplyThreadTitle(msgID, body), Kind: "task", ProjectID: project, ContextFrom: []int64{channel}})
+		out.TaskID, err = s.createTaskTx(ctx, tx, Task{Title: ReplyThreadTitle(msgID, m.body), Kind: "task", ProjectID: m.project, ParentID: &m.channel,
+			ContextFrom: []int64{m.channel}, ReplyTo: msgID})
 		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET parent_id = ? WHERE id = ?`, channel, out.TaskID); err != nil {
-			return err
-		}
-		if err := affected(tx.ExecContext(ctx, `UPDATE task_messages SET thread_task_id = ?, anchored = 1 WHERE id = ? AND thread_task_id IS NULL`, out.TaskID, msgID)); err != nil {
 			return err
 		}
 		reply.TaskID = out.TaskID

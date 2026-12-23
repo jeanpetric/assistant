@@ -341,3 +341,36 @@ func TestArchiveChannelAPI(t *testing.T) {
 		t.Fatalf("thread = %+v", got)
 	}
 }
+
+// create_task with reply_to: work taken up from the user's message is that
+// message's thread, once.
+func TestCreateTaskReplyToMCP(t *testing.T) {
+	c := newClient(t)
+	call := func(name string, args map[string]any) string {
+		t.Helper()
+		text, isErr := c.tool(name, args)
+		if isErr {
+			t.Fatalf("%s: %s", name, text)
+		}
+		return text
+	}
+	home, err := c.app.Store.CreateChannel(t.Context(), store.NewChannel{Name: "home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask, err := c.app.Store.AddTaskMessage(t.Context(), store.TaskMessage{TaskID: home.ID, Body: "do it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onAsk store.Task
+	args := map[string]any{"title": "Do it", "description": "d", "parent_id": home.ID, "reply_to": ask.ID}
+	json.Unmarshal([]byte(call("create_task", args)), &onAsk)
+	var page channelPage
+	json.Unmarshal([]byte(call("get_channel_messages", map[string]any{"channel": home.ID})), &page)
+	if len(page.Messages) != 1 || page.Messages[0].ID != ask.ID || page.Messages[0].Thread == nil || page.Messages[0].Thread.TaskID != onAsk.ID {
+		t.Fatalf("channel after reply_to = %+v", page)
+	}
+	if text, isErr := c.tool("create_task", args); !isErr || !strings.HasPrefix(text, "400") {
+		t.Fatalf("a second reply_to: %s", text)
+	}
+}

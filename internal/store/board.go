@@ -32,7 +32,10 @@ type Task struct {
 	// RootBy is the session that made the task a thread, author of the
 	// message starting it in its channel; nil: the user. Not stored.
 	RootBy *int64 `json:"-"`
-	LaneID int64  `json:"-"` // from before statuses; kept, unused
+	// ReplyTo, on create, is the channel's message the task's thread hangs
+	// on instead of a message of its own (see createOnMessageTx). Not stored.
+	ReplyTo int64 `json:"-"`
+	LaneID  int64 `json:"-"` // from before statuses; kept, unused
 	// Status is where the task is: backlog, running, needs_you, review or
 	// done (see the Task* constants). A task in the backlog shows as running
 	// while a session runs on it; StoredStatus is its status all the same.
@@ -434,10 +437,16 @@ func (s *Store) Task(ctx context.Context, id int64) (Task, error) {
 // project; nil Memories inherits them (see Task). A channel's title is
 // normalized (see NormalizeChannelName); a task with ParentID is a thread
 // of that channel, started by a message there (see channels.go).
+// With ReplyTo it is work taken up from that message of the user's in a
+// channel: see createOnMessageTx.
 func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 	var id int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var err error
+		if t.ReplyTo != 0 {
+			id, err = s.createOnMessageTx(ctx, tx, t)
+			return err
+		}
 		id, err = s.createTaskTx(ctx, tx, t)
 		return err
 	})
@@ -475,27 +484,37 @@ func (s *Store) createTaskTx(ctx context.Context, tx *sql.Tx, t Task) (int64, er
 		if err != nil {
 			return err
 		}
-		if err := putLocalWorkdir(ctx, tx, "task", id, t.Workdir); err != nil {
+		if err := setNewTaskParts(ctx, tx, id, t); err != nil {
 			return err
 		}
-		if err := setContextFrom(ctx, tx, id, t.ContextFrom); err != nil {
-			return err
-		}
-		mems := t.Memories
-		if mems == nil {
-			if mems, err = inheritedMemories(ctx, tx, t.ContextFrom); err != nil {
-				return err
-			}
-		}
-		if err := setTaskMemories(ctx, tx, id, mems); err != nil {
-			return err
-		}
-		if err := setFields(ctx, tx, id, t.Fields); err != nil {
-			return err
+		if t.ReplyTo != 0 {
+			return anchorTx(ctx, tx, id, t.ReplyTo)
 		}
 		return s.moveThreadTx(ctx, tx, id, nil, t.ParentID, t.RootBy)
 	}()
 	return id, err
+}
+
+// setNewTaskParts stores what a new task has outside its row: its workdir
+// here, what it builds on, its memories and its fields.
+func setNewTaskParts(ctx context.Context, tx *sql.Tx, id int64, t Task) error {
+	if err := putLocalWorkdir(ctx, tx, "task", id, t.Workdir); err != nil {
+		return err
+	}
+	if err := setContextFrom(ctx, tx, id, t.ContextFrom); err != nil {
+		return err
+	}
+	mems := t.Memories
+	if mems == nil {
+		var err error
+		if mems, err = inheritedMemories(ctx, tx, t.ContextFrom); err != nil {
+			return err
+		}
+	}
+	if err := setTaskMemories(ctx, tx, id, mems); err != nil {
+		return err
+	}
+	return setFields(ctx, tx, id, t.Fields)
 }
 
 // UpdateTask overwrites the editable attributes (not lane/position) and merges fields:

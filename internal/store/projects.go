@@ -235,35 +235,37 @@ func (s *Store) ReorderProjects(ctx context.Context, ids []int64) error {
 // MoveTaskToProject puts the task at the end of another project's backlog.
 // Archived tasks stay archived and take their place when restored.
 func (s *Store) MoveTaskToProject(ctx context.Context, id, projectID int64) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		var from int64
-		var archived bool
-		err := tx.QueryRowContext(ctx, `SELECT project_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
-			Scan(&from, &archived)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil || from == projectID {
-			return err
-		}
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE id = ?`, projectID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			return ErrNotFound
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET project_id = ?, position = `+nextPosition+`, updated_at = ? WHERE id = ?`,
-			projectID, projectID, s.ts(), id); err != nil {
-			return err
-		}
-		if archived {
-			return nil
-		}
-		ids, err := backlogIDs(ctx, tx, from, id)
-		if err != nil {
-			return err
-		}
-		return renumber(ctx, tx, ids)
-	})
+	return s.tx(ctx, func(tx *sql.Tx) error { return s.moveToProjectTx(ctx, tx, id, projectID) })
+}
+
+func (s *Store) moveToProjectTx(ctx context.Context, tx *sql.Tx, id, projectID int64) error {
+	var from int64
+	var archived bool
+	err := tx.QueryRowContext(ctx, `SELECT project_id, archived_at IS NOT NULL FROM tasks WHERE id = ?`, id).
+		Scan(&from, &archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil || from == projectID {
+		return err
+	}
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE id = ?`, projectID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET project_id = ?, position = `+nextPosition+`, updated_at = ? WHERE id = ?`,
+		projectID, projectID, s.ts(), id); err != nil {
+		return err
+	}
+	if archived {
+		return nil
+	}
+	ids, err := backlogIDs(ctx, tx, from, id)
+	if err != nil {
+		return err
+	}
+	return renumber(ctx, tx, ids)
 }

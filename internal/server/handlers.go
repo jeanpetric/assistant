@@ -419,6 +419,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		store.Task
 		Ready     bool   `json:"ready"`
 		SessionID *int64 `json:"session_id"` // the session creating it: its thread's first message is that session's
+		ReplyTo   int64  `json:"reply_to"`   // the user's message in a channel it takes up: its thread is that message's
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
@@ -438,7 +439,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.LaneID = 0
-	t.RootBy = in.SessionID
+	t.RootBy, t.ReplyTo = in.SessionID, in.ReplyTo
 	t.Fields = s.app.WithLinkFields(r.Context(), t.Description, t.Fields)
 	t, err := s.app.Store.CreateTask(r.Context(), t)
 	if err != nil {

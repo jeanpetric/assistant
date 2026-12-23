@@ -344,3 +344,40 @@ func TestSessionAnswersInThread(t *testing.T) {
 		t.Fatalf("no user message = %+v, %v", z, err)
 	}
 }
+
+// Work @lead takes up from the user's message goes on in that message's
+// thread: its go lands there and the channel gets no message for it.
+func TestLeadWorksInMessagesThread(t *testing.T) {
+	a, r := newApp(t)
+	ctx := context.Background()
+	ch := newChannel(t, a, "invoices")
+	ask := say(t, a, ch.ID, "please fix the rounding")
+	lead := ask.Routed.SessionID
+	th, err := a.Store.CreateTask(ctx, store.Task{Title: "Fix rounding", Description: "d", Kind: "coding", ParentID: &ch.ID, RootBy: &lead, ReplyTo: ask.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := a.GiveGo(ctx, th.ID, lead, "On the rounding now.")
+	if err != nil || x.TaskID != th.ID {
+		t.Fatalf("go = %+v, %v", x, err)
+	}
+	// What @lead says on the channel lands in the same thread.
+	y, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: ch.ID, SessionID: &lead, Body: "Half-even it is."}, PostOpts{})
+	if err != nil || y.TaskID != th.ID {
+		t.Fatalf("answer = %+v, %v", y, err)
+	}
+	if msgs, _ := a.Store.TaskMessages(ctx, ch.ID); len(msgs) != 1 || msgs[0].ID != ask.ID {
+		t.Fatalf("channel = %+v", msgs)
+	}
+	work, err := a.StartSession(ctx, StartOpts{TaskID: th.ID, Prompt: "fix it", ReportTo: &lead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	if z := say(t, a, th.ID, "also the CSV"); z.Routed == nil || z.Routed.SessionID != work.ID {
+		t.Fatalf("routed = %+v", z.Routed)
+	}
+	if sys := prompts(r, a, lead)[0].SystemPrompt; !strings.Contains(sys, "reply_to the task_message id") {
+		t.Fatalf("lead note = %s", sys)
+	}
+}

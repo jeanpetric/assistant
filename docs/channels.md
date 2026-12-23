@@ -172,9 +172,13 @@ trigger `lead`, titled `@lead`). It starts with the first message you write in t
 gets every top-level message you write there after, as `[#name] Jean — task_message N: …`.
 
 - **Small things** (a question, a status, what a thread found) it answers itself, in the channel.
-- **Work** gets a thread: it creates a sub-task (`parent_id` the channel, *builds on* the channel,
-  `session_id` itself, so the root message `#<id> <title>` in the channel is its), picks the
-  kind and project, and hands the work to the channel's **members**: once it is ready it gives the
+- **Work** lives in the thread of your message that asks for it: `@lead` creates a sub-task
+  (`create_task` with `parent_id` the channel, `reply_to` your message, *builds on* the channel),
+  which hangs on your message as a [reply thread](#reply-in-thread) does, so nothing new is posted
+  in the channel. If it already answered there, that thread becomes the task. Only work that answers
+  no message of yours (from Slack, a follow-up), or a second piece of work from one message, gets a
+  thread with a root message `#<id> <title>` of its own (no `reply_to`; `session_id` itself, its
+  author). It picks the kind and project, and hands the work to the channel's **members**: once it is ready it gives the
   [go](#first-agree-then-work), one line in the thread with the handle of the member whose job it
   is (`@coder build what this thread's description asks`), which wakes it. The channel's members follow its threads, so a thread needs
   no invites of its own. `@lead` decides from the members' roles whether another opinion is needed
@@ -553,7 +557,8 @@ something new; a click switches, remembered on this browser.
   than its channel. The channel shows it as a message `#<id> <title>` (its *root*, with
   `thread_task_id` set) and its replies are the task's activity thread. A thread made by a
   [reply in thread](#reply-in-thread) hangs on the message replied to instead: its root is that
-  message, `anchored` (a column of `task_messages`, synced like the others).
+  message, `anchored` (a column of `task_messages`, synced like the others). So does work taken up from your
+  message (`create_task` with `reply_to`).
 - **#inbox**: every task that has no channel and is not a channel (archived ones left out).
   It has no task of its own; each of its tasks shows as a thread.
 
@@ -678,9 +683,13 @@ come by sync.
 A message carrying a card has `proposal` (in a channel's messages and a thread).
 
 Tasks carry `parent_id`; `POST /api/tasks` and `PATCH /api/tasks/{id}` take it (`null` clears)
-and `session_id`, the session making it a thread, author of its root message.
+and `session_id`, the session making it a thread, author of its root message. `POST /api/tasks`
+also takes `reply_to`, your message at the top of a channel (`parent_id` may be left out): the task
+becomes that message's thread. A thread it already has becomes the task while it is only talk (no
+description, no go); 400 once it has work of its own, and for a message that isn't yours or is not
+at the top of that channel.
 
-MCP: `create_task` and `update_task` take `parent_id` and `session_id`; `list_channels`,
+MCP: `create_task` and `update_task` take `parent_id` and `session_id`, `create_task` also `reply_to`; `list_channels`,
 `create_channel`, `get_channel_messages`, `get_thread`, `list_threads`, `mark_read`,
 `set_notify`, `follow_thread`, `move_to_channel` map to the routes above; `edit_task_message`
 edits a session's own message; `reply_in_thread` replies in thread to a channel's message; `list_agents`, `create_agent`, `update_agent`, `propose_agent`,

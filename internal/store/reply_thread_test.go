@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -334,5 +335,99 @@ func TestAnchoredMigrationKeepsMessages(t *testing.T) {
 	}
 	if _, err := s.TaskMessage(ctx, 11); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("generated root after delete: %v", err)
+	}
+}
+
+// Work taken up from the user's message in a channel (ReplyTo) is that
+// message's thread, with no message of its own in the channel; a thread that
+// is only talk so far becomes the task, one with work of its own is refused.
+func TestCreateTaskOnMessage(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	ch := mustChannel(t, s, "ops")
+	other := mustChannel(t, s, "other")
+	proj, err := s.CreateProject(ctx, Project{Name: "Elsewhere"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := mustTask(t, s, Task{Title: "Research"})
+	sess, err := s.CreateSession(ctx, Session{TaskID: ch.ID, Status: StatusIdle, Mode: "plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	onChannel := func(want int) {
+		t.Helper()
+		if msgs, err := s.TaskMessages(ctx, ch.ID); err != nil || len(msgs) != want {
+			t.Fatalf("channel = %+v, %v; want %d messages", msgs, err, want)
+		}
+	}
+	work := func(msg int64) Task {
+		return Task{Title: "Fix it", Description: "d", Kind: "coding", ProjectID: proj.ID, ParentID: &ch.ID, ContextFrom: []int64{ch.ID, src.ID}, RootBy: &sess.ID, ReplyTo: msg}
+	}
+	check := func(got Task, msg int64) {
+		t.Helper()
+		root, err := s.ThreadRoot(ctx, got.ID)
+		if err != nil || root.ID != msg || !root.Anchored || got.Title != "Fix it" || got.Description != "d" || got.Kind != "coding" || got.ProjectID != proj.ID ||
+			got.ParentID == nil || *got.ParentID != ch.ID || !slices.Equal(got.ContextFrom, []int64{ch.ID, src.ID}) {
+			t.Fatalf("task = %+v, root %+v, %v", got, root, err)
+		}
+	}
+
+	// A message without a thread.
+	msg := say(t, s, ch.ID, nil, "", "please fix it", false)
+	first := mustTask(t, s, work(msg.ID))
+	check(first, msg.ID)
+	onChannel(1)
+	// A second piece of work from it is refused, naming the thread; without
+	// ReplyTo it gets a thread of its own.
+	if _, err := s.CreateTask(ctx, work(msg.ID)); !isChannelErr(err) || !strings.Contains(err.Error(), fmt.Sprintf("#%d", first.ID)) {
+		t.Fatalf("second work: %v", err)
+	}
+	second := work(0)
+	mustTask(t, s, second)
+	onChannel(2)
+
+	// Talked about first: the same thread becomes the task, its replies stay.
+	msg = say(t, s, ch.ID, nil, "", "and this", false)
+	talk, err := s.StartReplyThread(ctx, msg.ID, TaskMessage{SessionID: &sess.ID, Body: "Which one?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mustTask(t, s, work(msg.ID))
+	if got.ID != talk.TaskID {
+		t.Fatalf("task %d, thread %d", got.ID, talk.TaskID)
+	}
+	check(got, msg.ID)
+	if replies, _ := s.TaskMessages(ctx, got.ID); len(replies) != 1 || replies[0].Body != "Which one?" {
+		t.Fatalf("replies = %+v", replies)
+	}
+	onChannel(3)
+
+	// With a go, work has started there.
+	msg = say(t, s, ch.ID, nil, "", "one more", false)
+	if talk, err = s.StartReplyThread(ctx, msg.ID, TaskMessage{SessionID: &sess.ID, Body: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetGo(ctx, Go{TaskID: talk.TaskID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTask(ctx, work(msg.ID)); !isChannelErr(err) {
+		t.Fatalf("a thread with a go: %v", err)
+	}
+
+	byAgent := say(t, s, ch.ID, &sess.ID, "", "news", false)
+	slack := say(t, s, ch.ID, nil, "Ana", "from Slack", false)
+	elsewhere := say(t, s, other.ID, nil, "", "hi", false)
+	reply := say(t, s, first.ID, nil, "", "a reply", false)
+	for _, id := range []int64{byAgent.ID, slack.ID, elsewhere.ID, reply.ID, 99999} {
+		if _, err := s.CreateTask(ctx, work(id)); !isChannelErr(err) {
+			t.Fatalf("message %d: %v", id, err)
+		}
+	}
+	// The channel may be left out.
+	x := work(elsewhere.ID)
+	x.ParentID = nil
+	if got := mustTask(t, s, x); got.ParentID == nil || *got.ParentID != other.ID {
+		t.Fatalf("task = %+v", got)
 	}
 }

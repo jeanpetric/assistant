@@ -195,6 +195,8 @@ func (s *Server) mcpTools() []mcpTool {
 				"watched":   prop("boolean", "Watch the task: the project picker counts watched tasks; once it is done it is no longer watched"),
 				"ready":     prop("boolean", "Start the task's workflow at once (default false: it waits in the backlog)"),
 				"parent_id": pParentID, "session_id": pRootSession,
+				"reply_to": prop("integer", "Channels: the task_message id of the user's message at the top of the channel that this work is taken up from. The task becomes that message's thread, and no message is posted in the channel; "+
+					"a thread the message already has becomes the task while it is only talk, and is refused once it has work of its own. Leave it out for work that doesn't answer a message: its thread gets a message of its own in the channel"),
 			}),
 			call: fixed("POST", "/api/tasks", true),
 		},

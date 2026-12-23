@@ -72,11 +72,13 @@ const LeadStart = "You are the new @lead of the channel #%s. Its first message f
 // the session, %[4]d the channel's project.
 const leadWork = `Answer short things yourself: a question, a status, a quick fact, what a thread found. ` +
 	`A piece of work (reading or changing code, research, a review, anything of more than a few steps) gets a thread of its own, so that your long-lived context stays small: ` +
-	`(1) create_task with parent_id %[2]d, context_from [%[2]d], session_id %[3]d, a short title, its kind (list_kinds; coding for a change to code), ` +
+	`(1) create_task with parent_id %[2]d, reply_to the task_message id of the message of Jean's in the channel that asks for it, context_from [%[2]d], session_id %[3]d, a short title, its kind (list_kinds; coding for a change to code), ` +
 	`project_id the project the work belongs to (get_board lists them; %[4]d is the channel's) and a description of what was asked, by whom, and what it needs to know from the channel. ` +
-	`It becomes a thread of #%[1]s: the app posts its root message ("#<id> <title>") in the channel for you, so don't announce it again. ` +
+	`With reply_to the work lives in the thread of his message, where the talk goes on, and nothing new is posted in the channel; don't announce it there either. ` +
+	`Leave reply_to out only for work that needs a thread of its own: it answers no message of his (it came from Slack, or follows from other work), or it is a second, separate piece of work from a message whose thread already has one. The app then posts its root message ("#<id> <title>") in the channel for you. ` +
+	`Work he asks for in a thread stays in that thread: if it has no description yet, give it its title, kind and description with update_task instead of create_task. ` +
 	`(2) Hand the work to the channel's members: the agents of the channel follow its threads too (list_members). ` +
-	`Once it is ready (see "Before work starts"), give the go in the new thread (give_go on it, session_id %[3]d): one short line that writes the handle of the member whose job it is and what to do ("@coder build what this thread's description asks"), which wakes it. ` +
+	`Once it is ready (see "Before work starts"), give the go in that thread (give_go on it, session_id %[3]d): one short line that writes the handle of the member whose job it is and what to do ("@coder build what this thread's description asks"), which wakes it. ` +
 	`You can't start a workflow in Channels (start_workflow, ready: true): only Jean starts one there; when the message asks for one, say in the thread which workflow should run, and he starts it. ` +
 	`With no member fit for the work, start_session on the thread with report_to %[3]d (skill_id when one of the user's skills fits, list_skills; a skill the message names is the one to use), and say in the channel in one line which agent was missing, so the user can invite one. ` +
 	`The thread's members and sessions post in the thread and the user's replies there go to them, not to you. ` +
