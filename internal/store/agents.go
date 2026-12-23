@@ -904,9 +904,9 @@ func (s *Store) DecideProposal(ctx context.Context, id int64, apply bool, edited
 
 // Why a member was woken (or passed over) on new messages.
 const (
-	WakeAttention = "attention" // its attention call decided
+	WakeAttention = "attention" // the attention call decided
 	WakeMention   = "mention"   // its handle or team's was in a message
-	WakeFollowed  = "followed"  // the user wrote in a thread it works in
+	WakeFollowed  = "followed"  // the user answered it, or wrote in a thread where it alone works
 	WakeCapped    = "capped"    // it would have worked, past a daily cap
 	WakeResumed   = "resumed"   // its pair was let go on after its limit
 )

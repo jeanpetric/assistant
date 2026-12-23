@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"text/template"
 	"time"
 
@@ -153,6 +154,8 @@ type App struct {
 	MemberDailyTurns  int
 	ChannelDailyTurns int
 	attn              map[int64]*attention // batches waiting, by task; under mu
+	posting           atomic.Int32         // the user's messages being posted: batches wait until they are routed
+	routedMsgs        map[int64]bool       // the user's messages route gave a session, until their batch is read (see takeRouted); under mu
 	afterLead         map[int64][]func()   // members' work waiting for a @lead's turn; under mu
 
 	// First agree, then work (ready.go, stop.go). HoldMessages passes the

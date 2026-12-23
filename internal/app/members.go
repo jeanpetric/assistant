@@ -16,10 +16,11 @@ import (
 )
 
 // Members follow the channel (channels phase 5): on new messages of a
-// channel or one of its threads, each member's attention (one small model
-// call, no tools) decides whether it is theirs; only then, or when it is
-// @-mentioned, or when the user writes in a thread it works in, its own
-// session (work) gets the new messages and acts.
+// channel or one of its threads, one small model call (no tools) for all its
+// members, their attention, picks whose they are: in a thread at most one
+// member for the user's, each with real work for the others'. Only those, and
+// the ones @-mentioned or answered, get the new messages in their own session
+// (work) and act.
 
 // Attention's defaults: the model, how long messages gather into one batch,
 // and the full turns a day a member and a channel may take.
@@ -29,34 +30,45 @@ const (
 	DefaultMemberDailyTurns  = 30
 	DefaultChannelDailyTurns = 100
 	attentionMessages        = 12  // messages of context an attention call reads
-	attentionRunes           = 600 // of each
-	workContext              = 15  // earlier messages a member's new session is given
-	workNew                  = 30  // new messages a turn is given at most
+	attentionRunes           = 600 // of each earlier one
+	attentionNewRunes        = 2000
+	workContext              = 15 // earlier messages a member's new session is given
+	workNew                  = 30 // new messages a turn is given at most
 )
 
 // SystemAuthor writes the app's lines in channels: who joined or left, and
 // events (a PR opened, a workflow step done, verify).
 const SystemAuthor = MemberAuthor
 
-// AttentionPrompt asks a member's attention whether new messages are its to
-// act on: %[1]s the handle, %[2]s its role, %[3]s its instructions,
-// %[4]s its team's playbook (or ""), %[5]s where, %[6]s the messages.
-const AttentionPrompt = `You decide whether an agent should step in on new messages in a chat. Do not use any tools.
+// AttentionSystem and AttentionPrompt ask which members new messages are for:
+// %[1]s where, %[2]s the members (role, instructions, playbooks), %[3]s the
+// messages, %[4]s the rule (AttentionOne or AttentionEach).
+const (
+	AttentionSystem = "You route messages in a chat between a user, Jean, and his team of agents. You reply with JSON only."
+	AttentionPrompt = `You decide which agents new messages in a chat are for.
 
-The agent is %[1]s. Role: %[2]s
+The agents of %[1]s:
 
-Its instructions (when it steps in and when not):
+%[2]s
+Messages in %[1]s, oldest first; those after "--- new ---" are new:
+
 %[3]s
 %[4]s
-Messages in %[5]s, oldest first; those after "--- new ---" are new:
 
-%[6]s
+Reply with JSON only: {"pick": [{"member": "@handle", "why": "one short sentence"}], "why": "one short sentence on why no one else"}`
 
-Should %[1]s act on the new messages now? Only if they are its job by its role and instructions, or ask it something. ` +
-	`It stays quiet when the messages are for someone else, when another agent already handles it, when nothing changed for it, or when Jean sounds as if he is still writing (more is coming). ` +
-	`Messages by %[1]s itself never need it again.
+	// AttentionOne is for the user's messages in a thread; %s: attentionLast or "".
+	AttentionOne = `The new messages are Jean's. Pick the ONE agent they are most relevant to, by what he writes, the conversation so far and the agents' roles; never more than one. ` +
+		`If it is unclear, pick the agent he is replying to.%s A short, unfinished or thankful message is for the agent he is replying to as well. ` +
+		`Pick no one ("pick": []) only when it plainly concerns none of them: then @lead, who routes the channel, takes it.`
+	attentionLast = " The last of them to write before him was %s."
 
-Reply with JSON only: {"engage": true or false, "why": "one short sentence"}`
+	// AttentionEach is for everything else: agents' messages, events, and the
+	// user's messages in the channel itself, which @lead takes.
+	AttentionEach = `Pick each agent that has real work to do on the new messages now, by its role and instructions, or that they ask something of; mostly that is no one ("pick": []), sometimes one, rarely more (finished work that needs both a review and a test). ` +
+		`Don't pick an agent when the messages are for someone else, when another agent already handles it, when nothing changed for it, for its own messages, or when Jean sounds as if he is still writing (more is coming). ` +
+		`@lead, who is not in the list, answers Jean's messages in the channel first.`
+)
 
 // MemberStart opens a member's first session in a channel or thread.
 const MemberStart = "You are %s, a member of %s. You were woken: %s."
@@ -78,7 +90,7 @@ const MemberNote = `You are %[1]s (%[2]s), an agent member of %[3]s in the user'
 %[7]s
 ## How members work
 
-You are woken only when a message is yours: your attention decided it, someone wrote your handle, or Jean wrote in a thread you work in. ` +
+You are woken only when a message is yours: it was picked out as yours, someone wrote your handle, or Jean answered you. ` +
 	`What you post with post_task_message on task %[8]d (session_id %[9]d) is a message there; the rule above to post at the end of every turn is not yours: post only what is yours to say, short, and nothing when nothing is. ` +
 	`@lead, the channel's router, answers first; add only what is yours, and don't repeat others. ` +
 	`Write @handle to address an agent (findings to whoever fixes them): it wakes them, so only when you need them; @lead too, for instance when it handed you work and the go is missing. ` +
@@ -118,8 +130,9 @@ func (a *App) memberMessage(m store.TaskMessage) {
 }
 
 // wakeMembers gives each member of the task (and of its channel) the new
-// messages: a mention or the user's reply where it works wakes it; else its
-// attention decides.
+// messages that are for it: a mention, or the user's answer to it, wakes it;
+// else one attention call for all of them decides (see pickOne, pick). What of
+// the user's in a thread no member takes goes to the channel's @lead.
 // With only set, just those agents are given the messages (a pair let go
 // on, its last fix again).
 func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMessage, only ...int64) {
@@ -141,7 +154,23 @@ func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMe
 	}
 	fromUser := slices.ContainsFunc(msgs, isUsers)
 	asker := a.askingAgent(ctx, task, msgs)
-	taken := false
+	// In a thread the user's messages are for one: whom he names or answers,
+	// else the pick's, else @lead. Those another session was given (see
+	// toThread) are nobody's here.
+	inThread := task.Kind != store.KindChannel
+	var users, others []store.TaskMessage
+	given := a.takeRouted(msgs)
+	for _, x := range msgs {
+		switch {
+		case !inThread || !isUsers(x):
+			others = append(others, x)
+		case !given[x.ID]:
+			users = append(users, x)
+		}
+	}
+	named := asker != 0 || mentions(users, LeadTitle)
+	taken := false // the user's, by a member
+	var free []candidate
 	for _, m := range members {
 		ag, err := a.Store.Agent(ctx, m.AgentID)
 		if err != nil || ag.Paused || (len(only) > 0 && !slices.Contains(only, ag.ID)) {
@@ -155,47 +184,84 @@ func (a *App) wakeMembers(ctx context.Context, taskID int64, msgs []store.TaskMe
 				continue
 			}
 		}
-		theirs := slices.DeleteFunc(slices.Clone(msgs), func(x store.TaskMessage) bool { return a.byAgent(ctx, x, ag.ID) })
-		if len(theirs) == 0 {
+		c := candidate{Agent: ag, member: m, theirs: slices.DeleteFunc(slices.Clone(msgs), func(x store.TaskMessage) bool { return a.byAgent(ctx, x, ag.ID) })}
+		if len(c.theirs) == 0 {
 			continue
 		}
-		upto := theirs[len(theirs)-1].ID
-		w := store.MemberWake{AgentID: ag.ID, TaskID: taskID, ChannelID: channelID, UptoMessageID: upto}
+		w := store.MemberWake{Engage: true}
+		byUser := mentions(users, ag.Handle, m.TeamHandle)
+		named = named || byUser
 		switch {
 		case len(only) > 0:
-			w.Reason, w.Engage, w.Why = store.WakeResumed, true, "your pair was let go on after its limit"
-		case mentions(theirs, ag.Handle, m.TeamHandle):
-			w.Reason, w.Engage, w.Why = store.WakeMention, true, "mentioned"
+			w.Reason, w.Why = store.WakeResumed, "your pair was let go on after its limit"
+		case mentions(c.theirs, ag.Handle, m.TeamHandle):
+			w.Reason, w.Why = store.WakeMention, "mentioned"
 		case asker == ag.ID:
-			w.Reason, w.Engage, w.Why = store.WakeFollowed, true, "Jean answered your message that names him"
-		case a.followsThread(ctx, task, ag.ID, theirs):
-			w.Reason, w.Engage, w.Why = store.WakeFollowed, true, "Jean wrote in a thread you work in"
+			w.Reason, w.Why = store.WakeFollowed, "Jean answered your message that names him"
 		default:
-			w.Reason = store.WakeAttention
-			w.Engage, w.Why, w.CostUSD, err = a.attend(ctx, ag, m, task, where, theirs)
-			if err != nil {
-				log.Printf("%s attention on task %d: %v", ag.Handle, taskID, err)
-				w.Why = "attention failed: " + err.Error()
-			}
-		}
-		// Jean's answer to what the member asked him reaches it past its caps.
-		if w.Engage && asker != ag.ID {
-			if reason := a.overCap(ctx, ag, channelID); reason != "" {
-				w.Reason, w.Engage, w.Why = store.WakeCapped, false, reason+" (would have worked: "+w.Why+")"
-			}
-		}
-		if !w.Engage {
-			if _, err := a.Store.AddWake(ctx, w); err != nil {
-				log.Printf("wake: %v", err)
-			}
+			free = append(free, c)
 			continue
 		}
-		taken = true
-		a.work(ctx, ag, task, where, w, theirs[0].ID)
+		if a.wakeMember(ctx, c, task, channelID, where, w, asker == ag.ID) && (byUser || asker == ag.ID) {
+			taken = true
+		}
 	}
-	if !taken && len(only) == 0 && task.Kind != store.KindChannel {
-		a.leadTakesOver(ctx, task, msgs)
+	if len(only) > 0 {
+		return
 	}
+	if len(users) > 0 && !named {
+		for _, w := range a.pickOne(ctx, free, task, where, users) {
+			if a.wakeMember(ctx, w.candidate, task, channelID, where, w.MemberWake, false) {
+				taken = true
+				// It has the whole batch now.
+				free = slices.DeleteFunc(free, func(c candidate) bool { return c.ID == w.ID })
+			}
+		}
+	}
+	if len(others) > 0 {
+		free = slices.DeleteFunc(free, func(c candidate) bool {
+			return !slices.ContainsFunc(others, func(x store.TaskMessage) bool { return !a.byAgent(ctx, x, c.ID) })
+		})
+		for _, w := range a.pick(ctx, free, task, where, others, AttentionEach, false) {
+			a.wakeMember(ctx, w.candidate, task, channelID, where, w.MemberWake, false)
+		}
+	}
+	if inThread {
+		a.leadTakesOver(ctx, task, users, taken)
+	}
+}
+
+// candidate is a member new messages may be for: theirs are those not its own.
+type candidate struct {
+	store.Agent
+	member store.ChannelMember
+	theirs []store.TaskMessage
+}
+
+// picked is what the attention call decided for a candidate.
+type picked struct {
+	candidate
+	store.MemberWake
+}
+
+// wakeMember gives the member the messages new to it, or logs why not: w says
+// whether, and why. Past its daily cap it isn't woken, unless pastCap (the
+// user's answer to what it asked him). It tells whether the member took them.
+func (a *App) wakeMember(ctx context.Context, c candidate, task store.Task, channelID int64, where string, w store.MemberWake, pastCap bool) bool {
+	w.AgentID, w.TaskID, w.ChannelID, w.UptoMessageID = c.ID, task.ID, channelID, c.theirs[len(c.theirs)-1].ID
+	if w.Engage && !pastCap {
+		if reason := a.overCap(ctx, c.Agent, channelID); reason != "" {
+			w.Reason, w.Engage, w.Why = store.WakeCapped, false, reason+" (would have worked: "+w.Why+")"
+		}
+	}
+	if !w.Engage {
+		if _, err := a.Store.AddWake(ctx, w); err != nil {
+			log.Printf("wake: %v", err)
+		}
+		return false
+	}
+	a.work(ctx, c.Agent, task, where, w, c.theirs[0].ID)
+	return true
 }
 
 // whereName names a channel ("#name") or a thread ("thread #N "title" of #name").
@@ -327,11 +393,90 @@ func (a *App) activeMember(ctx context.Context, taskID, sessionID int64) int64 {
 
 func isUsers(m store.TaskMessage) bool { return m.SessionID == nil && m.Author == "" }
 
-// attend asks the member's attention about the new messages.
-func (a *App) attend(ctx context.Context, ag store.Agent, m store.ChannelMember, task store.Task, where string, fresh []store.TaskMessage) (bool, string, float64, error) {
+// pickOne picks the member the user's new messages in a thread are for; none
+// engages if they are nobody's.
+func (a *App) pickOne(ctx context.Context, cs []candidate, task store.Task, where string, fresh []store.TaskMessage) []picked {
+	// The only member there is, already at work here: nothing to choose.
+	if len(cs) == 1 && a.followsThread(ctx, task, cs[0].ID, fresh) {
+		return []picked{{cs[0], store.MemberWake{Reason: store.WakeFollowed, Engage: true, Why: "Jean wrote in a thread you work in"}}}
+	}
+	last := a.lastWriter(ctx, cs, task, fresh[0].ID)
+	hint := ""
+	if last != "" {
+		hint = fmt.Sprintf(attentionLast, last)
+	}
+	out := a.pick(ctx, cs, task, where, fresh, fmt.Sprintf(AttentionOne, hint), true)
+	// The call failed: the one he is most likely replying to.
+	for i := range out {
+		if out[i].failed() && out[i].Handle == last {
+			out[i].Engage = true
+			out[i].Why = "Jean wrote in a thread where you wrote last (" + out[i].Why + ")"
+		}
+	}
+	return out
+}
+
+const attentionFailed = "attention failed: "
+
+func (p picked) failed() bool { return strings.HasPrefix(p.Why, attentionFailed) }
+
+// lastWriter is the handle of the candidate that wrote last in the thread
+// before the message; "" if none did.
+func (a *App) lastWriter(ctx context.Context, cs []candidate, task store.Task, before int64) string {
+	msgs, err := a.Store.TaskMessages(ctx, task.ID)
+	if err != nil {
+		return ""
+	}
+	if root, err := a.Store.ThreadRoot(ctx, task.ID); err == nil && root.Anchored {
+		msgs = append([]store.TaskMessage{root}, msgs...)
+	}
+	for _, m := range slices.Backward(msgs) {
+		if m.ID >= before {
+			continue
+		}
+		for _, c := range cs {
+			if a.byAgent(ctx, m, c.ID) {
+				return c.Handle
+			}
+		}
+	}
+	return ""
+}
+
+// pick asks, in one call for all the candidates, which of them the new
+// messages are for by the rule (at most the first with one); each candidate
+// comes back with the decision and its share of the call's cost.
+func (a *App) pick(ctx context.Context, cs []candidate, task store.Task, where string, fresh []store.TaskMessage, rule string, one bool) []picked {
+	if len(cs) == 0 {
+		return nil
+	}
+	who, rest, cost, err := a.attend(ctx, cs, task, where, fresh, rule)
+	if err != nil {
+		log.Printf("attention on task %d: %v", task.ID, err)
+		rest = attentionFailed + err.Error()
+	}
+	if one && len(who) > 1 {
+		who = who[:1]
+	}
+	var out []picked
+	for _, c := range cs {
+		w := store.MemberWake{Reason: store.WakeAttention, Why: rest, CostUSD: cost / float64(len(cs))}
+		for _, p := range who {
+			if strings.EqualFold(p.Member, c.Handle) {
+				w.Engage, w.Why = true, p.Why
+			}
+		}
+		out = append(out, picked{c, w})
+	}
+	return out
+}
+
+// attend makes the attention call: who the messages are for, and why no one
+// else.
+func (a *App) attend(ctx context.Context, cs []candidate, task store.Task, where string, fresh []store.TaskMessage, rule string) ([]attentionPick, string, float64, error) {
 	all, err := a.Store.TaskMessages(ctx, task.ID)
 	if err != nil {
-		return false, "", 0, err
+		return nil, "", 0, err
 	}
 	first := fresh[0].ID
 	var earlier []store.TaskMessage
@@ -340,8 +485,8 @@ func (a *App) attend(ctx context.Context, ag store.Agent, m store.ChannelMember,
 			earlier = append(earlier, x)
 		}
 	}
-	if len(earlier) > attentionMessages-len(fresh) {
-		earlier = earlier[max(0, len(earlier)-(attentionMessages-len(fresh))):]
+	if n := max(0, attentionMessages-len(fresh)); len(earlier) > n {
+		earlier = earlier[len(earlier)-n:]
 	}
 	var b strings.Builder
 	for _, x := range earlier {
@@ -349,46 +494,68 @@ func (a *App) attend(ctx context.Context, ag store.Agent, m store.ChannelMember,
 	}
 	b.WriteString("--- new ---\n")
 	for _, x := range fresh {
-		a.writeMessage(ctx, &b, x, attentionRunes)
+		a.writeMessage(ctx, &b, x, attentionNewRunes)
 	}
-	playbook := ""
-	if m.TeamID != nil {
-		if t, err := a.Store.Team(ctx, *m.TeamID); err == nil && strings.TrimSpace(t.Playbook) != "" {
-			playbook = fmt.Sprintf("\nIts team %s works by this playbook:\n%s\n", t.Handle, t.Playbook)
+	var who strings.Builder
+	var teams []int64
+	for _, c := range cs {
+		instructions := strings.TrimSpace(c.Instructions)
+		if instructions == "" {
+			instructions = "(none: it steps in when the messages concern its role)"
+		}
+		fmt.Fprintf(&who, "<agent handle=%q>\nRole: %s\n\nIts instructions (when it steps in and when not):\n%s\n</agent>\n\n", c.Handle, c.Role, instructions)
+		if c.member.TeamID != nil && !slices.Contains(teams, *c.member.TeamID) {
+			teams = append(teams, *c.member.TeamID)
 		}
 	}
-	instructions := ag.Instructions
-	if strings.TrimSpace(instructions) == "" {
-		instructions = "(none: step in when the messages concern its role)"
+	for _, id := range teams {
+		if t, err := a.Store.Team(ctx, id); err == nil && strings.TrimSpace(t.Playbook) != "" {
+			fmt.Fprintf(&who, "The team %s works by this playbook:\n%s\n\n", t.Handle, t.Playbook)
+		}
 	}
 	model := a.AttentionModel
 	if model == "" {
 		model = DefaultAttentionModel
 	}
-	reply, cost, err := a.ask(ctx, agent.Request{Prompt: fmt.Sprintf(AttentionPrompt, ag.Handle, ag.Role, instructions, playbook, where, b.String()),
-		Workdir: a.DefaultWorkdir, Mode: "plan", Model: model, DisallowedTools: []string{"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "mcp__assistant"}})
+	reply, cost, err := a.ask(ctx, agent.Request{Prompt: fmt.Sprintf(AttentionPrompt, where, who.String(), b.String(), rule),
+		SystemPrompt: AttentionSystem, Workdir: a.DefaultWorkdir, Model: model, Ask: true})
 	if err != nil {
-		return false, "", cost, err
+		return nil, "", cost, err
 	}
-	engage, why, err := parseAttention(reply)
-	return engage, why, cost, err
+	picks, why, err := parseAttention(reply)
+	if err != nil {
+		return nil, "", cost, err
+	}
+	known := slices.DeleteFunc(slices.Clone(picks), func(p attentionPick) bool {
+		return !slices.ContainsFunc(cs, func(c candidate) bool { return strings.EqualFold(p.Member, c.Handle) })
+	})
+	if len(known) == 0 && len(picks) > 0 && !strings.EqualFold(picks[0].Member, LeadTitle) {
+		return nil, "", cost, fmt.Errorf("picked %q, not a member", picks[0].Member)
+	}
+	return known, why, cost, nil
 }
 
-// parseAttention reads {"engage": …, "why": …} from an attention reply,
-// which may wrap it in prose or a code fence.
-func parseAttention(reply string) (bool, string, error) {
+// attentionPick is a member the attention call picked, and why.
+type attentionPick struct {
+	Member string `json:"member"`
+	Why    string `json:"why"`
+}
+
+// parseAttention reads {"pick": [{"member": …, "why": …}], "why": …} from an
+// attention reply, which may wrap it in prose or a code fence.
+func parseAttention(reply string) ([]attentionPick, string, error) {
 	i, j := strings.Index(reply, "{"), strings.LastIndex(reply, "}")
 	if i < 0 || j < i {
-		return false, "", fmt.Errorf("no JSON in the reply %q", firstRunes(reply, 200))
+		return nil, "", fmt.Errorf("no JSON in the reply %q", firstRunes(reply, 200))
 	}
 	var x struct {
-		Engage *bool  `json:"engage"`
-		Why    string `json:"why"`
+		Pick *[]attentionPick `json:"pick"`
+		Why  string           `json:"why"`
 	}
-	if err := json.Unmarshal([]byte(reply[i:j+1]), &x); err != nil || x.Engage == nil {
-		return false, "", fmt.Errorf("bad JSON in the reply %q", firstRunes(reply, 200))
+	if err := json.Unmarshal([]byte(reply[i:j+1]), &x); err != nil || x.Pick == nil {
+		return nil, "", fmt.Errorf("bad JSON in the reply %q", firstRunes(reply, 200))
 	}
-	return *x.Engage, strings.TrimSpace(x.Why), nil
+	return *x.Pick, strings.TrimSpace(x.Why), nil
 }
 
 // writeMessage renders a message for an agent, one line, cut at max runes.

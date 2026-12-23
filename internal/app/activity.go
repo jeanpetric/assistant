@@ -86,6 +86,10 @@ type PostOpts struct {
 // from Slack (Author set); see PostOpts for where. Failing to post it leaves
 // it on the thread and shows in the connection's Slack status.
 func (a *App) PostTaskMessage(ctx context.Context, m store.TaskMessage, o PostOpts) (PostedMessage, error) {
+	if m.SessionID == nil {
+		a.posting.Add(1)
+		defer a.posting.Add(-1)
+	}
 	m.Body = strings.TrimSpace(m.Body)
 	if m.Body == "" {
 		return PostedMessage{}, fmt.Errorf("%w: body is required", ErrBadMessage)
@@ -146,6 +150,7 @@ func (a *App) postTaskMessageIn(ctx context.Context, task store.Task, m store.Ta
 	switch {
 	case err != nil || m.SessionID != nil || m.Author != "":
 	case x.AnsweredID != nil:
+		a.routedAway(ctx, x.TaskMessage)
 		a.lookedAt(ctx, &x)
 	default:
 		a.passOn(ctx, &x)
@@ -209,6 +214,10 @@ type ThreadReply struct {
 // toThread), and nothing goes to Slack. On a message with a thread the reply
 // is posted there as any (see PostTaskMessage).
 func (a *App) ReplyInThread(ctx context.Context, msgID int64, m store.TaskMessage) (ThreadReply, error) {
+	if m.SessionID == nil {
+		a.posting.Add(1)
+		defer a.posting.Add(-1)
+	}
 	m.Body = strings.TrimSpace(m.Body)
 	if m.Body == "" {
 		return ThreadReply{}, fmt.Errorf("%w: body is required", ErrBadMessage)

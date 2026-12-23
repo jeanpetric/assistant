@@ -132,6 +132,9 @@ func (a *App) gather(taskID int64, add func(*attention)) {
 		for a.isTyping(taskID) && !a.isStopping() {
 			time.Sleep(typingPoll)
 		}
+		for a.posting.Load() > 0 && !a.isStopping() {
+			time.Sleep(time.Millisecond)
+		}
 		a.mu.Lock()
 		b := a.attn[taskID]
 		delete(a.attn, taskID)

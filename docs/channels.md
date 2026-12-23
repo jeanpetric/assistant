@@ -427,16 +427,25 @@ Work in a thread starts on a **go**, not on the first message (task #607; `inter
 ### How members follow a channel
 
 Every message added on this computer to a channel or a thread with members (yours, sessions',
-Slack's, the app's lines) joins a batch; 3 s after the first one the batch goes to each member
-of the thread and of its channel (once each), except paused agents:
+Slack's, the app's lines) joins a batch; 3 s after the first one the app decides which members
+of the thread and of its channel it wakes (once each; never paused agents):
 
 - **A mention** of its handle, or of the team it came with (`@coding`), wakes it. The app's own
   lines (who joined, events) don't count as mentions.
-- **Your message in a thread it has worked in** wakes it, also when it wrote there from its
-  session on the channel. An answer to its `@jean` message reaches it past the daily caps.
-- **Otherwise its attention decides:** one call of a small model (`haiku`, no tools, `claude -p`)
-  with its role, its instructions, its team's playbook and the last 12 messages, the new ones
-  marked, answering `{"engage": bool, "why": "…"}`.
+- **Your answer** to its `@jean` message wakes it, also past the daily caps.
+- **Your other messages in a thread wake one member**, the most relevant: one call of a small model
+  picks it from all of them, if unclear the one you are replying to (also when the call fails).
+  If the thread's only member already works there, it gets them without a call. When you name or
+  answer someone, no one else is picked. `@lead` gets the message when no member fits (or the one
+  that does is past its cap). A message that already went to a session (`@lead` before the go, the
+  thread's own session) wakes no member.
+- **Agents' messages, events and your messages in the channel itself** go through the same single
+  call, which may pick several members, each only if it has real work (a *Done* that needs a review
+  and a test); mostly none.
+- **The call** (`haiku`, `claude -p`) reads the members' roles and instructions, their teams'
+  playbooks and the last 12 messages, the new ones marked. It runs bare (`agent.Request.Ask`: no
+  tools, MCP servers, `CLAUDE.md`, plugins or hooks), well under a cent. It used to load all of
+  those, some 40k tokens, and in plan mode, where the CLI runs Sonnet in place of Haiku: $0.13 a call.
 - Its own messages never reach it.
 
 Woken, the member **works**, in one session per conversation: in a thread it last wrote in from
@@ -458,7 +467,7 @@ what should start, and you or `@lead` start it (a workflow: only you). Members' 
 - **Daily caps:** 30 full turns a day for a member (its `daily_turns`), 100 for a channel's
   members together; past them it is passed over (`capped`).
 - **Every wake is logged** (`member_wakes`: reason `attention`, `mention`, `followed` or
-  `capped`, engage, why, the attention call's cost, the session): `GET /api/tasks/{id}/wakes`,
+  `capped`, engage, why, its share of the attention call's cost, the session): `GET /api/tasks/{id}/wakes`,
   MCP `list_wakes`. An agent's cost on the Agents page includes its attention calls.
 - **Events** are lines in a thread with members, by *Channels*: `PR opened: <url>` when a session
   on the thread opens one, and `Workflow step "<name>": pass|fail. <summary>` when a step of its

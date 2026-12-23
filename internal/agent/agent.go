@@ -78,6 +78,11 @@ type Request struct {
 	// AllowedTools are tools the turn may use without asking (claude
 	// --allowedTools): a name or a rule, e.g. "Bash(gh pr view:*)".
 	AllowedTools []string
+	// Ask makes it one bare question to the model: no tools, MCP servers,
+	// CLAUDE.md, plugins or hooks, and SystemPrompt in place of the CLI's own,
+	// which with them is some 40k tokens a call. Mode and the tool lists don't
+	// apply. Claude only.
+	Ask bool
 	// Tmux names the tmux session the turn runs in (see TmuxRunner); empty
 	// runs it in print mode.
 	Tmux string
@@ -145,6 +150,14 @@ type ClaudeRunner struct {
 // it to stdin, so a prompt starting with "-" is not read as an option.
 func (r ClaudeRunner) Args(req Request) []string {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose"}
+	if req.Ask {
+		args = append(args, "--safe-mode", "--strict-mcp-config", "--tools", "", "--no-session-persistence", "--system-prompt", req.SystemPrompt)
+		args = append(args, r.ExtraArgs...)
+		if req.Model != "" {
+			args = append(args, "--model", req.Model)
+		}
+		return args
+	}
 	if req.ResumeID != "" {
 		args = append(args, "--resume", req.ResumeID)
 		if req.Fork {

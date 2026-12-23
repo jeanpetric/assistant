@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -14,7 +15,7 @@ import (
 )
 
 func isAttention(q agent.Request) bool {
-	return strings.HasPrefix(q.Prompt, "You decide whether an agent")
+	return strings.HasPrefix(q.Prompt, "You decide which agents")
 }
 
 // attentionFor answers attention calls: engage when the new part of the
@@ -29,10 +30,14 @@ func attentionFor(r *fakeRunner, words ...string) {
 		_, fresh, _ := strings.Cut(q.Prompt, "--- new ---")
 		for _, w := range words {
 			if strings.Contains(fresh, w) {
-				return "Sure.\n```json\n{\"engage\": true, \"why\": \"" + w + " is mine\"}\n```"
+				var picks []string
+				for _, m := range regexp.MustCompile(`<agent handle="(@[^"]+)">`).FindAllStringSubmatch(q.Prompt, -1) {
+					picks = append(picks, fmt.Sprintf(`{"member": %q, "why": "%s is mine"}`, m[1], w))
+				}
+				return "Sure.\n```json\n{\"pick\": [" + strings.Join(picks, ", ") + "], \"why\": \"not mine\"}\n```"
 			}
 		}
-		return `{"engage": false, "why": "not mine"}`
+		return `{"pick": [], "why": "not mine"}`
 	}
 }
 
@@ -88,7 +93,7 @@ func TestMemberAttentionAndWork(t *testing.T) {
 		t.Fatalf("planning wake = %+v", last)
 	}
 	q := attentionCalls(r)[len(attentionCalls(r))-1]
-	if q.Model != DefaultAttentionModel || !slices.Contains(q.DisallowedTools, "Bash") || !strings.Contains(q.Prompt, "reviews PRs") ||
+	if q.Model != DefaultAttentionModel || !q.Ask || q.Mode != "" || !strings.Contains(q.Prompt, "reviews PRs") ||
 		!strings.Contains(q.Prompt, "Jean (task_message") || !strings.Contains(q.Prompt, "Step in when a PR is opened.") {
 		t.Fatalf("attention request = %+v", q)
 	}
@@ -133,8 +138,11 @@ func TestMemberAttentionAndWork(t *testing.T) {
 		t.Fatal("a member's own message went to its attention")
 	}
 
-	// The user writes in the thread it works in: woken without attention,
-	// in the same session.
+	// The user writes in the thread (it has a go) where it alone works: woken
+	// without attention, in the same session.
+	if err := a.Store.SetGo(ctx, store.Go{TaskID: th.ID}); err != nil {
+		t.Fatal(err)
+	}
 	say(t, a, th.ID, "can you look again?")
 	a.Wait()
 	if len(attentionCalls(r)) != n {
@@ -275,13 +283,13 @@ func TestLeadAnswersFirst(t *testing.T) {
 }
 
 func TestParseAttention(t *testing.T) {
-	for in, want := range map[string]bool{`{"engage": true, "why": "x"}`: true, "Here:\n{\"engage\":false,\"why\":\"no\"}\n": false} {
-		got, _, err := parseAttention(in)
-		if err != nil || got != want {
-			t.Errorf("parseAttention(%q) = %v, %v", in, got, err)
+	for in, want := range map[string]int{`{"pick": [{"member": "@a", "why": "x"}, {"member": "@b"}], "why": "y"}`: 2, "Here:\n{\"pick\":[],\"why\":\"no\"}\n": 0} {
+		got, why, err := parseAttention(in)
+		if err != nil || len(got) != want || why == "" {
+			t.Errorf("parseAttention(%q) = %v, %q, %v", in, got, why, err)
 		}
 	}
-	for _, in := range []string{"yes", `{"why": "x"}`, "{nope}"} {
+	for _, in := range []string{"yes", `{"why": "x"}`, "{nope}", `{"pick": "@a"}`} {
 		if _, _, err := parseAttention(in); err == nil {
 			t.Errorf("parseAttention(%q) took it", in)
 		}
@@ -560,5 +568,192 @@ func TestMemberKnowsWhatLeadHanded(t *testing.T) {
 	sess, err := a.Store.MemberSession(ctx, ag.ID, ch.ID)
 	if err != nil || !strings.Contains(lastPrompt(t, r, a, sess.ID), want) {
 		t.Fatalf("prompt lacks the thread: %v", err)
+	}
+}
+
+// teamThread is a thread with a go in which @reviewer, @dev and @qa have all
+// worked, @qa last; answer sets the attention call's reply.
+func teamThread(t *testing.T) (a *App, r *fakeRunner, th store.Task, lead int64, sessions map[string]int64, answer func(string)) {
+	t.Helper()
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+	ids := map[string]int64{"@reviewer": ag.ID}
+	for _, h := range []string{"@dev", "@qa"} {
+		x, err := a.Store.CreateAgent(ctx, store.Agent{Handle: h, Role: "the " + h})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Invite(ctx, ch.ID, h, nil); err != nil {
+			t.Fatal(err)
+		}
+		ids[h] = x.ID
+	}
+	lead = say(t, a, ch.ID, "hello").Routed.SessionID
+	a.Wait()
+	th, err := a.Store.CreateTask(ctx, store.Task{Title: "Importer", ParentID: &ch.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Store.SetGo(ctx, store.Go{TaskID: th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	say(t, a, th.ID, "@reviewer @dev @qa hello")
+	a.Wait()
+	sessions = map[string]int64{}
+	for _, h := range []string{"@reviewer", "@dev", "@qa"} {
+		s, err := a.Store.MemberSession(ctx, ids[h], th.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions[h] = s.ID
+		if _, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: th.ID, SessionID: &s.ID, Body: "hi from " + h}, PostOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		a.Wait()
+	}
+	return a, r, th, lead, sessions, func(reply string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.result = func(q agent.Request) string {
+			if isAttention(q) {
+				return reply
+			}
+			return "ok"
+		}
+	}
+}
+
+// The user's message in a thread where several members work wakes one, picked
+// in one call; with none fit @lead gets it, and when the call fails the one
+// who wrote last. A mention or an answer needs no call and wakes no one else
+// (task #619).
+func TestThreadMessageWakesOne(t *testing.T) {
+	a, r, th, lead, sessions, answer := teamThread(t)
+	who := func(body string) (out []string) {
+		for h, id := range map[string]int64{"@dev": sessions["@dev"], "@lead": lead, "@qa": sessions["@qa"], "@reviewer": sessions["@reviewer"]} {
+			for _, q := range prompts(r, a, id) {
+				if strings.Contains(q.Prompt[strings.LastIndex(q.Prompt, "New since")+1:], body) || (h == "@lead" && strings.Contains(q.Prompt, body)) {
+					out = append(out, h)
+					break
+				}
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, c := range []struct {
+		body, reply, want string
+		calls             int
+	}{
+		{"and the CSV", `{"pick": [{"member": "@dev", "why": "it builds"}, {"member": "@qa", "why": "it tests"}], "why": "not theirs"}`, "@dev", 1},
+		{"how is the weather", `{"pick": [], "why": "nobody's"}`, "@lead", 1},
+		{"go on then", "no idea", "@qa", 1},
+		{"@reviewer look again", `{"pick": [{"member": "@dev", "why": "x"}], "why": "y"}`, "@reviewer", 0},
+		{"@lead what is left", `{"pick": [{"member": "@dev", "why": "x"}], "why": "y"}`, "@lead", 0},
+	} {
+		answer(c.reply)
+		n := len(attentionCalls(r))
+		x := say(t, a, th.ID, c.body)
+		a.Wait()
+		if got := strings.Join(who(c.body), " "); got != c.want {
+			t.Errorf("%q woke %s, want %s", c.body, got, c.want)
+		}
+		calls := attentionCalls(r)[n:]
+		if len(calls) != c.calls {
+			t.Errorf("%q: %d attention calls, want %d", c.body, len(calls), c.calls)
+		}
+		if c.calls == 0 {
+			continue
+		}
+		if p := calls[0].Prompt; !strings.Contains(p, "Pick the ONE agent") || !strings.Contains(p, "write before him was @qa.") {
+			t.Errorf("%q: prompt %s", c.body, p)
+		}
+		var cost float64
+		for _, w := range wakes(t, a, th.ID) {
+			if w.UptoMessageID == x.ID {
+				cost += w.CostUSD
+			}
+		}
+		if cost < 0.49 || cost > 0.51 {
+			t.Errorf("%q: the wakes cost %v, want the one call's 0.5", c.body, cost)
+		}
+	}
+
+	// An answer to a member's @jean goes to that member alone.
+	dev := sessions["@dev"]
+	answer(`{"pick": [], "why": "no"}`)
+	if _, err := a.PostTaskMessage(context.Background(), store.TaskMessage{TaskID: th.ID, SessionID: &dev, Body: "@jean XLSX too?"}, PostOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	n := len(attentionCalls(r))
+	say(t, a, th.ID, "sure, both")
+	a.Wait()
+	if got := strings.Join(who("sure, both"), " "); got != "@dev" || len(attentionCalls(r)) != n {
+		t.Errorf("the answer woke %s, with %d calls", got, len(attentionCalls(r))-n)
+	}
+}
+
+// An agent's message is read by one call for all the other members, which may
+// pick more than one, never its writer (task #619).
+func TestAgentMessageWakesThoseWithWork(t *testing.T) {
+	a, r, th, _, sessions, answer := teamThread(t)
+	answer(`{"pick": [{"member": "@reviewer", "why": "a PR to review"}, {"member": "@qa", "why": "a change to test"}, {"member": "@dev", "why": "own"}], "why": "no"}`)
+	n := len(attentionCalls(r))
+	dev := sessions["@dev"]
+	x, err := a.Store.AddTaskMessage(context.Background(), store.TaskMessage{TaskID: th.ID, SessionID: &dev, Body: "Done: PR 7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	calls := attentionCalls(r)[n:]
+	if len(calls) != 1 || strings.Contains(calls[0].Prompt, `handle="@dev"`) || !strings.Contains(calls[0].Prompt, "Pick each agent") {
+		t.Fatalf("calls = %+v", calls)
+	}
+	var woke int
+	for _, w := range wakes(t, a, th.ID) {
+		if w.UptoMessageID == x.ID && w.Engage {
+			woke++
+			if *w.SessionID != sessions["@reviewer"] && *w.SessionID != sessions["@qa"] {
+				t.Errorf("woke session %d", *w.SessionID)
+			}
+		}
+	}
+	if woke != 2 {
+		t.Fatalf("%d woken, want 2", woke)
+	}
+}
+
+// Before the go @lead conducts the thread: the user's message goes to it, not
+// to a member that wrote there as well (task #619).
+func TestMessageGivenToLeadWakesNoMember(t *testing.T) {
+	a, r, ch, ag := memberApp(t)
+	ctx := context.Background()
+	attentionFor(r)
+	a.HoldMessages = true
+	lead := say(t, a, ch.ID, "hello")
+	a.Wait()
+	sess, err := a.Store.LeadSession(ctx, ch.ID)
+	if err != nil {
+		t.Fatalf("lead for %+v: %v", lead.Routed, err)
+	}
+	th, _ := a.Store.CreateTask(ctx, store.Task{Title: "Importer", ParentID: &ch.ID})
+	if _, err := a.PostTaskMessage(ctx, store.TaskMessage{TaskID: th.ID, SessionID: &sess.ID, Body: "@reviewer what do you think?"}, PostOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	a.Wait()
+	member, err := a.Store.MemberSession(ctx, ag.ID, th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(prompts(r, a, member.ID))
+	say(t, a, th.ID, "it is about the CSV")
+	a.Wait()
+	if got := lastPrompt(t, r, a, sess.ID); !strings.Contains(got, "it is about the CSV") {
+		t.Fatalf("@lead got %s", got)
+	}
+	if got := len(prompts(r, a, member.ID)); got != n {
+		t.Fatal("the member was woken too")
 	}
 }

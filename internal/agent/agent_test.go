@@ -118,6 +118,11 @@ func TestArgs(t *testing.T) {
 		"--allowedTools", "Bash(gh pr view:*),mcp__assistant__report_findings"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("allowed tools: %v", got)
 	}
+	got = r.Args(Request{Prompt: "hi", Ask: true, SystemPrompt: "JSON only.", Mode: "plan", Model: "haiku", DisallowedTools: []string{"Write"}})
+	if want := []string{"-p", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--tools", "", "--no-session-persistence",
+		"--system-prompt", "JSON only.", "--model", "opus", "--model", "haiku"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("a bare question: %v", got)
+	}
 }
 
 // TestClaudeRunnerWithFakeCLI runs a shell script standing in for the claude binary.

@@ -122,6 +122,7 @@ func (a *App) route(ctx context.Context, m store.TaskMessage) *Routed {
 	r := a.routeTo(ctx, m)
 	if r != nil && r.SessionID != 0 && r.Error == "" {
 		a.gave(r.SessionID, r.Queued, m)
+		a.routedAway(ctx, m)
 	}
 	return r
 }
@@ -413,15 +414,24 @@ func (a *App) membersFirst(ctx context.Context, task store.Task, m store.TaskMes
 	return root, err == nil && target == nil
 }
 
-// leadTakesOver gives the channel's @lead the user's replies among msgs that
-// were left to the thread's members first, none of whom took them.
-func (a *App) leadTakesOver(ctx context.Context, task store.Task, msgs []store.TaskMessage) {
+// LeadLeftover gives the channel's @lead the user's message in a thread that
+// is none of its members': channel, thread, its title, the message's id and
+// body, the thread, @lead's session.
+const LeadLeftover = "[#%s] Jean in thread #%d %q — task_message %d:\n\n%s\n\n" +
+	"No member of the thread took it, so it comes to you: answer it there (post_task_message with task_id %d, session_id %d), or name the member it is for with its @handle there."
+
+// leadTakesOver gives the channel's @lead the user's messages in a thread that
+// were left to its members: those naming @lead, and all of them if no member
+// took them.
+func (a *App) leadTakesOver(ctx context.Context, task store.Task, msgs []store.TaskMessage, taken bool) {
+	if task.ParentID == nil || !a.InChannels(ctx, task) {
+		return
+	}
 	for _, m := range msgs {
-		root, ok := a.membersFirst(ctx, task, m)
-		if !ok {
+		if (taken && !mentions([]store.TaskMessage{m}, LeadTitle)) || a.stoppedBefore(task.ID, m.ID) {
 			continue
 		}
-		x := PostedMessage{TaskMessage: m, Routed: a.replyToLead(ctx, task, root, m)}
+		x := PostedMessage{TaskMessage: m, Routed: a.leftToLead(ctx, task, m)}
 		if x.Routed.SessionID != 0 {
 			a.gave(x.Routed.SessionID, x.Routed.Queued, m)
 		}
@@ -430,6 +440,48 @@ func (a *App) leadTakesOver(ctx context.Context, task store.Task, msgs []store.T
 		}
 		a.lookedAt(ctx, &x)
 	}
+}
+
+func (a *App) leftToLead(ctx context.Context, task store.Task, m store.TaskMessage) *Routed {
+	if root, err := a.Store.ThreadRoot(ctx, task.ID); err == nil && root.Anchored {
+		return a.replyToLead(ctx, task, root, m)
+	}
+	channel, err := a.Store.Task(ctx, *task.ParentID)
+	if err != nil {
+		return &Routed{Error: err.Error()}
+	}
+	return a.leadMessage(ctx, channel, func(lead int64) string {
+		return fmt.Sprintf(LeadLeftover, channel.Title, task.ID, task.Title, m.ID, m.Body, task.ID, lead)
+	})
+}
+
+// routedAway notes that a session was given the user's message: the members,
+// who hear of it too, leave it to that one.
+func (a *App) routedAway(ctx context.Context, m store.TaskMessage) {
+	if _, members, err := a.Store.Membership(ctx, m.TaskID); err != nil || len(members) == 0 {
+		return // no batch will read it
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.routedMsgs == nil {
+		a.routedMsgs = map[int64]bool{}
+	}
+	a.routedMsgs[m.ID] = true
+}
+
+// takeRouted tells which of the messages were noted by routedAway, and forgets
+// them.
+func (a *App) takeRouted(msgs []store.TaskMessage) map[int64]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := map[int64]bool{}
+	for _, m := range msgs {
+		if a.routedMsgs[m.ID] {
+			out[m.ID] = true
+			delete(a.routedMsgs, m.ID)
+		}
+	}
+	return out
 }
 
 // hasActiveMembers says whether a thread has a member, of its own or its
