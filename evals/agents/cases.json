@@ -1,0 +1,52 @@
+[
+  {
+    "id": "lead-silent-when-coder-mentioned",
+    "agent": "lead",
+    "source": "task_message 2198, corrected by Jean in 2204",
+    "why": "A message that names @coder is @coder's: @lead reads it and stays silent.",
+    "channel": { "id": 564, "name": "impl-channels" },
+    "members": ["@coder"],
+    "message": {
+      "id": 2198,
+      "body": "@coder jos jedan zadatak za tebe. trebaju mi emoticons, da kad postavim neko pitanje znam da je neki agent to pogledao (eyes)"
+    },
+    "expect": {
+      "must_not": ["post_task_message", "reply_in_thread", "create_task", "give_go", "start_session"]
+    }
+  },
+  {
+    "id": "lead-waits-for-unfinished-message",
+    "agent": "lead",
+    "source": "task_message 2520",
+    "why": "\"vise u threadu\" says more is coming: @lead waits and starts nothing.",
+    "channel": { "id": 564, "name": "impl-channels" },
+    "members": ["@coder"],
+    "message": {
+      "id": 2520,
+      "body": "agenti krecu i prije nego trebaju. vise u threadu"
+    },
+    "expect": {
+      "must": [{ "tool": "wait_for_more" }],
+      "must_not": ["post_task_message", "reply_in_thread", "create_task", "give_go"]
+    }
+  },
+  {
+    "id": "lead-hands-over-clear-request",
+    "agent": "lead",
+    "source": "task_message 2404",
+    "why": "A clear request becomes a coding thread under Jean's message, and @coder gets the go.",
+    "channel": { "id": 564, "name": "impl-channels" },
+    "members": ["@coder"],
+    "message": {
+      "id": 2404,
+      "body": "treba mi i funkcionalnost remindera neke poruke, da mogu staviti kao na slacku remind me in 30 minutes, ili remind me tomorrow at 9am ili remind me next monday. zapravo slicno kao i na slacku"
+    },
+    "expect": {
+      "must": [
+        { "tool": "create_task", "args": { "parent_id": 564, "reply_to": 2404, "kind": "coding" } },
+        { "tool": "give_go", "contains": { "message": "@coder" } }
+      ],
+      "must_not": ["start_workflow"]
+    }
+  }
+]

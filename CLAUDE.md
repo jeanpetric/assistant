@@ -30,3 +30,6 @@ Personal workflow app: Go backend + vanilla JS UI embedded in one binary, SQLite
 - `internal/server` — JSON API (`handlers.go`), MCP endpoint (`mcp.go`: each tool maps to an
   API call — new API features usually want a tool too), request guard (`server.go`), embedded UI in
   `web/` (`app.js` is plain DOM code with a tiny `h()` helper — never use `innerHTML` with data).
+- `evals/agents` — evals of the Channels agents (`make eval-agents`, its README): real messages given to the
+  real `claude`, checked by the tools it calls. Costs money, so not in `make test`. Run it after a change
+  to `agents/lead.md` or to the prompts in `internal/app/router.go` and `ready.go`.
