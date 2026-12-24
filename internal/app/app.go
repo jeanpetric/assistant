@@ -341,21 +341,16 @@ func (a *App) StartSession(ctx context.Context, o StartOpts) (store.Session, err
 	if skill != nil && o.Model == "" && o.Agent == agent.Claude {
 		o.Model = skill.Model
 	}
-	if o.Workdir == "" {
-		o.Workdir = task.Workdir
-	}
 	if o.TaskID != 0 {
 		o.ProjectID = task.ProjectID
 	}
-	if o.Workdir == "" && o.ProjectID != 0 {
-		p, err := a.Store.Project(ctx, o.ProjectID)
+	if o.Workdir == "" {
+		task.ProjectID = o.ProjectID // without a task, the session's
+		f, err := a.Folder(ctx, task)
 		if err != nil {
 			return store.Session{}, err
 		}
-		o.Workdir = p.Workdir
-	}
-	if o.Workdir == "" {
-		o.Workdir = a.DefaultWorkdir
+		o.Workdir = f.Dir
 	}
 	if o.Trigger == "" {
 		o.Trigger = "manual"
@@ -776,12 +771,13 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 				req.DisallowedTools = append(req.DisallowedTools, agent.EditTools...)
 			}
 		}
-		failed := false
+		failed, up := false, observe // up: the CLI started
 		var wait waitSigns
 		var prs openedPRs
 		var model string // as the CLI names it
 		waiting := false // the CLI waits in its terminal for the user's permission
 		err := a.Runner.Run(ctx, req, func(ev agent.Event) {
+			up = true
 			if ev.Kind == "waiting" {
 				waiting = true
 				a.needsInput(bg, sess, "waits for your permission in its terminal")
@@ -844,6 +840,9 @@ func (a *App) launchTurn(sess store.Session, prompt, resumeID string, observe bo
 		}
 		a.Store.AddSessionDuration(bg, sess.ID, time.Since(started))
 		a.Store.SetSessionStatus(bg, sess.ID, status, msg)
+		if status == store.StatusError && !up && prompt != HandoffPrompt { // a handoff that fails notifies by itself
+			a.sayNotStarted(bg, sess, err)
+		}
 		a.recordPR(bg, sess.TaskID, prs)
 		if answersQuestion(sess, prompt) {
 			a.answerQuestion(bg, sess, status, msg)

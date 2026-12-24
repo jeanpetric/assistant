@@ -657,6 +657,9 @@ func (a *App) work(ctx context.Context, ag store.Agent, task store.Task, where s
 	text += a.handedByLead(ctx, ag, task, w.UptoMessageID)
 	last := store.TaskMessage{TaskID: task.ID, ID: w.UptoMessageID}
 	for _, sess := range a.memberSessions(ctx, ag.ID, task) {
+		if a.leftBehind(ctx, task, sess) {
+			continue
+		}
 		msg := text
 		if sess.TaskID != task.ID {
 			// Its session on the channel: say where the answer goes.

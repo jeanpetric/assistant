@@ -936,7 +936,8 @@ const onThreadOpen = taskId => { location.hash = chatHashOf(chat.cur, taskId); }
 
 async function channelPage(id) {
   const inbox = id === 'inbox';
-  const task = inbox ? null : (await api('GET', `/api/tasks/${id}`)).task;
+  const detail = inbox ? null : await api('GET', `/api/tasks/${id}`);
+  const task = inbox ? null : detail.task;
   const list = h('div', { class: 'chat-list' });
   let shown = '', lastRead = null, msgs = [];
   const notify = () => chat.data.channels.find(c => c.id === id)?.notify || 'default';
@@ -953,6 +954,7 @@ async function channelPage(id) {
     inbox ? null : h('button', { class: 'ghost small chat-members-btn', title: 'Who is in this channel', onclick: () => members.toggle() }, members.count),
     inbox ? null : h('a', { class: 'small', href: `/#/task/${id}`, target: 'assistant-board', title: 'The channel\'s task in the board app' }, 'Open in board ↗'),
     inbox || task.archived_at ? null : h('button', { class: 'ghost small', title: 'Archive the channel when its work is done: it leaves the sidebar with its threads, keeps every message, and can be unarchived', onclick: () => archiveChannel(task) }, 'Archive'),
+    inbox || task.archived_at ? null : folderMenu(detail),
     members?.el);
   const archived = !inbox && !!task.archived_at;
   const box = inbox || archived ? null : composer({
@@ -1251,6 +1253,46 @@ async function threadPanel(taskId) {
   if (parent?.archived_at) el.append(head, list, archivedBar(parent));
   else el.append(head, list, box.el, hintEl);
   return { id: taskId, el, reload, toEnd: () => { list.scrollTop = list.scrollHeight; }, notify: () => data.notify, focus: () => box.input.focus() };
+}
+
+// The channel's ⋯ menu: the folder its agents start in, where that comes from, and a change of it.
+function folderMenu(detail) {
+  const now = h('div', { class: 'muted small chat-folder' });
+  const draw = () => { now.textContent = `Agents start in ${detail.folder?.dir || '?'} (${folderSource(detail.folder, detail.task)})`; };
+  draw();
+  return moreMenu([now, h('button', { onclick: () => folderDialog(detail, draw) }, 'Change folder…')]);
+}
+
+function folderSource(f, task) {
+  if (f?.from === 'channel') return 'set for this channel';
+  if (f?.from === 'project') return 'from the project ' + ((chat.data.projects || []).find(p => p.id === task.project_id)?.name || '?');
+  return 'the app default';
+}
+
+// Sets the channel's folder, or clears it. detail (GET /api/tasks/{id}) is brought up to date.
+async function folderDialog(detail, saved) {
+  const { task } = detail, own = detail.folder?.from === 'channel', def = detail.default_folder;
+  const dirs = (await api('GET', '/api/settings').catch(() => null))?.workdirs || [];
+  const dlg = document.getElementById('dialog');
+  const dir = h('input', { type: 'text', list: 'chat-folders', value: own ? detail.folder.dir : '', placeholder: 'e.g. ~/workspace/assistant', autocomplete: 'off', spellcheck: 'false' });
+  const save = async workdir => {
+    await api('PATCH', `/api/tasks/${task.id}`, { workdir });
+    Object.assign(detail, await api('GET', `/api/tasks/${task.id}`));
+    dlg.close();
+    saved();
+    toast(`Agents of #${task.title} start in ${detail.folder.dir}`);
+  };
+  const set = () => dir.value.trim() ? save(dir.value.trim()) : dir.focus();
+  dir.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); set(); } });
+  dlg.replaceChildren(h('h2', {}, `Folder of #${task.title}`),
+    h('p', { class: 'muted small' }, `Now ${detail.folder?.dir || '?'} (${folderSource(detail.folder, task)}).`),
+    h('label', {}, 'Folder on this computer', dir), h('datalist', { id: 'chat-folders' }, dirs.map(d => h('option', { value: d }))),
+    h('p', { class: 'muted small' }, 'Used by @lead, the members and new threads without a folder of their own. In the channel, the next message starts new sessions there; an agent at work finishes first, and threads already under way stay where they are.'),
+    h('div', { class: 'dialog-actions' }, cancelButton(dlg),
+      own && def && def.dir !== detail.folder.dir ? h('button', { class: 'ghost', onclick: () => save('') }, `Use ${def.dir}`) : null,
+      h('button', { onclick: set }, 'Save', hint('↵'))));
+  dlg.showModal();
+  dir.focus();
 }
 
 // A "⋯" button with a menu of the rarely used actions (buttons and links); picking one, the button

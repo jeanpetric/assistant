@@ -548,8 +548,19 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// Where its agents start, and where they would without its own folder.
+	folder, err := s.app.Folder(ctx, t)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defFolder, err := s.app.DefaultFolder(ctx, t)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	s.app.WithSlack(&t)
-	writeJSON(w, 200, map[string]any{"task": t, "sessions": out, "builds_on": builds, "used_by": usedBy,
+	writeJSON(w, 200, map[string]any{"task": t, "folder": folder, "default_folder": defFolder, "sessions": out, "builds_on": builds, "used_by": usedBy,
 		"artifacts": artifacts, "reviews": reviews, "activity": activity, "memories": memories, "agent_status": agentStatus, "workflow": wf})
 }
 
@@ -749,6 +760,12 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Workdir != nil {
 		cur.Workdir = *in.Workdir
+		if cur.Kind == store.KindChannel { // every agent of the channel would fail in a wrong one
+			if cur.Workdir, err = resolveWorkdir(cur.Workdir); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
 	}
 	if in.DueAt != nil {
 		cur.DueAt = nil

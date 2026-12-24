@@ -68,6 +68,15 @@ const ReplyMessage = "[#%[1]s] Jean in thread #%[2]d (reply to task_message %[3]
 // LeadStart opens the first prompt of a channel's first @lead session.
 const LeadStart = "You are the new @lead of the channel #%s. Its first message for you follows."
 
+// LeadReplaces opens the first prompt of a @lead that takes over without a
+// brief: the channel, and why (LeadMoved, LeadNeverStarted); the channel's
+// digest and the message follow.
+const (
+	LeadReplaces     = "You are taking over as @lead of the channel #%s: %s. The channel so far and its open threads follow, then your first message."
+	LeadMoved        = "its folder changed, and the previous @lead's session stays in the old one"
+	LeadNeverStarted = "the previous @lead could not start, so its messages may be unanswered"
+)
+
 // leadWork is how a @lead works: %[1]s the channel, %[2]d its task, %[3]d
 // the session, %[4]d the channel's project.
 const leadWork = `Answer short things yourself: a question, a status, a quick fact, what a thread found. ` +
@@ -179,8 +188,16 @@ func (a *App) leadText(ctx context.Context, channel store.Task, text string) *Ro
 // leadMessage is leadText with the message made for the @lead session that
 // gets it (its id).
 func (a *App) leadMessage(ctx context.Context, channel store.Task, text func(lead int64) string) *Routed {
+	o := StartOpts{TaskID: channel.ID, Title: LeadTitle, Trigger: LeadTrigger}
+	start := fmt.Sprintf(LeadStart, channel.Title)
+	replaces := func(why string) string {
+		return fmt.Sprintf(LeadReplaces, channel.Title, why) + "\n\n---\n\n" + a.channelDigest(ctx, channel) + "\n\n---"
+	}
 	lead, err := a.leadSession(ctx, channel.ID)
-	if err == nil {
+	if err == nil && a.leftBehind(ctx, channel, lead) {
+		o.ParentID, o.Mode, o.Agent, o.Model, o.ReportTo = &lead.ID, lead.Mode, lead.Agent, lead.Model, lead.ReportTo
+		start = replaces(LeadMoved)
+	} else if err == nil {
 		if lead.Owned {
 			a.adoptSlackLead(ctx, channel.ID, lead.ID)
 		}
@@ -191,16 +208,20 @@ func (a *App) leadMessage(ctx context.Context, channel store.Task, text func(lea
 		if !errors.Is(err, ErrNoResume) {
 			return &Routed{SessionID: lead.ID, Error: err.Error()}
 		}
+		start = replaces(LeadNeverStarted)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return &Routed{Error: err.Error()}
 	}
-	sess, err := a.StartSession(ctx, StartOpts{TaskID: channel.ID, Title: LeadTitle, Trigger: LeadTrigger,
-		Prompt: fmt.Sprintf(LeadStart, channel.Title) + "\n\n" + text(0),
-		prompt: func(sess store.Session, _ string) string {
-			// Its first turn already knows it is the Slack channel's.
-			a.adoptSlackLead(ctx, channel.ID, sess.ID)
-			return fmt.Sprintf(LeadStart, channel.Title) + "\n\n" + text(sess.ID)
-		}})
+	o.Prompt = start + "\n\n" + text(0)
+	o.prompt = func(sess store.Session, _ string) string {
+		// Its first turn already knows it is the Slack channel's.
+		if o.ParentID != nil {
+			a.moveSlackSession(ctx, *o.ParentID, sess.ID)
+		}
+		a.adoptSlackLead(ctx, channel.ID, sess.ID)
+		return start + "\n\n" + text(sess.ID)
+	}
+	sess, err := a.StartSession(ctx, o)
 	if err != nil {
 		return &Routed{Error: err.Error()}
 	}
@@ -662,7 +683,7 @@ func (a *App) leadHandoff(ctx context.Context, old store.Session) error {
 				parts = append(parts, LeadHandoffEnd)
 			}
 			_, err = a.StartSession(bg, StartOpts{TaskID: old.TaskID, Title: old.Title, Trigger: LeadTrigger, ParentID: &old.ID,
-				Mode: old.Mode, Agent: old.Agent, Model: old.Model, Workdir: old.Workdir, ReportTo: old.ReportTo,
+				Mode: old.Mode, Agent: old.Agent, Model: old.Model, ReportTo: old.ReportTo, // in the channel's folder as it is now
 				Prompt: strings.Join(parts, "\n\n---\n\n"),
 				prompt: func(sess store.Session, p string) string {
 					a.moveSlackSession(bg, old.ID, sess.ID)

@@ -621,6 +621,30 @@ await more.fire('click');
 await chatEscape();
 eq([moreList.classList.contains('hidden'), chat.closePopover], [true, null], 'Esc closes the menu');
 
+// The channel's ⋯ menu: the folder its agents start in, where it comes from, and a change of it.
+chat.data = { ...data, projects: [{ id: 3, name: 'Private' }] };
+const folderTask = { id: 10, title: 'alpha', description: '', status: 'backlog', project_id: 3 };
+replies['GET /api/tasks/10'] = { task: folderTask, folder: { dir: '/home', from: 'project' }, default_folder: { dir: '/home', from: 'project' } };
+replies['GET /api/channels/10/messages'] = page;
+replies['GET /api/settings'] = { workdirs: ['/w/a', '/w/b'] };
+const fp = await channelPage(10), fmenu = fp.el.querySelector('.chat-more-menu');
+eq(fmenu.children.map(x => x.text), ['Agents start in /home (from the project Private)', 'Change folder…'], 'channel ⋯ menu');
+await fmenu.children[1].fire('click');
+const dirInput = find(dialog, x => x.tag === 'input');
+eq([dirInput.value, find(dialog, x => x.tag === 'datalist').children.map(o => o.value), !!find(dialog, x => x.tag === 'button' && x.text.startsWith('Use '))], ['', ['/w/a', '/w/b'], false], 'folder dialog');
+dirInput.value = ' /w/a ';
+replies['GET /api/tasks/10'] = { task: folderTask, folder: { dir: '/w/a', from: 'channel' }, default_folder: { dir: '/home', from: 'project' } };
+calls.length = 0;
+await dirInput.fire('keydown', { key: 'Enter' });
+await new Promise(r => setTimeout(r));
+eq(calls.filter(c => c[0] === 'PATCH'), [['PATCH', '/api/tasks/10', { workdir: '/w/a' }]], 'folder saved');
+eq(fmenu.children[0].text, 'Agents start in /w/a (set for this channel)', 'menu shows the new folder');
+await fmenu.children[1].fire('click');
+calls.length = 0;
+await find(dialog, x => x.tag === 'button' && x.text === 'Use /home').fire('click');
+eq(calls.filter(c => c[0] === 'PATCH').map(c => c[2]), [{ workdir: '' }], 'folder cleared');
+chat.data = data;
+
 // Reactions: chips under the message, with a count and who on hover; ✅ retires the task and says so,
 // taking it off brings it back.
 const rm = { id: 60, task_id: 90, author: '', body: 'done here', created_at: '2026-12-21T10:04:00',

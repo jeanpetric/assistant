@@ -30,9 +30,13 @@ type fakeMux struct {
 	hold chan struct{}
 	// beforeStop, if set, runs in a turn before its Stop.
 	beforeStop func(p *fakePane)
-	// trust: a start asks to trust the folder first, and starts on Down, Enter.
-	trust bool
-	cost  float64
+	// trust: a start asks to trust the folder first, and starts on Enter
+	// with Yes selected; on No it exits. As the real CLI does, it draws the
+	// prompt anew resetAfter its first key, with No selected.
+	trust      bool
+	resetAfter time.Duration
+	stuck      bool // the prompt takes no Down
+	cost       float64
 	// wg holds the fake CLI's goroutines: a test's cleanup waits for them,
 	// so a held turn released by a defer doesn't end after the test.
 	wg sync.WaitGroup
@@ -41,7 +45,8 @@ type fakeMux struct {
 type fakePane struct {
 	name, dir, claude, transcript string
 	argv                          []string
-	dead, attached, asking        bool
+	dead, attached, asking, yes   bool
+	reset                         time.Time // when the prompt is drawn anew
 	opts                          map[string]string
 }
 
@@ -159,11 +164,30 @@ func (m *fakeMux) Keys(name string, keys ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.keys = append(m.keys, keys...)
-	if p := m.panes[name]; p != nil && p.asking && slices.Equal(m.keys[max(0, len(m.keys)-2):], []string{"Down", "Enter"}) {
+	p := m.panes[name]
+	if p == nil || !p.asking {
+		return nil
+	}
+	m.redraw(p)
+	switch {
+	case slices.Equal(keys, []string{"Down"}) && !m.stuck:
+		p.yes = !p.yes
+		if p.reset.IsZero() {
+			p.reset = time.Now().Add(m.resetAfter)
+		}
+	case slices.Equal(keys, []string{"Enter"}) && p.yes:
 		p.asking = false
 		m.wg.Go(func() { m.started(p) })
+	case slices.Equal(keys, []string{"Enter"}):
+		p.dead = true
 	}
 	return nil
+}
+
+func (m *fakeMux) redraw(p *fakePane) {
+	if m.resetAfter > 0 && !p.reset.IsZero() && time.Now().After(p.reset) {
+		p.yes, p.reset = false, time.Now().Add(time.Hour)
+	}
 }
 
 func (m *fakeMux) Kill(name string) error {
@@ -213,7 +237,11 @@ func (m *fakeMux) Screen(name string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if p := m.panes[name]; p != nil && p.asking {
-		return "Is this a project you trust?\n ❯ No, exit\n   " + TrustPrompt
+		m.redraw(p)
+		if p.yes {
+			return " Trust this folder?\n\n   No, exit\n ❯ " + TrustPrompt
+		}
+		return " Trust this folder?\n\n ❯ No, exit\n   " + TrustPrompt
 	}
 	return "screen of " + name
 }
@@ -227,6 +255,59 @@ func TestTmuxTrustsTheFolder(t *testing.T) {
 	}
 	if !slices.Equal(m.keys, []string{"Down", "Enter"}) {
 		t.Errorf("keys %q, want Down Enter", m.keys)
+	}
+}
+
+// The CLI draws its trust prompt anew soon after a key, back on "No, exit":
+// Enter waits until Yes stays selected.
+func TestTmuxTrustPromptDrawnAnew(t *testing.T) {
+	r, m := newFakeRunner(t)
+	m.trust, m.resetAfter = true, 30*time.Millisecond
+	r.TrustSettle = 200 * time.Millisecond
+	evs := runTurn(t, r, Request{Tmux: "asst-t1-s2", Prompt: "hi"})
+	if got := evs[len(evs)-1].Content; got != "echo: hi" {
+		t.Errorf("result %q, want echo: hi", got)
+	}
+	if !slices.Equal(m.keys, []string{"Down", "Down", "Enter"}) {
+		t.Errorf("keys %q, want Down Down Enter", m.keys)
+	}
+}
+
+// A prompt that can't be answered fails with a short reason; Enter is never
+// pressed on No.
+func TestTmuxTrustPromptStuck(t *testing.T) {
+	r, m := newFakeRunner(t)
+	m.trust, m.stuck = true, true
+	r.StartWait, r.TrustSettle = 100*time.Millisecond, 20*time.Millisecond
+	err := r.Run(context.Background(), Request{Tmux: "asst-t1-s2", Prompt: "hi", Workdir: "/new"}, func(Event) {})
+	var e *StartError
+	if !errors.As(err, &e) || e.Reason != "Claude asks whether to trust the folder /new, and the app could not confirm it" || !strings.Contains(e.Screen, "No, exit") {
+		t.Fatalf("err = %v", err)
+	}
+	if slices.Contains(m.keys, "Enter") {
+		t.Errorf("keys %q: Enter on No", m.keys)
+	}
+}
+
+func TestStartErrorReasons(t *testing.T) {
+	for _, x := range []struct {
+		screen string
+		waited time.Duration
+		want   string
+	}{
+		{"────\nNo conversation found with session ID: x\n\n\nPane is dead (status 1, Thu Dec 24 07:46:15 2026)", 0, "Claude exited on start (No conversation found with session ID: x)"},
+		{"Pane is dead (status 1)", 0, "Claude exited on start"},
+		{"loading", time.Minute, "Claude did not start within 1m0s"},
+		{" ❯ No, exit\n   " + TrustPrompt + "\nPane is dead", 0, "Claude asks whether to trust the folder /w, and the app could not confirm it"},
+	} {
+		if got := startError("/w", x.screen, x.waited).Reason; got != x.want {
+			t.Errorf("reason of %q = %q, want %q", x.screen, got, x.want)
+		}
+	}
+	err := Tmux{Command: "/nonexistent"}.Start("x", filepath.Join(t.TempDir(), "gone"), nil)
+	var e *StartError
+	if !errors.As(err, &e) || !strings.Contains(e.Reason, "does not exist") {
+		t.Errorf("start in a missing folder: %v", err)
 	}
 }
 

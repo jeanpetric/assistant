@@ -742,6 +742,7 @@ dialog.wide { width: min(900px, 94vw); max-height: 88vh; overflow-y: auto; }
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
 .chat-more-menu > button, .chat-more-menu > a { text-align: left; background: transparent; border: 0; color: var(--text); padding: 5px 10px; border-radius: 5px;
   font-size: 13px; text-decoration: none; cursor: pointer; }
+.chat-more-menu > .chat-folder { padding: 5px 10px; width: max-content; max-width: 320px; overflow-wrap: anywhere; }
 .chat-more-menu > button:hover, .chat-more-menu > a:hover { background: var(--surface-2); }
 .chat-thread-name { font-weight: 600; }
 .chat-thread-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

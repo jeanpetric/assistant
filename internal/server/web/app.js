@@ -246,10 +246,11 @@ function projectName(id) {
   return p ? p.name : '?';
 }
 
-// Where a task's agents run when no directory is picked: the task's own, else its project's, else the app's.
+// Where a task's agents run when no directory is picked: the task's own, else its channel's (on the task's page:
+// default_folder), else its project's, else the app's.
 function taskWorkdir(t) {
   const p = state.board && state.board.projects.find(p => p.id === t.project_id);
-  return t.workdir || (p && p.workdir) || state.meta.workdir;
+  return t.workdir || (t.default_folder?.from === 'channel' && t.default_folder.dir) || (p && p.workdir) || state.meta.workdir;
 }
 
 function statusName(t) {
@@ -741,6 +742,7 @@ async function taskView(id, { every, leave, reload }) {
     remember('project', t.project_id);
     await loadBoard();
   }
+  t.default_folder = data.default_folder;
   const save = patch => api('PATCH', `/api/tasks/${id}`, patch).then(nt => Object.assign(t, nt));
 
   // --- side panel ---
@@ -856,7 +858,7 @@ async function taskView(id, { every, leave, reload }) {
     h('div', { class: 'field-row' }, due, clearDue),
     descriptionField(t.description, text => save({ description: text })),
     h('label', {}, 'Working directory for agents'),
-    localWorkdirSelect(t, `Project default (${taskWorkdir({ ...t, workdir: '' })})`, { onchange: e => save({ workdir: e.target.value }) }),
+    localWorkdirSelect(t, `${t.default_folder?.from === 'channel' ? 'Channel' : 'Project'} default (${taskWorkdir({ ...t, workdir: '' })})`, { onchange: e => save({ workdir: e.target.value }) }),
     fields,
     reviewButtons(t, data.reviews, every),
     memories.el,

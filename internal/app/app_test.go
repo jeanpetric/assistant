@@ -21,9 +21,11 @@ type fakeRunner struct {
 	mu     sync.Mutex
 	reqs   []agent.Request
 	err    error
-	failOn string            // if set, prompts starting with it fail
-	block  chan struct{}     // if set, Run waits for close or ctx cancel
-	limits *agent.RateLimits // if set, emitted as a rate_limit event
+	failOn string        // if set, prompts starting with it fail
+	block  chan struct{} // if set, Run waits for close or ctx cancel
+	// If set, the CLI does not start for a request it gives an error.
+	noStart func(agent.Request) error
+	limits  *agent.RateLimits // if set, emitted as a rate_limit event
 	// If set, the final reply and the error of a request; otherwise "ok" and err.
 	result func(agent.Request) string
 	fail   func(agent.Request) error
@@ -42,7 +44,13 @@ type fakeRunner struct {
 func (f *fakeRunner) Run(ctx context.Context, req agent.Request, emit func(agent.Event)) error {
 	f.mu.Lock()
 	f.reqs = append(f.reqs, req)
+	noStart := f.noStart
 	f.mu.Unlock()
+	if noStart != nil {
+		if err := noStart(req); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	model, usage, windows := f.model, f.usage, f.windows
 	if f.usageFor != nil {

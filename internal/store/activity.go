@@ -42,6 +42,9 @@ type TaskMessage struct {
 	// message's task (see app.React); an agent puts 👀 (Looked) on the
 	// user's message it takes up.
 	Reactions []Reaction `json:"reactions"`
+	// Quiet: on a message to add, the message hook doesn't hear of it, so it
+	// wakes no agent. Not stored.
+	Quiet bool `json:"-"`
 }
 
 const taskMessageCols = `m.id, m.task_id, m.session_id, m.author, COALESCE(s.title, ''),
@@ -80,7 +83,7 @@ func (s *Store) AddTaskMessage(ctx context.Context, x TaskMessage) (TaskMessage,
 		return x, err
 	}
 	added, err := s.TaskMessage(ctx, id)
-	if err == nil {
+	if err == nil && !x.Quiet {
 		s.messageAdded(added)
 	}
 	return added, err

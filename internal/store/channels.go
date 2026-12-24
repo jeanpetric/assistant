@@ -380,7 +380,9 @@ func (s *Store) StartReplyThread(ctx context.Context, msgID int64, reply TaskMes
 	if err != nil {
 		return out, err
 	}
-	s.messageAdded(added)
+	if !reply.Quiet {
+		s.messageAdded(added)
+	}
 	out.Reply = &added
 	return out, nil
 }

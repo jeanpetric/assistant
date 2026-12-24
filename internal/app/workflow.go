@@ -1312,16 +1312,13 @@ func renderCommand(tmpl string, task store.Task) (string, error) {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// taskWorkdir is where the task's agents work: its own directory, else its
-// project's, else the app's.
+// taskWorkdir is where the task's agents work (see Folder).
 func (a *App) taskWorkdir(ctx context.Context, task store.Task) string {
-	if task.Workdir != "" {
-		return task.Workdir
+	f, err := a.Folder(ctx, task)
+	if err != nil {
+		return a.DefaultWorkdir
 	}
-	if p, err := a.Store.Project(ctx, task.ProjectID); err == nil && p.Workdir != "" {
-		return p.Workdir
-	}
-	return a.DefaultWorkdir
+	return f.Dir
 }
 
 // runCommand starts a command step with sh -c in the task's directory; it

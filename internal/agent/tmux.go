@@ -50,6 +50,9 @@ type TmuxRunner struct {
 	// 250ms), StartWait how long the CLI may take to start (default 60s),
 	// Settle the pause between its start and the first paste (default 1.5s).
 	Poll, StartWait, Settle time.Duration
+	// TrustSettle is how long Yes stays selected on the trust prompt before
+	// Enter (default 750ms, see trustAnswer).
+	TrustSettle time.Duration
 
 	mu     sync.Mutex
 	locks  map[string]*sync.Mutex
@@ -138,9 +141,6 @@ func (r *TmuxRunner) hookSettings(events string) string {
 	return string(raw)
 }
 
-// TrustPrompt is on the CLI's screen while it asks whether to trust a folder.
-const TrustPrompt = "Yes, I trust this folder"
-
 // TmuxDisallowed are tools a tmux session may not use: the interactive CLI
 // would wait in its terminal for the answer, where the app cannot give it.
 // The agent asks in its reply instead.
@@ -210,8 +210,9 @@ func (r *TmuxRunner) ensure(ctx context.Context, req Request) (string, error) {
 	}
 	r.Mux.Set(name, "dir", req.Workdir)
 	r.Mux.Set(name, "active", strconv.FormatInt(time.Now().Unix(), 10))
-	deadline := time.Now().Add(r.dur(r.StartWait, 60*time.Second))
-	trusted := false
+	wait := r.dur(r.StartWait, 60*time.Second)
+	deadline := time.Now().Add(wait)
+	trust := trustAnswer{settle: r.dur(r.TrustSettle, 750*time.Millisecond)}
 	for {
 		evs, _ := readEvents(events, evOff)
 		for _, ev := range evs {
@@ -233,21 +234,18 @@ func (r *TmuxRunner) ensure(ctx context.Context, req Request) (string, error) {
 			}
 			return id, nil
 		}
+		if i, err := r.Mux.Info(name); err == nil && i.Dead {
+			r.Mux.Set(name, "claude", "")
+			return "", startError(req.Workdir, r.Mux.Screen(name), 0)
+		}
+		if time.Now().After(deadline) {
+			return "", startError(req.Workdir, r.Mux.Screen(name), wait)
+		}
 		// The interactive CLI asks whether to trust a new folder before it
 		// runs hooks; the user chose the session's directory (print mode
 		// skips the question).
-		if !trusted && strings.Contains(r.Mux.Screen(name), TrustPrompt) {
-			trusted = true
-			r.Mux.Keys(name, "Down")
-			time.Sleep(200 * time.Millisecond)
-			r.Mux.Keys(name, "Enter")
-		}
-		if i, err := r.Mux.Info(name); err == nil && i.Dead {
-			r.Mux.Set(name, "claude", "")
-			return "", fmt.Errorf("claude exited on start: %s", r.Mux.Screen(name))
-		}
-		if time.Now().After(deadline) {
-			return "", fmt.Errorf("claude did not start in its tmux session %s: %s", name, r.Mux.Screen(name))
+		if key := trust.key(r.Mux.Screen(name), time.Now()); key != "" {
+			r.Mux.Keys(name, key)
 		}
 		if err := sleep(ctx, r.dur(r.Poll, 250*time.Millisecond)); err != nil {
 			return "", err

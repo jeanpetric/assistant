@@ -112,7 +112,7 @@ var (
 	pFields    = map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Custom fields by key, e.g. {\"pull_request\": \"https://…\"}; see get_board for the keys. An empty value removes a field. Empty productive, pull_request and slack fields fill themselves from such a link in the description, and pull_request from a PR an agent opens (gh pr create)."}
 	pDueAt     = prop("string", "Due time, RFC 3339 (e.g. 2026-10-21T09:00:00+02:00); a notification fires when it's reached")
 	pKind      = prop("string", "Task kind: one of kinds in get_board or list_kinds (default task)")
-	pWorkdir   = prop("string", "Absolute working directory for agent sessions on this computer")
+	pWorkdir   = prop("string", "Absolute working directory for agent sessions on this computer; a channel's is its threads' too, unless they have their own")
 	pReportTo  = prop("integer", "Session id told how each of this session's turns ends: its final reply, its error, the question it asked on its task's thread, "+
 		"or that it was cancelled, as that session's next message (queued while it works). Use it to hear back from sessions you start")
 	pWorkspace      = prop("string", "The workspace the project belongs to, by name (e.g. Work, Private): Channels shows one workspace's channels at a time; left out keeps it (Work for a new project)")
@@ -178,6 +178,7 @@ func (s *Server) mcpTools() []mcpTool {
 			Description: "One task with its agent sessions (without transcripts; use get_session for those), the tasks it builds on (builds_on), the tasks that build on it (used_by), its memories, its PR reviews (reviews, newest first, with status; see get_review), " +
 				"its activity thread (activity: short messages from its sessions, session_id, and the user, session_id null, oldest first; a question is open while answered_at is null), " +
 				"agent_status (null if none; " + agentStatusDoc + ") " +
+				"folder (where its agents start: dir, and from: task, channel, project or app) " +
 				"and, in task, slack: its Slack connections here (see list_slack_connections), [] if none.",
 			InputSchema: schema([]string{"task_id"}, map[string]any{"task_id": pTaskID}),
 			call:        byID("GET", "/api/tasks/%d", "task_id", false),
@@ -1275,6 +1276,7 @@ func sessionsWithoutSummaries(raw []byte) ([]byte, error) {
 func taskWithoutTranscripts(raw []byte) ([]byte, error) {
 	var t struct {
 		Task      json.RawMessage              `json:"task"`
+		Folder    json.RawMessage              `json:"folder"`
 		Sessions  []map[string]json.RawMessage `json:"sessions"`
 		BuildsOn  json.RawMessage              `json:"builds_on"`
 		UsedBy    json.RawMessage              `json:"used_by"`

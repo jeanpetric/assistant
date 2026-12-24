@@ -24,7 +24,8 @@ thread, *Open in board ↗* on a channel, and the board's `⌥B`/`⌥G`/`⌥O`/`
   open the thread. Hovering a message shows *Reply in thread* (see [Reply in thread](#reply-in-thread)).
   The header has the topic, the notify level (*Every new message*, *Notify on
   every message*, *Only mentions and questions*, *Muted*), the members (only you until agents
-  join, phase 5) and the channel's task in the board.
+  join, phase 5), the channel's task in the board, and a `⋯` menu with the
+  [folder](#the-channels-folder) its agents start in.
 - **Composer:** Enter sends, ⇧Enter a new line, `↑` in an empty box edits your last message
   (Enter saves, Esc leaves it), `/` in an empty box opens search.
 - **Jump to…** (`⌘K`): type part of a name; channels (done ones too, marked *done*), #inbox, *All
@@ -217,6 +218,32 @@ gets every top-level message you write there after, as `[#name] Jean — task_me
   messages as before and your messages from the Channels app; its note adds the Slack ways
   (reply in the request's Slack thread, post the outcome there). A handoff moves the connection to
   the new session.
+
+### The channel's folder
+
+A channel's agents start in the first of these that is set: the thread's own folder (the board's
+*Working directory*), the channel's, its project's, the app's (`App.Folder`; `folder` and
+`default_folder` in `GET /api/tasks/{id}`). The channel's `⋯` menu shows the one in effect and
+where it comes from; *Change folder…* sets the channel's (the task's `workdir`; it must exist) or
+clears it. The channel's folder comes before the project's also for a thread of another project.
+
+A Claude conversation stays in the folder it started in, so after a change the channel's next
+message starts a new `@lead` there, with the channel's digest, and a new session of each member
+woken in the channel. One at work, or with messages waiting, finishes those first. Sessions of
+threads already under way go on in the old folder, where their work is; a company Slack
+connection's own session stays too.
+
+### When an agent can't start
+
+If the CLI doesn't start, the app says so in the thread of each message the agent was given
+(making the thread if there is none), as *Channels*: `@lead could not start: <why>.` The
+terminal's screen is in the session. The line wakes no agent (a member could fail the same way
+again and again). After a `@lead` that never started, the next one gets the channel's digest, so
+it sees what was left unanswered.
+
+A new folder makes Claude ask whether to trust it. The app answers *Yes*, pressing Enter only once
+Yes has stayed selected for 750 ms: the CLI draws the prompt anew about 200 ms after it first
+shows, back on *No, exit* (`trustAnswer` in `internal/agent/start.go`).
 
 ## @jean: no questions in channels
 

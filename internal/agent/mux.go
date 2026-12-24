@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -79,6 +80,10 @@ func (t Tmux) Has(name string) bool {
 }
 
 func (t Tmux) Start(name, dir string, argv []string) error {
+	// tmux would quietly start in the home folder instead.
+	if fi, err := os.Stat(dir); dir != "" && (err != nil || !fi.IsDir()) {
+		return &StartError{Reason: fmt.Sprintf("the folder %s does not exist on this computer", dir)}
+	}
 	if !t.Has(name) {
 		// A placeholder that exits at once, kept by remain-on-exit (set in the
 		// same command list, so before tmux sees it exit): the real process
