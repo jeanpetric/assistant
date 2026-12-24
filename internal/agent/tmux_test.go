@@ -332,6 +332,36 @@ func kinds(evs []Event) []string {
 	return out
 }
 
+// A turn read to its end just as the app stopped is over when it is picked
+// up again: nothing is told twice, and it doesn't wait for another Stop. One
+// that goes on, or ended meanwhile, is read.
+func TestTmuxPicksUpFinishedTurn(t *testing.T) {
+	r, m := newFakeRunner(t)
+	req := Request{Tmux: "asst-t1-s2", Prompt: "hi"}
+	runTurn(t, r, req)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	observe := func() []Event {
+		t.Helper()
+		var evs []Event
+		if err := r.Run(ctx, Request{Tmux: req.Tmux, Observe: true}, func(ev Event) { evs = append(evs, ev) }); err != nil {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	if evs := observe(); len(evs) != 0 {
+		t.Fatalf("events %q, want none", kinds(evs))
+	}
+	m.turn(m.pane(req.Tmux), "typed while away")
+	evs := observe()
+	if len(evs) == 0 || evs[len(evs)-1].Content != "echo: typed while away" {
+		t.Fatalf("events %q, want the later turn's", kinds(evs))
+	}
+	if evs := observe(); len(evs) != 0 {
+		t.Fatalf("events %q, want none", kinds(evs))
+	}
+}
+
 func TestTmuxTurns(t *testing.T) {
 	r, m := newFakeRunner(t)
 	req := Request{Tmux: "asst-t1-s2", Prompt: "hi", Workdir: "/w", Mode: "bypassPermissions", SystemPrompt: "sys",

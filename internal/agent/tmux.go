@@ -315,6 +315,9 @@ func (r *TmuxRunner) Run(ctx context.Context, req Request, emit func(Event)) err
 		// Picking up a turn that ran on while the app was away.
 		t.skipFrom, t.stopOK = -1, true
 	}
+	if req.Observe && req.Prompt == "" && turnOver(events, t.evOff) {
+		return nil
+	}
 	poll := r.dur(r.Poll, 250*time.Millisecond)
 	for i := 0; ; i++ {
 		t.drain()
@@ -371,6 +374,26 @@ func (r *TmuxRunner) Run(ctx context.Context, req Request, emit func(Event)) err
 		case <-time.After(poll):
 		}
 	}
+}
+
+// turnOver reports whether the turn to pick up was read to its end before:
+// its Stop is among the events read (up to off), and nothing started or ended
+// since. The app was stopped just as the turn ended, after its result was
+// passed on; waiting for another Stop would never end.
+func turnOver(events string, off int64) bool {
+	evs, _ := readEvents(events, 0)
+	later, _ := readEvents(events, off)
+	last := ""
+	for i, ev := range evs {
+		if ev.Event != "UserPromptSubmit" && ev.Event != "Stop" {
+			continue
+		}
+		if i >= len(evs)-len(later) {
+			return false
+		}
+		last = ev.Event
+	}
+	return last == "Stop"
 }
 
 // turn is a turn being read from its transcript.
